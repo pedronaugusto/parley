@@ -741,7 +741,7 @@ const Stream = struct {
     }
 
     fn sink(s: *Stream, e: *const Endpoint) parley.Sink {
-        return .{ .target = &s.target, .keep_alive = e.options.keep_alive.toIoDuration() };
+        return .{ .target = &s.target, .keep_alive = e.options.keep_alive };
     }
 
     fn keepAlive(s: *Stream, io: Io) parley.Sink.SendError!void {

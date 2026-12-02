@@ -3,6 +3,7 @@
 //! token, and where its notifications go. A 2026-07-28 request carries all
 //! of it in `_meta`; under an earlier revision the session holds it.
 const std = @import("std");
+const aegis = @import("aegis");
 const types = @import("types.zig");
 const Revision = @import("revision.zig").Revision;
 const subscriptions = @import("subscriptions.zig");
@@ -30,7 +31,7 @@ pub const Sink = struct {
     /// HTTP response behind a proxy) is kept open by the target's
     /// `keepAliveFn`, every `keep_alive`, while a long-lived request has
     /// nothing to send.
-    keep_alive: ?std.Io.Duration = null,
+    keep_alive: ?aegis.units.Duration(.millisecond, u32) = null,
     /// How the transport ends a stream this request opens
     /// (`subscriptions/listen`): its client canceling it, or leaving. Null
     /// for a transport whose streams end only with the server.

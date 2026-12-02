@@ -344,7 +344,7 @@ test "a request the Io has no task to bound is refused by name before it is sent
         .method = "ping",
         .message = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
         .revision = .@"2025-11-25",
-        .timeout = .fromSeconds(5),
+        .timeout = .literal("5s"),
         .client = &client,
     };
     try testing.expectError(error.ConcurrencyUnavailable, remote.transport().request(serial.io(), arena.allocator(), &exchange));

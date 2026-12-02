@@ -150,7 +150,7 @@ pub const Transport = struct {
         /// server keeps nothing it sends before (the SDKs drop it), so a
         /// request whose handler asks the client something would wait for an
         /// answer that never comes. Null: no stream to wait for.
-        established: ?*const fn (t: *Transport, io: Io, timeout: Io.Duration) Io.Cancelable!void = null,
+        established: ?*const fn (t: *Transport, io: Io, timeout: Duration) Io.Cancelable!void = null,
         /// A `tools/list` answer, as the application should see it: a
         /// transport that mirrors arguments into headers learns the tools'
         /// marks, and leaves out a tool whose marks it cannot honour.
@@ -194,7 +194,7 @@ pub const Exchange = struct {
     /// The tool's arguments, for a transport that mirrors marked ones.
     arguments: ?[]const u8 = null,
     revision: Revision,
-    timeout: Io.Duration,
+    timeout: Duration,
     client: *Client,
     /// Set by the transport when `Refused`: the status it got.
     status: u16 = 0,
@@ -288,7 +288,7 @@ pub fn connect(c: *Client, io: Io) ConnectError!void {
     } else return c.openSession(io, arena);
     var tries: u8 = 0;
     while (tries < 2) : (tries += 1) {
-        const answer = c.send(io, arena, "server/discover", "{}", null, null, .modern, c.options.probe_timeout.toIoDuration()) catch |err| switch (err) {
+        const answer = c.send(io, arena, "server/discover", "{}", null, null, .modern, c.options.probe_timeout) catch |err| switch (err) {
             // No JSON-RPC answer at all: not a modern server.
             error.Refused, error.TimedOut => return c.openSession(io, arena),
             else => |e| return e,
@@ -352,7 +352,7 @@ fn openSession(c: *Client, io: Io, arena: Allocator) ConnectError!void {
     w.writeAll(",\"clientInfo\":") catch return error.OutOfMemory;
     strand.json.write(w, c.options.info, types.writeOptions(c.jsonLimits())) catch return error.OutOfMemory;
     w.writeByte('}') catch return error.OutOfMemory;
-    const answer = try c.send(io, arena, "initialize", params.written(), null, null, .session, c.options.timeout.toIoDuration());
+    const answer = try c.send(io, arena, "initialize", params.written(), null, null, .session, c.options.timeout);
     const result = switch (answer) {
         .result => |r| r.result,
         .failure => return error.Unsupported,
@@ -378,7 +378,7 @@ fn openSession(c: *Client, io: Io, arena: Allocator) ConnectError!void {
     c.instructions = r.instructions;
     try c.transport.vtable.opened(c.transport, io, c);
     try c.transport.notify(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
-    if (c.transport.vtable.established) |wait| try wait(c.transport, io, c.options.timeout.toIoDuration());
+    if (c.transport.vtable.established) |wait| try wait(c.transport, io, c.options.timeout);
 }
 
 fn writeCapabilities(c: *const Client, w: *Writer) Writer.Error!void {
@@ -394,7 +394,7 @@ fn writeCapabilities(c: *const Client, w: *Writer) Writer.Error!void {
 
 /// Sends `method` with `params` (one JSON object) and returns the answer.
 /// Under 2026-07-28 the params gain the `_meta` every request carries.
-fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []const u8, name: ?[]const u8, arguments: ?[]const u8, era: Era, timeout: Io.Duration) RequestError!wire.Message {
+fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []const u8, name: ?[]const u8, arguments: ?[]const u8, era: Era, timeout: Duration) RequestError!wire.Message {
     const id: wire.Id = .{ .integer = c.next_id.fetchAddWrapping(.fromRaw(1), .monotonic).raw() };
     var out: Writer.Allocating = .init(arena);
     const w = &out.writer;
@@ -553,7 +553,7 @@ fn call(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []cons
     var current = params;
     var rounds: u8 = 0;
     while (true) {
-        const answer = try c.send(io, arena, method, current, name, arguments, c.era, c.options.timeout.toIoDuration());
+        const answer = try c.send(io, arena, method, current, name, arguments, c.era, c.options.timeout);
         switch (answer) {
             .result => |r| {
                 const kind = resultType(r.result, c.jsonLimits());
@@ -687,7 +687,7 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, diagnos
         for (given.items) |k| c.gpa.free(k);
         given.deinit(c.gpa);
     }
-    const timeout = c.options.timeout.toIoDuration();
+    const timeout = c.options.timeout;
     while (true) {
         io.sleep(aegis.units.Duration(.millisecond, u32).fromRaw(interval).toIoDuration(), .awake) catch return error.Canceled;
         // Each poll on its own arena: a long task is polled many times.

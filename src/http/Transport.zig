@@ -195,9 +195,9 @@ fn opened(ct: *Client.Transport, io: Io, client: *Client) Io.ConcurrentError!voi
 
 /// Waits until the session's GET is answered, as `connect` returns only then
 /// (`Client.Transport.VTable.established`).
-fn established(ct: *Client.Transport, io: Io, timeout: Io.Duration) Io.Cancelable!void {
+fn established(ct: *Client.Transport, io: Io, timeout: Client.Duration) Io.Cancelable!void {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
-    if (t.stream_answered.waitTimeout(io, .{ .duration = .{ .raw = timeout, .clock = .awake } })) |_| {} else |err| switch (err) {
+    if (t.stream_answered.waitTimeout(io, .{ .duration = .{ .raw = timeout.toIoDuration(), .clock = .awake } })) |_| {} else |err| switch (err) {
         error.Canceled => return error.Canceled,
         // A server that holds its answer to the GET: requests go on by POST.
         error.Timeout => log.warn("the session's stream was not answered in time; requests go on without it", .{}),
@@ -370,7 +370,7 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
         .url = t.url,
         .headers = fields.items,
         .body = .{ .bytes = exchange.message },
-        .timeout = .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } },
+        .timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } },
     }) catch |err| return sendError(err);
     defer response.deinit(io);
 
@@ -461,7 +461,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         });
         if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
         if (reopened) |*r| r.deinit(io);
-        reopened = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } } }) catch |err| return sendError(err);
+        reopened = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } } }) catch |err| return sendError(err);
         response = &reopened.?;
     }
 }

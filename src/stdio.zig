@@ -827,7 +827,7 @@ pub const Channel = struct {
             };
         }
         try ch.write(io, exchange.message);
-        const got = waiter.answer.waitTimeout(io, .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } }) catch |err| {
+        const got = waiter.answer.waitTimeout(io, .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } }) catch |err| {
             // Canceled or out of time: the server is told, and stops. A
             // cancel of this task while it is told is the request's end.
             ch.writeLine(io, exchange.id, writeCancelled) catch |write_err| switch (write_err) {
@@ -969,7 +969,7 @@ pub const Channel = struct {
                 .failure => |f| if (f.id) |id| ch.answered(io, element.bytes, id),
                 // A session server's own request: answered by the client.
                 .request => {
-                    var exchange: Client.Exchange = .{ .id = .{ .integer = 0 }, .method = "", .message = "", .revision = client.revision, .timeout = .zero, .client = client };
+                    var exchange: Client.Exchange = .{ .id = .{ .integer = 0 }, .method = "", .message = "", .revision = client.revision, .timeout = .fromRaw(0), .client = client };
                     try replies.add(try exchange.inbound(io, a, message));
                 },
                 .notification => {},

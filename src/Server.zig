@@ -178,7 +178,7 @@ pub const Completer = struct {
 pub const InitError = Allocator.Error || Io.RandomSecureError;
 
 pub fn init(gpa: Allocator, io: Io, options: Options) InitError!Server {
-    var sealer = if (options.request_state.key) |key| state.Sealer.withKey(key, options.request_state.ttl.toIoDuration()) else try state.Sealer.init(io, options.request_state.ttl.toIoDuration());
+    var sealer = if (options.request_state.key) |key| state.Sealer.withKey(key, options.request_state.ttl) else try state.Sealer.init(io, options.request_state.ttl);
     errdefer sealer.deinit();
     var out: Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -1797,7 +1797,7 @@ fn listen(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: 
     try s.notify(io, arena, sink, "notifications/subscriptions/acknowledged", .{ .notifications = agreed }, tag);
     var seen: u32 = 0;
     while (true) {
-        const timeout: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = every, .clock = .awake } } else .none;
+        const timeout: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = every.toIoDuration(), .clock = .awake } } else .none;
         seen = (listener.wait(io, seen, timeout) catch return error.Canceled) orelse {
             // Quiet for a while: a comment keeps the stream open, and a
             // stream the client left fails to take it.
