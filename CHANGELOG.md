@@ -66,6 +66,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tasks.Table.failOutOfMemory`: fails a task as out of memory without allocating, its message and outcome constants the task marks as its own (`tasks.Task.failed_for_memory`), which nothing frees.
 - JSON Schema validation on both sides, through a validator the application gives (`parley.Validator`, a pointer and its functions, as `std.mem.Allocator` is): `parley.validation.json_schema`, in the new module `parley.validation`, is strand_schema's (github.com/pedronaugusto/strand-schema 97cf747, a new lazy dependency, on strand main 7658e11, now parley's pin), every `format` asserted. The client checks a tool call's `structuredContent` against the `outputSchema` its `tools/list` gave (MCP: a client SHOULD): a result that is not valid, or has no structured content though the tool has an output schema, is `error.StructuredContentInvalid`, and an output schema that does not compile `error.OutputSchemaRefused`, each with why in `Diagnostics.schema`; a `pattern` strand_schema cannot run in linear time is left unchecked and named in `ToolOutcome.unchecked`; an error result is not checked. The server checks the arguments of a tool whose input schema it was given (`addDynamicTool`, or `ToolSpec.input_schema` stricter than a typed tool's type) before its handler runs, a refusal answered as an execution error (`invalid arguments: ...`), as an argument its type does not decode is; a given schema that does not compile is `AddError.InvalidSchema`. `Call.elicit` checks an accepted form's content against its `requestedSchema`: content it refuses is `InvalidInput`.
 - DPoP (RFC 9449), MCP's `auth/dpop` and `auth/dpop-nonce`: `Authorizer.Options.dpop` asks for tokens bound to a key, with a proof on every token request and on every request a bound token goes on, and a nonce a token endpoint or MCP server asks for sent back. `oauth.Guard` takes DPoP tokens when its verifier does, answering with `DPoP-Nonce`.
+## [0.8.1] - 2026-11-12
+
+### Security
+
+- Pins uplink 0.8.8, which refuses a tab in a URL and percent-encodes a target's bytes past ASCII: before it, the MCP endpoint URL a caller passes, and the protected-resource and authorization-server metadata URLs a server names, could put a tab onto the request line uplink sent. See uplink's advisory. Nothing else changes.
+
 ## [0.8.0] - 2026-10-28
 
 ### Breaking
@@ -206,7 +212,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `wire`: JSON-RPC 2.0 as MCP speaks it. `decode` reads a message's envelope and tells a request, a notification, a result and an error apart, leaving `params` and `result` as their bytes; a refusal names its code and, when it could be read, the id. `writeRequest`, `writeNotification`, `writeResult` (and `beginResult`/`endResult` around a result written in place) and `writeFailure`.
 - `Revision`: the protocol revisions parley speaks.
 
-[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/pedronaugusto/parley/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/pedronaugusto/parley/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/pedronaugusto/parley/compare/v0.5.1...v0.7.0
 [0.5.1]: https://github.com/pedronaugusto/parley/compare/v0.5.0...v0.5.1
