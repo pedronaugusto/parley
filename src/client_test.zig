@@ -203,6 +203,57 @@ test "a call the server runs as a task: polled, its input given, answered as if 
     wiring.to_server.close();
 }
 
+/// A modern server whose tool call becomes a task that first asks for input
+/// under a method with a quote and a backslash in its name, then completes.
+fn oddMethodServer(io: Io, in: *Pipe, out: *Pipe) void {
+    defer out.close();
+    var polls: u32 = 0;
+    while (in.reader.takeDelimiter('\n') catch null) |line| {
+        const id_at = std.mem.find(u8, line, "\"id\":") orelse continue;
+        const id_end = std.mem.findAnyPos(u8, line, id_at + 5, ",}").?;
+        const id = line[id_at + 5 .. id_end];
+        var buffer: [512]u8 = undefined;
+        const result = if (std.mem.find(u8, line, "server/discover") != null)
+            "{\"capabilities\":{\"tools\":{}}}"
+        else if (std.mem.find(u8, line, "tools/call") != null)
+            "{\"resultType\":\"task\",\"taskId\":\"t\",\"pollIntervalMs\":1}"
+        else if (std.mem.find(u8, line, "tasks/get") != null) poll: {
+            polls += 1;
+            break :poll if (polls == 1)
+                "{\"status\":\"input_required\",\"inputRequests\":{\"k\":{\"method\":\"odd\\\"\\\\name\",\"params\":{}}}}"
+            else
+                "{\"status\":\"completed\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}";
+        } else "{}";
+        const answer = std.mem.print(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{s}}}\n", .{ id, result }) catch unreachable;
+        out.queue.putAll(io, answer) catch return;
+    }
+}
+
+test "an input request's method is written back as JSON, its quotes and backslashes escaped" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var task = try io.concurrent(oddMethodServer, .{ io, &wiring.to_server, &wiring.from_server });
+    defer task.cancel(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    try client.connect(io);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The method names nothing this client serves, so the request goes unanswered and the task
+    // is polled on; written back unescaped, it made a message that did not read, and the call
+    // failed as a protocol error.
+    const done = try client.callTool(io, arena.allocator(), "slow", .{}, null);
+    try testing.expectEqualStrings("done", done.content[0].text.text);
+    wiring.to_server.close();
+}
+
 /// A writer into a pipe, flushed a line at a time by the channel.
 const PipeWriter = struct {
     pipe: *Pipe,

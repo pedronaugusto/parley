@@ -643,7 +643,11 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
         }
         const Request = struct { method: []const u8, params: Raw = .{ .bytes = "{}" } };
         const r = strand.json.parseLeaky(Request, arena, m.value, types.readOptions(c.jsonLimits())) catch return error.Protocol;
-        const message = try arena.print("{{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"{s}\",\"params\":{s}}}", .{ r.method, r.params.bytes });
+        // The method as decoded is text, its quotes and backslashes plain: written back as a
+        // JSON string, so the message read again is the request the server sent.
+        var method_out: Writer.Allocating = .init(arena);
+        wire.writeString(&method_out.writer, r.method) catch return error.OutOfMemory;
+        const message = try arena.print("{{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":{s},\"params\":{s}}}", .{ method_out.written(), r.params.bytes });
         const asked = wire.decode(arena, message, .{ .limits = c.jsonLimits() }) catch return error.Protocol;
         const answer = try c.serveRequest(io, arena, asked.request);
         const bytes = switch (answer) {
