@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pins strand 4506032, strand-schema 7b94941, uplink 45754ab, clearance cd6d2af and conduit 9be9e7b, the heads on aegis 0.5.0 the train releases; development on preflight 9189aab and shakedown 1f0ff62 until the train tags them, and the workflow generated for that preflight's ci, release and nightly tiers.
 - parley's own development holds it to the family's policy: `"policy": "family"` in ci/preflight.json, beside the hardened profile ci/workflow.json declares; the hardened and hardened-tsan legs pass.
 - `wire.writeString` is strand's own string writer (`strand.json.writeString`, bad UTF-8 replaced), where parley kept a copy; the property tests write their JSON strings through it, off `std.json` (the family adoption pass).
 - A task's times (`tasks.writeTime`) are written through almanac's calendar, a new dependency, in place of std's epoch arithmetic: an instant past almanac's last year, 9999, is written as its last instant, where std's arithmetic ran on unchecked.
