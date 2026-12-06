@@ -49,8 +49,8 @@
         },
 
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit#9be9e7b8cd554023c382bf66650dcab061bca609",
-            .hash = "conduit-0.10.6-4rIA7-q-FwAKkRAjedJyjF_X4cb4DF4E31zSvii5QshH",
+            .url = "git+https://github.com/pedronaugusto/conduit#57f07d3a4b2bdccd821dd358f19d464fad14b03a",
+            .hash = "conduit-0.10.6-4rIA75zJFwAGzkXSLw74dHj9ilAWYpuxHPKkRv5eAdMJ",
             .lazy = true,
         },
     },
