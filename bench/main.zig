@@ -845,7 +845,7 @@ pub fn main(init: std.process.Init) !void {
     } else args.len;
     // The build names the fixture from where it ran, the package's root; a
     // benchmark runs from a directory of its own.
-    const fixture = try std.fs.path.resolveAlloc(init.arena.allocator(), &.{ provenance.root, bench_options.server });
+    const fixture = try std.Io.Dir.path.resolveAlloc(init.arena.allocator(), &.{ provenance.root, bench_options.server });
     const command: []const []const u8 = if (split + 1 < args.len) args[split + 1 ..] else &.{fixture};
     var own = args[1..split];
     const memory_mode = own.len != 0 and std.mem.eql(u8, own[0], "memory");
