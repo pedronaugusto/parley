@@ -92,7 +92,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
     const p = package.builder;
     const module = package.module("parley");
-    const aegis = p.dependency("aegis", .{ .target = target, .optimize = optimize });
     const strand = p.dependency("strand", .{ .target = target, .optimize = optimize });
     const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
 
@@ -132,7 +131,6 @@ pub fn dev(b: *std.Build, tools: type) void {
 
     // parley.process's tests launch a real server: the fixture, built here
     // and named to them by its path. The benchmarks launch it too.
-    const conduit_package = p.dependency("conduit", .{ .target = target, .optimize = optimize });
     const fixture = fixtureServer(b, "parley-fixture-server", target, optimize) orelse return;
     const process_module = package.module("parley.process");
     const test_options = b.addOptions();
@@ -258,9 +256,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
     // A project that depends on parley by path, with only the packages
     // parley needs: the build a consumer gets.
-    const almanac = p.dependency("almanac", .{ .target = target, .optimize = optimize });
-    const strand_schema = p.dependency("strand_schema", .{ .target = target, .optimize = optimize });
-    tools.preflight.addConsumerCheck(b, p, .{ .package = "parley", .program = p.path("ci/consumer.zig"), .packages = &.{ aegis, strand, almanac, strand_schema, uplink_package, conduit_package, clearance_package }, .modules = &.{ "parley", "parley.http", "parley.process", "parley.oauth", "parley.validation" } });
+    tools.preflight.addConsumerCheck(b, p, .{ .package = "parley", .program = p.path("ci/consumer.zig"), .modules = &.{ "parley", "parley.http", "parley.process", "parley.oauth", "parley.validation" } });
 }
 
 /// The tests run in the `parley` module itself, which gets shakedown for
