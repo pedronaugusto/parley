@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
 - Pins strand 4506032, strand-schema 864c0ec, uplink 74366ee, clearance 249fa29 and conduit 57f07d3, the heads on aegis 0.5.0 the train releases; development on preflight fab26f2 and shakedown 1f0ff62 until the train tags them, and the workflow generated for that preflight's ci, release and nightly tiers.
 - parley's own development holds it to the family's policy: `"policy": "family"` in ci/preflight.json, beside the hardened profile ci/workflow.json declares; the hardened and hardened-tsan legs pass.
 - `wire.writeString` is strand's own string writer (`strand.json.writeString`, bad UTF-8 replaced), where parley kept a copy; the property tests write their JSON strings through it, off `std.json` (the family adoption pass).

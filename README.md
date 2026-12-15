@@ -13,7 +13,7 @@ extension and authorization are built.
 
 ## Install
 
-Requires Zig 0.17.0. Fetch with `zig fetch --save
+Requires Zig 0.17.1. Fetch with `zig fetch --save
 git+https://github.com/pedronaugusto/parley`, then take the modules you use
 through `b.dependency` and add them to your executable's imports: `parley`, on
 std, strand (JSON), almanac (a task's times) and aegis (a std-only library of
