@@ -3,7 +3,7 @@
 //! seeded in every test run, and by the fuzzer under `bay properties --fuzz`.
 const std = @import("std");
 const shake = @import("shakedown");
-const headers = @import("headers.zig");
+const headers = @import("parley.http").headers;
 
 const values = [_][]const u8{
     "us-west1",

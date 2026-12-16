@@ -4,12 +4,9 @@ const std = @import("std");
 const shakedown = @import("shakedown");
 const parley = @import("parley");
 const uplink = @import("uplink");
-const Endpoint = @import("Endpoint.zig");
-const SseEndpoint = @import("SseEndpoint.zig");
-
-test {
-    _ = @import("headers.zig");
-}
+const http = @import("parley.http");
+const Endpoint = http.Endpoint;
+const SseEndpoint = http.SseEndpoint;
 
 const testing = std.testing;
 const Io = std.Io;
@@ -247,7 +244,7 @@ fn acceptEmpty(_: *parley.Client.Handlers, _: Io, _: std.mem.Allocator, _: []con
     return .{ .action = .accept, .content = .{ .bytes = "{}" } };
 }
 
-const Transport = @import("Transport.zig");
+const Transport = http.Transport;
 
 fn clientRound(io: Io, h: *Harness, revisions: []const parley.Revision, expect: parley.Client.Era) !void {
     var url_buffer: [64]u8 = undefined;
@@ -812,4 +809,21 @@ test "HTTP+SSE: a POST whose answer's write to the stream is canceled returns Ca
     const answered = c.post(io, initialize_2024) catch null;
     try testing.expectEqual(@as(?std.http.Status, null), answered);
     try testing.expectEqual(@as(usize, 1), fio.fired().len);
+}
+
+test "plain values travel as they are; others in the sentinel, which reads back" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("us-west1", try http.headers.encode(a, "us-west1"));
+    // The spec's own examples (2026-07-28 streamable-http, value encoding).
+    try std.testing.expectEqualStrings("=?base64?SGVsbG8sIOS4lueVjA==?=", try http.headers.encode(a, "Hello, 世界"));
+    try std.testing.expectEqualStrings("=?base64?IHBhZGRlZCA=?=", try http.headers.encode(a, " padded "));
+    try std.testing.expectEqualStrings("=?base64?bGluZTEKbGluZTI=?=", try http.headers.encode(a, "line1\nline2"));
+    try std.testing.expectEqualStrings("=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=", try http.headers.encode(a, "=?base64?literal?="));
+    for ([_][]const u8{ "us-west1", "Hello, 世界", " padded ", "line1\nline2", "=?base64?literal?=", "" }) |v| {
+        try std.testing.expectEqualStrings(v, try http.headers.decode(a, try http.headers.encode(a, v)));
+    }
+    try std.testing.expectError(error.Invalid, http.headers.decode(a, "=?base64?!!!?="));
+    try std.testing.expectError(error.Invalid, http.headers.decode(a, "a\x01b"));
 }

@@ -49,6 +49,10 @@ pub const modules: []const gantry.NamedModule = &.{
     .{ .name = "parley", .path = "src/parley.zig", .from = "src/process*.zig" },
     .{ .name = "parley", .path = "src/parley.zig", .from = "src/oauth/**" },
     .{ .name = "parley.http", .path = "src/http.zig", .from = "src/oauth/**" },
+    .{ .name = "parley.http", .path = "src/http.zig", .from = "src/http/tests.zig" },
+    .{ .name = "parley.http", .path = "src/http.zig", .from = "src/http/property_test.zig" },
+    .{ .name = "parley.oauth", .path = "src/oauth.zig", .from = "src/oauth/tests.zig" },
+    .{ .name = "parley.process", .path = "src/process.zig", .from = "src/process_test.zig" },
     .{ .name = "parley", .path = "src/parley.zig", .from = "src/validation.zig" },
     .{ .name = "parley.validation", .path = "src/validation.zig", .from = "src/*_test.zig" },
 };

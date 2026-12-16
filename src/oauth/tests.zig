@@ -9,9 +9,9 @@ const oauth = @import("clearance.oauth");
 const cloak = @import("cloak");
 const parley = @import("parley");
 const http = @import("parley.http");
-const Authorizer = @import("Authorizer.zig");
-const Guard = @import("Guard.zig");
-const ResourceMetadata = @import("ResourceMetadata.zig");
+const Authorizer = @import("parley.oauth").Authorizer;
+const Guard = @import("parley.oauth").Guard;
+const ResourceMetadata = @import("parley.oauth").ResourceMetadata;
 
 const testing = std.testing;
 const Io = std.Io;

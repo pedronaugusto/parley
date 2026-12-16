@@ -22,7 +22,3 @@ pub const dpop = @import("clearance.oauth").dpop;
 pub const Authorizer = @import("oauth/Authorizer.zig");
 pub const Guard = @import("oauth/Guard.zig");
 pub const ResourceMetadata = @import("oauth/ResourceMetadata.zig");
-
-test {
-    _ = @import("oauth/tests.zig");
-}

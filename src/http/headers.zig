@@ -58,20 +58,3 @@ pub fn decode(arena: Allocator, value: []const u8) DecodeError![]const u8 {
     base64.Decoder.decode(out, body) catch return error.Invalid;
     return out;
 }
-
-test "plain values travel as they are; others in the sentinel, which reads back" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try std.testing.expectEqualStrings("us-west1", try encode(a, "us-west1"));
-    // The spec's own examples (2026-07-28 streamable-http, value encoding).
-    try std.testing.expectEqualStrings("=?base64?SGVsbG8sIOS4lueVjA==?=", try encode(a, "Hello, 世界"));
-    try std.testing.expectEqualStrings("=?base64?IHBhZGRlZCA=?=", try encode(a, " padded "));
-    try std.testing.expectEqualStrings("=?base64?bGluZTEKbGluZTI=?=", try encode(a, "line1\nline2"));
-    try std.testing.expectEqualStrings("=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=", try encode(a, "=?base64?literal?="));
-    for ([_][]const u8{ "us-west1", "Hello, 世界", " padded ", "line1\nline2", "=?base64?literal?=", "" }) |v| {
-        try std.testing.expectEqualStrings(v, try decode(a, try encode(a, v)));
-    }
-    try std.testing.expectError(error.Invalid, decode(a, "=?base64?!!!?="));
-    try std.testing.expectError(error.Invalid, decode(a, "a\x01b"));
-}

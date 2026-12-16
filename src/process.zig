@@ -256,24 +256,3 @@ pub const Kept = struct {
         return buffer[0..n];
     }
 };
-
-test "the latest bytes are kept" {
-    const io = std.testing.io;
-    var kept: Kept = try .init(std.testing.allocator, 4);
-    defer kept.deinit(std.testing.allocator);
-    var buffer: [8]u8 = undefined;
-    try std.testing.expectEqualStrings("", kept.tail(io, &buffer));
-    kept.append(io, "ab");
-    try std.testing.expectEqualStrings("ab", kept.tail(io, &buffer));
-    kept.append(io, "cdef");
-    try std.testing.expectEqualStrings("cdef", kept.tail(io, &buffer));
-    kept.append(io, "g");
-    try std.testing.expectEqualStrings("defg", kept.tail(io, &buffer));
-    kept.append(io, "0123456789");
-    try std.testing.expectEqualStrings("6789", kept.tail(io, &buffer));
-    try std.testing.expectEqualStrings("89", kept.tail(io, buffer[0..2]));
-}
-
-test {
-    _ = @import("process_test.zig");
-}

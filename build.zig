@@ -98,58 +98,64 @@ pub fn dev(b: *std.Build, tools: type) void {
     const test_step = b.step("test", "Run the tests, the example and each benchmark once");
     const check = b.step("check", "Compile the tests, the example and the benchmarks without running them");
 
+    const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = optimize }).module("shakedown");
+
     // The suite alone, in the mode asked for: what ThreadSanitizer runs.
-    // parley.http's tests are a binary of their own, rooted in that module.
+    // parley's own tests run in its module; those of the modules beside it
+    // are one more program, as each in its own compiled uplink and cloak again.
     const tests = suite(b, "parley-tests", target, optimize, filters);
     // Each lazy dependency below is needed here: one not fetched yet ends
     // this configure pass, and the build fetches it and configures again.
     const uplink_package = p.dependency("uplink", .{ .target = target, .optimize = optimize });
-    const http_tests = b.addTest(.{ .name = "parley-http-tests", .filters = filters, .root_module = package.module("parley.http") });
     const unit = b.step("unit", "Run the test suite alone");
     const tests_run = b.addRunArtifact(tests);
-    const http_run = b.addRunArtifact(http_tests);
-    http_run.step.dependOn(&tests_run.step);
     unit.dependOn(&tests_run.step);
-    unit.dependOn(&http_run.step);
     test_step.dependOn(unit);
     check.dependOn(&tests.step);
-    check.dependOn(&http_tests.step);
 
-    // parley.oauth's tests: an authorization server, a guarded endpoint and
-    // a client signing in, over loopback.
+    // parley.oauth's tests sign tokens with a cloak key: an authorization
+    // server, a guarded endpoint and a client signing in, over loopback.
     const clearance_package = p.dependency("clearance", .{ .target = target, .optimize = optimize });
-    const oauth_module = package.module("parley.oauth");
-    // The tests sign tokens with a cloak key.
-    if (oauth_module.import_table.get("cloak") == null) {
-        oauth_module.addImport("cloak", clearance_package.builder.dependency("cloak", .{ .target = target, .optimize = optimize }).module("cloak"));
-    }
-    const oauth_tests = b.addTest(.{ .name = "parley-oauth-tests", .filters = filters, .root_module = oauth_module });
-    const oauth_run = b.addRunArtifact(oauth_tests);
-    oauth_run.step.dependOn(&http_run.step);
-    unit.dependOn(&oauth_run.step);
-    check.dependOn(&oauth_tests.step);
-
+    const cloak = clearance_package.builder.dependency("cloak", .{ .target = target, .optimize = optimize }).module("cloak");
     // parley.process's tests launch a real server: the fixture, built here
-    // and named to them by its path. The benchmarks launch it too.
+    // and named to them by their run.
     const fixture = fixtureServer(b, "parley-fixture-server", target, optimize) orelse return;
-    const process_module = package.module("parley.process");
-    const process_tests = b.addTest(.{ .name = "parley-process-tests", .filters = filters, .root_module = process_module });
-    const process_run = b.addRunArtifact(process_tests);
+    const modules_tests = b.addTest(.{ .name = "parley-modules-tests", .filters = filters, .root_module = b.createModule(.{
+        .root_source_file = p.path("src/modules_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "parley", .module = package.module("parley") },
+            .{ .name = "parley.http", .module = package.module("parley.http") },
+            .{ .name = "parley.oauth", .module = package.module("parley.oauth") },
+            .{ .name = "parley.process", .module = package.module("parley.process") },
+            .{ .name = "uplink", .module = uplink_package.module("uplink") },
+            .{ .name = "clearance", .module = clearance_package.module("clearance") },
+            .{ .name = "clearance.oauth", .module = clearance_package.module("clearance.oauth") },
+            .{ .name = "cloak", .module = cloak },
+            .{ .name = "shakedown", .module = shakedown },
+        },
+    }) });
+    const modules_run = b.addRunArtifact(modules_tests);
     // The run's, not an option: an option would have the tests' compile, and any check of it, build the server first.
-    process_run.addPrefixedFileArg("--preflight-env=PARLEY_FIXTURE_SERVER=", fixture.getEmittedBin());
-    process_run.step.dependOn(&http_run.step);
-    unit.dependOn(&process_run.step);
-    check.dependOn(&process_tests.step);
-    b.step("fixture-server", "Build the server the process tests and the benchmarks launch, into zig-out/bin").dependOn(&b.addInstallArtifact(fixture, .{}).step);
+    modules_run.addPrefixedFileArg("--preflight-env=PARLEY_FIXTURE_SERVER=", fixture.getEmittedBin());
+    modules_run.step.dependOn(&tests_run.step);
+    unit.dependOn(&modules_run.step);
+    check.dependOn(&modules_tests.step);
+    b.step("fixture-server", "Build the server the process tests launch, into zig-out/bin").dependOn(&b.addInstallArtifact(fixture, .{}).step);
 
     // The properties alone, every test of the binary a property: what the
     // fuzzer runs over every parser of what a peer sends.
     const properties = suite(b, "parley-properties", target, optimize, &.{"property_test."});
-    const http_module = package.module("parley.http");
-    if (http_module.import_table.get("shakedown") == null) {
-        http_module.addImport("shakedown", b.dependency("shakedown", .{ .target = target, .optimize = optimize }).module("shakedown"));
-    }
-    const http_properties = b.addTest(.{ .name = "parley-http-properties", .filters = &.{"property_test."}, .root_module = http_module });
+    const http_properties = b.addTest(.{ .name = "parley-http-properties", .root_module = b.createModule(.{
+        .root_source_file = p.path("src/http/property_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "parley.http", .module = package.module("parley.http") },
+            .{ .name = "shakedown", .module = shakedown },
+        },
+    }) });
     const properties_step = b.step("properties", "Run the properties alone");
     properties_step.dependOn(&b.addRunArtifact(properties).step);
     properties_step.dependOn(&b.addRunArtifact(http_properties).step);

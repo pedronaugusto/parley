@@ -2,7 +2,7 @@
 //! built by the tests' build, its path in their environment.
 const std = @import("std");
 const parley = @import("parley");
-const process = @import("process.zig");
+const process = @import("parley.process");
 
 const testing = std.testing;
 
@@ -114,4 +114,42 @@ test "a cancel that lands while a failed spawn reaps its child is the caller's a
     while (!refusing_waits.load(.acquire) and waited < 1000) : (waited += 1) try testing.io.sleep(.fromMilliseconds(10), .awake);
     try testing.expect(refusing_waits.load(.acquire));
     try testing.expectError(error.Canceled, spawning.cancel(testing.io));
+}
+
+test "the latest bytes are kept" {
+    const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
+    // The server says "ready\n", then each text, a write each; the last four bytes of it all are kept.
+    const said = [_]struct { texts: []const []const u8, tail: []const u8 }{
+        .{ .texts = &.{}, .tail = "ady\n" },
+        .{ .texts = &.{"ab"}, .tail = "y\nab" },
+        .{ .texts = &.{ "ab", "cdef" }, .tail = "cdef" },
+        .{ .texts = &.{ "ab", "cdef", "g" }, .tail = "defg" },
+        .{ .texts = &.{ "ab", "cdef", "g", "0123456789" }, .tail = "6789" },
+    };
+    var buffer: [8]u8 = undefined;
+    for (said) |case| {
+        const argv = try std.mem.concat(testing.allocator, []const u8, &.{ &.{ server, "--say" }, case.texts });
+        defer testing.allocator.free(argv);
+        const child = try process.Child.spawn(testing.allocator, io, .{
+            .argv = argv,
+            .client = client_options,
+            .stderr = .{ .kept = .literal("4B") },
+        });
+        defer child.deinit(io);
+        try child.client.connect(io);
+        _ = try child.close(io);
+        try testing.expectEqualStrings(case.tail, child.stderrTail(io, &buffer));
+        // A buffer smaller than what is kept takes the latest of it.
+        try testing.expectEqualStrings(case.tail[2..], child.stderrTail(io, buffer[0..2]));
+    }
+    const silent = try process.Child.spawn(testing.allocator, io, .{
+        .argv = &.{ server, "--exit" },
+        .client = client_options,
+        .stderr = .{ .kept = .literal("4B") },
+    });
+    defer silent.deinit(io);
+    _ = try silent.close(io);
+    try testing.expectEqualStrings("", silent.stderrTail(io, &buffer));
 }
