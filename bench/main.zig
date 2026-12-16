@@ -6,11 +6,11 @@
 //! The `wire/` and `server/` rows run parley in process. The `stdio/` and
 //! `http/` rows drive a server process the way a client does, with requests
 //! written as bytes, so the driver costs the same whatever it measures: the
-//! fixture server (src/testing/server.zig, built in the benchmark's mode) by
-//! default, or any server named after `--` that takes the fixture's
-//! arguments (`--tools <n>`, `--port <port>`) and serves its tools (`echo`,
-//! `sleep`): `parley-bench [rows] -- <program> <arguments>...`. The rival
-//! SDKs are measured that way, in trials.
+//! fixture server (src/testing/server.zig) by default, which is this program
+//! started again with `--fixture-server`, or any server named after `--` that
+//! takes the fixture's arguments (`--tools <n>`, `--port <port>`) and serves
+//! its tools (`echo`, `sleep`): `parley-bench [rows] -- <program>
+//! <arguments>...`. The rival SDKs are measured that way, in trials.
 //!
 //! Rows of single requests are latency rows: each request is timed alone,
 //! and the row's median and p99 are its p50 and p99. Each era has its rows:
@@ -33,7 +33,7 @@ const conduit = @import("conduit");
 const uplink = @import("uplink");
 const shakedown = @import("shakedown");
 const provenance = @import("preflight_bench_options");
-const bench_options = @import("bench_options");
+const fixture_server = @import("fixture_server");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -837,16 +837,18 @@ fn httpRows(comptime era: Era) [4]Row {
     };
 }
 
+/// The first argument that makes this program the fixture server.
+const serve_flag = "--fixture-server";
+
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    // The server after `--`; the fixture's without one.
+    if (args.len > 1 and std.mem.eql(u8, args[1], serve_flag)) return fixture_server.main(init);
+    // The server after `--`; this program as the fixture's without one.
     const split = for (args[1..], 1..) |arg, i| {
         if (std.mem.eql(u8, arg, "--")) break i;
     } else args.len;
-    // The build names the fixture from where it ran, the package's root; a
-    // benchmark runs from a directory of its own.
-    const fixture = try std.Io.Dir.path.resolveAlloc(init.arena.allocator(), &.{ provenance.root, bench_options.server });
-    const command: []const []const u8 = if (split + 1 < args.len) args[split + 1 ..] else &.{fixture};
+    const self = try std.process.executablePathAlloc(init.io, init.arena.allocator());
+    const command: []const []const u8 = if (split + 1 < args.len) args[split + 1 ..] else &.{ self, serve_flag };
     var own = args[1..split];
     const memory_mode = own.len != 0 and std.mem.eql(u8, own[0], "memory");
     if (memory_mode) own = own[1..];

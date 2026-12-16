@@ -133,11 +133,10 @@ pub fn dev(b: *std.Build, tools: type) void {
     // and named to them by its path. The benchmarks launch it too.
     const fixture = fixtureServer(b, "parley-fixture-server", target, optimize) orelse return;
     const process_module = package.module("parley.process");
-    const test_options = b.addOptions();
-    test_options.addOptionPath("server", fixture.getEmittedBin());
-    process_module.addOptions("test_options", test_options);
     const process_tests = b.addTest(.{ .name = "parley-process-tests", .filters = filters, .root_module = process_module });
     const process_run = b.addRunArtifact(process_tests);
+    // The run's, not an option: an option would have the tests' compile, and any check of it, build the server first.
+    process_run.addPrefixedFileArg("--preflight-env=PARLEY_FIXTURE_SERVER=", fixture.getEmittedBin());
     process_run.step.dependOn(&http_run.step);
     unit.dependOn(&process_run.step);
     check.dependOn(&process_tests.step);
@@ -276,22 +275,25 @@ fn suite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, opti
 /// (src/testing/server.zig), in the mode asked for: over stdio or HTTP, on
 /// a reactor runtime. Null until uplink is fetched.
 fn fixtureServer(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Step.Compile {
+    return b.addExecutable(.{ .name = name, .root_module = fixtureModule(b, target, optimize) orelse return null });
+}
+
+/// The server's module: the tests' server is a program of it, and the
+/// benchmark holds it, to launch itself as the server it drives.
+fn fixtureModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Module {
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
     const uplink = package.builder.dependencyLazy("uplink", .{ .target = target, .optimize = optimize }) catch return null;
     const reactor = uplink.builder.dependencyLazy("reactor", .{ .target = target, .optimize = optimize }) catch return null;
-    return b.addExecutable(.{
-        .name = name,
-        .root_module = b.createModule(.{
-            .root_source_file = package.path("src/testing/server.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "parley", .module = package.module("parley") },
-                .{ .name = "parley.http", .module = package.module("parley.http") },
-                .{ .name = "uplink", .module = uplink.module("uplink") },
-                .{ .name = "reactor", .module = reactor.module("reactor") },
-            },
-        }),
+    return b.createModule(.{
+        .root_source_file = package.path("src/testing/server.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "parley", .module = package.module("parley") },
+            .{ .name = "parley.http", .module = package.module("parley.http") },
+            .{ .name = "uplink", .module = uplink.module("uplink") },
+            .{ .name = "reactor", .module = reactor.module("reactor") },
+        },
     });
 }
 
@@ -299,21 +301,18 @@ fn fixtureServer(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
 /// its own mode, so a ReleaseFast benchmark over the Debug module would time
 /// the Debug module. `b` is the development build; preflight adds shakedown.
 /// With it what the process rows drive: conduit to launch a server and read
-/// its memory, uplink's client for HTTP, and the fixture server built in the
-/// same mode, named by `bench_options.server`.
+/// its memory, uplink's client for HTTP, and the fixture server, which the
+/// benchmark becomes when it starts itself with `--fixture-server`.
 fn benchImports(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) []const std.Build.Module.Import {
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
     const p = package.builder;
     const conduit = p.dependency("conduit", .{ .target = target, .optimize = optimize });
     const uplink = p.dependency("uplink", .{ .target = target, .optimize = optimize });
-    // Its own name: the tests' fixture is another build of it, in their mode.
-    const fixture = fixtureServer(b, "parley-bench-fixture-server", target, optimize).?; // the configure pass reaching benchmarks has fetched uplink and reactor
-    const options = b.addOptions();
-    options.addOptionPath("server", fixture.getEmittedBin());
+    const server = fixtureModule(b, target, optimize).?; // the configure pass reaching benchmarks has fetched uplink and reactor
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "parley", .module = package.module("parley") },
         .{ .name = "conduit", .module = conduit.module("conduit") },
         .{ .name = "uplink", .module = uplink.module("uplink") },
-        .{ .name = "bench_options", .module = options.createModule() },
+        .{ .name = "fixture_server", .module = server },
     }) catch @panic("OOM");
 }

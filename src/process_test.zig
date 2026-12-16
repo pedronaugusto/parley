@@ -1,18 +1,26 @@
 //! A real server process: the fixture server (src/testing/server.zig),
-//! built by the tests' build and named by `test_options`.
+//! built by the tests' build, its path in their environment.
 const std = @import("std");
 const parley = @import("parley");
 const process = @import("process.zig");
-const options = @import("test_options");
 
 const testing = std.testing;
 
 const client_options: parley.Client.Options = .{ .info = .{ .name = "c", .version = "1" }, .validator = null };
 
+/// The fixture server's path, which the run gives the tests.
+fn fixtureServer() ![]const u8 {
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    return testing.allocator.dupe(u8, env.get("PARLEY_FIXTURE_SERVER") orelse return error.NoFixtureServer);
+}
+
 test "a server process answers its client, and ends when its input does" {
     const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
     const child = try process.Child.spawn(testing.allocator, io, .{
-        .argv = &.{options.server},
+        .argv = &.{server},
         .client = client_options,
         .stderr = .{ .kept = .literal("4KiB") },
     });
@@ -32,8 +40,10 @@ test "a server process answers its client, and ends when its input does" {
 
 test "a server that stays after its input ends is asked to stop" {
     const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
     const child = try process.Child.spawn(testing.allocator, io, .{
-        .argv = &.{ options.server, "--linger" },
+        .argv = &.{ server, "--linger" },
         .client = client_options,
         .stderr = .ignore,
         .grace = .literal("100ms"),
@@ -46,8 +56,10 @@ test "a server that stays after its input ends is asked to stop" {
 
 test "a request to a server that has gone fails Closed" {
     const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
     const child = try process.Child.spawn(testing.allocator, io, .{
-        .argv = &.{ options.server, "--exit" },
+        .argv = &.{ server, "--exit" },
         .client = client_options,
         .stderr = .ignore,
     });
@@ -79,8 +91,10 @@ fn refuseOnceCanceled(_: ?*anyopaque, _: *std.Io.Group, _: []const u8, _: std.me
 /// A spawn that fails with a cancel pending: the cancel is the task's
 /// after it, where reaping the half-started child spent it.
 fn spawnRefused(io: std.Io) !void {
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
     try testing.expectError(error.ConcurrencyUnavailable, process.Child.spawn(testing.allocator, io, .{
-        .argv = &.{options.server},
+        .argv = &.{server},
         .client = client_options,
         .stderr = .ignore,
         // No task of conduit's own: the first `concurrent` is the client's

@@ -44,6 +44,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Mixed operators are parenthesized where Zig master refuses them as ambiguous (`x catch … orelse y`): the parentheses say what Zig 0.17 already did, and nothing changes at runtime.
 - An error with nowhere to go is logged (scope `parley`, as a warning) where it was dropped: a frame of a server's (`stdio.Channel`) or an event of a session's stream (`http.Transport`) passed over for want of memory, a session stream never read for want of memory, a server `process.Child.spawn` or `process.Child.deinit` could not end, and a read of a kept standard error that failed other than at its end.
 - A claim the code makes where an error cannot come is checked in every build (`aegis.assert.never`), where `catch unreachable` was undefined behaviour in a fast build: a counted body that fits, a task's or a session's state checked under its lock, a signal set once under its lock, a secret allocated to its length.
+- The process tests take the fixture server's path from their run, and the benchmark is its own fixture server
+  (`parley-bench --fixture-server`), where both had the path compiled in and every check of either built the server
+  first. The benchmark's memory rows read the same: medians of five runs 11,072 and 11,056 KiB at rest, 78,512 and
+  78,576 KiB after a 64 MiB message, before and after, inside the spread of the runs.
+
 ### Fixed
 
 - A server or client whose `Io` has no task to spare is served on Windows too: uplink and clearance pinned at their mains (bd2755e, da0f524), on reactor 768bbf4, which bounds a stream socket's read or write on the calling thread where `Io.Threaded` refuses a timed one. A batch whose request runs on its connection's own task, served on such an `Io`, failed on Windows with its request never read.
