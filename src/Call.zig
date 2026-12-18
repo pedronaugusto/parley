@@ -209,7 +209,7 @@ fn member(object: []const u8, key: []const u8, limits: strand.core.Limits) Error
 }
 
 fn parseAnswer(comptime T: type, arena: Allocator, raw: Raw, limits: strand.core.Limits) Error!T {
-    return strand.json.parseLeaky(T, arena, raw.bytes, types.readOptions(limits)) catch |err| switch (err) {
+    return strand.json.parseLeaky(T, arena, raw.bytes, types.accept, types.readOptions(limits)) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.InvalidInput,
     };

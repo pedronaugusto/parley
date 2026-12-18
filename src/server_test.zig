@@ -74,7 +74,7 @@ fn greet(call: *Call) Call.Error!parley.ToolResult {
     };
     if (!std.mem.eql(u8, call.state() orelse "", "round-1")) return error.InvalidInput;
     const Content = struct { name: []const u8 };
-    const content = strand.json.parseLeaky(Content, call.arena, answer.content.?.bytes, .{}) catch return error.InvalidInput;
+    const content = strand.json.parseLeaky(Content, call.arena, answer.content.?.bytes, .{}, .{}) catch return error.InvalidInput;
     return .ofText(try call.arena.print("hello {s}", .{content.name}));
 }
 
@@ -231,7 +231,7 @@ test "input across rounds: asked, retried with the answer and the sealed state, 
     const first = try ask(&s, a, &r, "tools/call", "{\"name\":\"greet\"," ++ meta ++ "}");
     try expectContains(first, "\"resultType\":\"input_required\",\"inputRequests\":{\"name\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"Who are you?\",\"requestedSchema\":{");
     const Answer = struct { result: struct { requestState: []const u8 } };
-    const parsed = try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true });
+    const parsed = try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true }, .{});
     const sealed = parsed.result.requestState;
     try testing.expect(std.mem.find(u8, sealed, "round-1") == null);
     const retry = try a.print("{{\"name\":\"greet\",\"inputResponses\":{{\"name\":{{\"action\":\"accept\",\"content\":{{\"name\":\"ada\"}}}}}},\"requestState\":\"{s}\",{s}}}", .{ sealed, meta });
@@ -372,7 +372,7 @@ test "an accepted elicitation's content is checked against the schema it asked w
     defer r.deinit();
     const first = try ask(&s, a, &r, "tools/call", "{\"name\":\"greet\"," ++ meta ++ "}");
     const Answer = struct { result: struct { requestState: []const u8 } };
-    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true })).result.requestState;
+    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true }, .{})).result.requestState;
     // `name` is required and a string: content without it, or with a
     // number, is not the answer to what was asked.
     for ([_][]const u8{ "{}", "{\"name\":5}" }) |content| {

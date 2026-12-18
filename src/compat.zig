@@ -252,7 +252,7 @@ pub const Session = struct {
         if (h.lifecycle.current() != .awaiting) return failure(.invalid_request, "the session is initialized already");
         const owned = h.arena.allocator();
         const params = try owned.dupe(u8, request.params orelse return failure(.invalid_params, "initialize has no params"));
-        const p = strand.json.parseLeaky(Params, owned, params, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        const p = strand.json.parseLeaky(Params, owned, params, types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "initialize's params are not what the schema says"),
         };
@@ -277,7 +277,7 @@ pub const Session = struct {
     }
 
     fn setLevel(s: *Session, io: Io, arena: Allocator, request: wire.Request) Server.HandleError!Server.Reply {
-        const p = strand.json.parseLeaky(struct { level: types.LoggingLevel }, arena, request.params orelse "{}", types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        const p = strand.json.parseLeaky(struct { level: types.LoggingLevel }, arena, request.params orelse "{}", types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "level is not a logging level"),
         };
@@ -288,7 +288,7 @@ pub const Session = struct {
     }
 
     fn subscribe(s: *Session, io: Io, arena: Allocator, request: wire.Request, on: bool) Server.HandleError!Server.Reply {
-        const p = strand.json.parseLeaky(struct { uri: []const u8 }, arena, request.params orelse "{}", types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        const p = strand.json.parseLeaky(struct { uri: []const u8 }, arena, request.params orelse "{}", types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "uri is missing"),
         };

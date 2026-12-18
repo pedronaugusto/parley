@@ -63,7 +63,7 @@ fn readObject(arena: Allocator, raw: []const u8, limits: strand.core.Limits) Rea
 }
 
 fn parse(comptime T: type, arena: Allocator, bytes: []const u8, limits: strand.core.Limits) ReadError!T {
-    return json.parseLeaky(T, arena, bytes, types.readOptions(limits)) catch |err| switch (err) {
+    return json.parseLeaky(T, arena, bytes, types.accept, types.readOptions(limits)) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.Malformed,
     };

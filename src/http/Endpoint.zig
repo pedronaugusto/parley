@@ -622,7 +622,7 @@ fn paramMismatch(e: *Endpoint, io: Io, arena: Allocator, request: *const Request
         };
         const v = value.?;
         const same = switch (p.kind) {
-            .string => if (strand.json.parseLeaky([]const u8, arena, v, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |_| false,
+            .string => if (strand.json.parseLeaky([]const u8, arena, v, .{}, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |_| false,
             .boolean => std.mem.eql(u8, v, given),
             .integer => numericallyEqual(v, given),
         };
@@ -666,7 +666,7 @@ fn member(arena: Allocator, params: ?[]const u8, name: []const u8, limits: stran
     var members: strand.json.Members = undefined;
     members.init(bytes, .{ .limits = limits });
     while (members.next() catch return null) |m| if (m.is(name)) {
-        return strand.json.parseLeaky([]const u8, arena, m.value, .{ .limits = limits }) catch null;
+        return strand.json.parseLeaky([]const u8, arena, m.value, .{}, .{ .limits = limits }) catch null;
     };
     return null;
 }

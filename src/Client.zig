@@ -317,7 +317,7 @@ pub fn connect(c: *Client, io: Io) ConnectError!void {
 /// The newest version the server names that this client speaks.
 fn chooseVersion(arena: Allocator, limits: strand.core.Limits, spoken: []const Revision, data: ?[]const u8) ?Revision {
     const Data = struct { supported: []const []const u8 = &.{} };
-    const d = strand.json.parseLeaky(Data, arena, data orelse return null, types.readOptions(limits)) catch return null;
+    const d = strand.json.parseLeaky(Data, arena, data orelse return null, types.accept, types.readOptions(limits)) catch return null;
     var best: ?Revision = null;
     for (d.supported) |name| if (Revision.named(name)) |r| {
         for (spoken) |known| if (known == r) {
@@ -333,7 +333,7 @@ fn keepDiscovery(c: *Client, result: []const u8) ConnectError!void {
     } = null };
     const kept = c.arena.allocator();
     const bytes = try kept.dupe(u8, result);
-    const d = strand.json.parseLeaky(Discovery, kept, bytes, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const d = strand.json.parseLeaky(Discovery, kept, bytes, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     c.server_capabilities = d.capabilities.bytes;
     c.instructions = d.instructions;
     if (d._meta) |m| c.server_info = m.@"io.modelcontextprotocol/serverInfo";
@@ -366,7 +366,7 @@ fn openSession(c: *Client, io: Io, arena: Allocator) ConnectError!void {
     };
     const kept = c.arena.allocator();
     const bytes = try kept.dupe(u8, result);
-    const r = strand.json.parseLeaky(Initialized, kept, bytes, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const r = strand.json.parseLeaky(Initialized, kept, bytes, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     const revision = Revision.named(r.protocolVersion) orelse return error.Unsupported;
     if (revision.stateless()) return error.Protocol;
     for (c.options.revisions) |spoken| {
@@ -486,7 +486,7 @@ pub fn serveRequest(c: *Client, io: Io, arena: Allocator, request: wire.Request)
 /// SEP-1034).
 fn withDefaults(arena: Allocator, limits: strand.core.Limits, params: []const u8, content: []const u8) error{OutOfMemory}![]const u8 {
     const Form = struct { requestedSchema: struct { properties: ?Raw = null } = .{} };
-    const form = strand.json.parseLeaky(Form, arena, params, types.readOptions(limits)) catch return content;
+    const form = strand.json.parseLeaky(Form, arena, params, types.accept, types.readOptions(limits)) catch return content;
     const properties = form.requestedSchema.properties orelse return content;
     var out: Writer.Allocating = .init(arena);
     const w = &out.writer;
@@ -634,7 +634,7 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
     var n: usize = 0;
     while (each.next() catch return error.Protocol) |m| {
         if (given) |keys| {
-            const key = strand.json.parseLeaky([]const u8, arena, object[m.start .. m.value_start - 1], .{ .limits = c.jsonLimits() }) catch return error.Protocol;
+            const key = strand.json.parseLeaky([]const u8, arena, object[m.start .. m.value_start - 1], .{}, .{ .limits = c.jsonLimits() }) catch return error.Protocol;
             const seen = for (keys.items) |k| {
                 if (std.mem.eql(u8, k, key)) break true;
             } else false;
@@ -642,7 +642,7 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
             try keys.append(c.gpa, try c.gpa.dupe(u8, key));
         }
         const Request = struct { method: []const u8, params: Raw = .{ .bytes = "{}" } };
-        const r = strand.json.parseLeaky(Request, arena, m.value, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+        const r = strand.json.parseLeaky(Request, arena, m.value, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
         // The method as decoded is text, its quotes and backslashes plain: written back as a
         // JSON string, so the message read again is the request the server sent.
         var method_out: Writer.Allocating = .init(arena);
@@ -675,7 +675,7 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
 /// asks for along the way: the call's result, as JSON on `arena`.
 fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, diagnostics: ?*Diagnostics) CallError![]const u8 {
     const Created = struct { taskId: []const u8, pollIntervalMs: ?u32 = null };
-    const task = strand.json.parseLeaky(Created, arena, created, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const task = strand.json.parseLeaky(Created, arena, created, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     var interval: u32 = task.pollIntervalMs orelse 1000;
     var id_out: Writer.Allocating = .init(arena);
     wire.writeString(&id_out.writer, task.taskId) catch return error.OutOfMemory;
@@ -707,7 +707,7 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, diagnos
             result: ?Raw = null,
             @"error": ?Raw = null,
         };
-        const p = strand.json.parseLeaky(Polled, a, polled, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+        const p = strand.json.parseLeaky(Polled, a, polled, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
         if (p.pollIntervalMs) |next| interval = next;
         switch (p.status) {
             .working => {},
@@ -726,7 +726,7 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, diagnos
             .completed => return try arena.dupe(u8, (p.result orelse return error.Protocol).bytes),
             .failed => {
                 const Fault = struct { code: i64, message: []const u8 = "", data: ?Raw = null };
-                const f = strand.json.parseLeaky(Fault, a, (p.@"error" orelse return error.Protocol).bytes, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+                const f = strand.json.parseLeaky(Fault, a, (p.@"error" orelse return error.Protocol).bytes, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
                 const code: wire.Code = @fromBackingInt(@intCast(f.code)); // safe: the codes are open, any integer is one
                 return failed(arena, diagnostics, code, f.message, if (f.data) |d| d.bytes else null);
             },
@@ -772,7 +772,7 @@ pub fn list(c: *Client, io: Io, arena: Allocator, method: []const u8, cursor: ?[
 /// listing (`fresh`) forgets every tool before it.
 fn learnOutputs(c: *Client, io: Io, arena: Allocator, validator: *const Validator, result: []const u8, fresh: bool) CallError!void {
     const Listed = struct { tools: []const struct { name: []const u8, outputSchema: ?Raw = null } = &.{} };
-    const page = strand.json.parseLeaky(Listed, arena, result, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const page = strand.json.parseLeaky(Listed, arena, result, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     // Compiled before the lock is taken, and released after it.
     var learned: std.ArrayList(struct { name: []const u8, output: ?Output }) = .empty;
     defer {
@@ -880,7 +880,7 @@ pub fn callTool(c: *Client, io: Io, arena: Allocator, name: []const u8, argument
         structuredContent: ?Raw = null,
         isError: bool = false,
     };
-    const o = strand.json.parseLeaky(Outcome, arena, result, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const o = strand.json.parseLeaky(Outcome, arena, result, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     var outcome: ToolOutcome = .{ .content = o.content, .structured = o.structuredContent, .is_error = o.isError };
     // An error result answers the model, not the schema.
     if (c.options.validator == null or o.isError) return outcome;
@@ -908,7 +908,7 @@ pub fn readResource(c: *Client, io: Io, arena: Allocator, uri: []const u8, diagn
     out.writer.writeByte('}') catch return error.OutOfMemory;
     const result = try c.call(io, arena, "resources/read", out.written(), uri, null, diagnostics);
     const Read = struct { contents: []const types.ResourceContents = &.{} };
-    const r = strand.json.parseLeaky(Read, arena, result, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const r = strand.json.parseLeaky(Read, arena, result, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     return r.contents;
 }
 
@@ -925,6 +925,6 @@ pub fn getPrompt(c: *Client, io: Io, arena: Allocator, name: []const u8, argumen
     w.writeByte('}') catch return error.OutOfMemory;
     const result = try c.call(io, arena, "prompts/get", out.written(), name, null, diagnostics);
     const Got = struct { messages: []const types.PromptMessage = &.{} };
-    const g = strand.json.parseLeaky(Got, arena, result, types.readOptions(c.jsonLimits())) catch return error.Protocol;
+    const g = strand.json.parseLeaky(Got, arena, result, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     return g.messages;
 }

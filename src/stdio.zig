@@ -434,7 +434,7 @@ pub const Connection = struct {
     /// passed over (cancellation §error handling).
     fn cancel(c: *Connection, io: Io, arena: Allocator, params: ?[]const u8) ServeError!void {
         const limits = c.server.jsonLimits();
-        const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return, types.readOptions(limits)) catch |err| switch (err) {
+        const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return, types.accept, types.readOptions(limits)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // One that does not read names no request.
             else => return,

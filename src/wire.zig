@@ -190,7 +190,7 @@ pub fn decodeBatch(arena: Allocator, bytes: []const u8, options: DecodeOptions) 
     const fault = options.fault orelse &scratch;
     fault.* = .{};
     if (!isBatch(bytes)) return refuse(fault, .invalid_request, "a batch is a JSON array");
-    const raws = json.parseLeaky([]const json.Raw, arena, bytes, .{ .limits = options.limits }) catch |err| switch (err) {
+    const raws = json.parseLeaky([]const json.Raw, arena, bytes, .{}, .{ .limits = options.limits }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError, error.InvalidUtf8 => return refuse(fault, .parse_error, "the batch is not JSON"),
         error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => return refuse(fault, .invalid_request, "the batch is past a limit"),
@@ -318,7 +318,7 @@ fn readString(arena: Allocator, raw: []const u8, json_limits: strand.core.Limits
     if (raw.len < 2 or raw[0] != '"') return error.Invalid;
     const body = raw[1 .. raw.len - 1];
     if (std.mem.findScalar(u8, body, '\\') == null) return body;
-    return json.parseLeaky([]const u8, arena, raw, .{ .limits = json_limits }) catch |err| switch (err) {
+    return json.parseLeaky([]const u8, arena, raw, .{}, .{ .limits = json_limits }) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.Invalid,
     };

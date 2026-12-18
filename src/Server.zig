@@ -905,7 +905,7 @@ fn admitted(s: *const Server, context: *const Context, which: List, name: []cons
 }
 
 fn parseParams(s: *const Server, comptime T: type, arena: Allocator, params: ?[]const u8) Allocator.Error!?T {
-    return strand.json.parseLeaky(T, arena, params orelse "{}", types.readOptions(s.jsonLimits())) catch |err| switch (err) {
+    return strand.json.parseLeaky(T, arena, params orelse "{}", types.accept, types.readOptions(s.jsonLimits())) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => null,
     };
