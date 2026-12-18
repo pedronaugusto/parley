@@ -34,7 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
-- Pins strand efd9337, strand-schema cfe9a4c, uplink ffa77a7, clearance b7397e0 and conduit fcb47f9, the heads on aegis 0.5.0 the train releases; development on preflight 67c59be and shakedown 5d278e3 until the train tags them, and the workflow generated for that preflight's ci, release and nightly tiers (its Windows links in one job).
+- Pins strand efd9337, strand-schema cfe9a4c, uplink ffa77a7, clearance b7397e0 and conduit fcb47f9, the heads on aegis 0.5.0 the train releases; development on preflight 5c92696 and shakedown 5d278e3 until the train tags them, and the workflow generated for that preflight's ci, release and nightly tiers (its Windows links in one job).
 - parley's own development holds it to the family's policy: `"policy": "family"` in ci/preflight.json, beside the hardened profile ci/workflow.json declares; the hardened and hardened-tsan legs pass.
 - `wire.writeString` is strand's own string writer (`strand.json.writeString`, bad UTF-8 replaced), where parley kept a copy; the property tests write their JSON strings through it, off `std.json` (the family adoption pass).
 - A task's times (`tasks.writeTime`) are written through almanac's calendar, a new dependency, in place of std's epoch arithmetic: an instant past almanac's last year, 9999, is written as its last instant, where std's arithmetic ran on unchecked.

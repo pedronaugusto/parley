@@ -247,6 +247,10 @@ pub fn dev(b: *std.Build, tools: type) void {
 
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
+        // Compiled apart: the two suites start as each compile job does, one to a job where a
+        // leg's compile is split; the programs follow, longest first (ReleaseFast on the hosted
+        // Linux runner: modules 6 min, suite 4, usage and the benchmark 3, fixture server 2).
+        .compiles = .{ .first = &.{ modules_tests, tests }, .then = &.{ example, fixture } },
         // The release tier fuzzes the properties and runs the suite under
         // ThreadSanitizer.
         .hardened = .{ .fuzz_step = "properties", .tsan_step = "unit" },
