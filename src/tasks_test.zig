@@ -9,6 +9,7 @@ const parley = @import("parley.zig");
 const validation = @import("parley.validation");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Server = parley.Server;
 const Call = parley.Call;
 const Io = std.Io;
@@ -128,7 +129,7 @@ test "a call runs as a task the client polls to its result" {
     const created = try ask(&s, a, "tools/call", "\"name\":\"slow\",\"arguments\":{\"seconds\":0.05}", true);
     try testing.expectEqualStrings("task", try field(a, created, "resultType"));
     const id = try field(a, created, "taskId");
-    try testing.expectEqual(32, id.len);
+    try expect.equal(32, id.len);
     _ = try field(a, created, "createdAt");
     try testing.expectEqualStrings("10", try field(a, created, "pollIntervalMs"));
     const done = try poll(&s, a, id, "completed");
@@ -254,7 +255,7 @@ test "input asked before the task is the call's own round; the task comes after"
 test "a tool that may run as a task needs a server that serves tasks" {
     var s = try Server.init(testing.allocator, testing.io, .{ .info = .{ .name = "plain", .version = "1" }, .validator = &validation.json_schema });
     defer s.deinit(testing.io);
-    try testing.expectError(error.TasksNotServed, s.addTool(testing.io, .{ .name = "slow", .task = .optional }, slow));
+    try expect.failure(error.TasksNotServed, s.addTool(testing.io, .{ .name = "slow", .task = .optional }, slow));
 }
 
 /// An `Io` whose tasks can be taken away: while its state is 0 there is
@@ -320,7 +321,7 @@ test "a round run on tasks/update's own task, canceled there, ends the request C
     try testing.expect(ConfirmThenStall.started.load(.acquire));
     // Where the round took the request's cancel for the task's, the
     // request was answered as if the input had been taken.
-    try testing.expectError(error.Canceled, updating.cancel(testing.io));
+    try expect.failure(error.Canceled, updating.cancel(testing.io));
     const done = try poll(&s, a, id, "cancelled");
     try testing.expectEqualStrings("cancelled", try field(a, done, "status"));
 }

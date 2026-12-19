@@ -8,6 +8,7 @@ const stdio = @import("stdio.zig");
 const Pipe = @import("testing/Pipe.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Io = std.Io;
 const Call = parley.Call;
 const Client = parley.Client;
@@ -77,7 +78,7 @@ test "a 2026-07-28 server: discovered, listed, called, input given across rounds
     defer channel.deinit(io);
 
     try client.connect(io);
-    try testing.expectEqual(Client.Era.modern, client.era);
+    try expect.equal(Client.Era.modern, client.era);
     try testing.expectEqualStrings("be kind", client.instructions.?);
     try testing.expectEqualStrings("s", client.server_info.?.name);
 
@@ -95,8 +96,8 @@ test "a 2026-07-28 server: discovered, listed, called, input given across rounds
     };
     try testing.expectEqualStrings("{\"name\":\"ada\"}", greeted.content[0].text.text);
     var diagnostics: Client.Diagnostics = .{};
-    try testing.expectError(error.Failed, client.callTool(io, a, "nope", .{}, &diagnostics));
-    try testing.expectEqual(parley.wire.Code.invalid_params, diagnostics.failure.?.code);
+    try expect.failure(error.Failed, client.callTool(io, a, "nope", .{}, &diagnostics));
+    try expect.equal(parley.wire.Code.invalid_params, diagnostics.failure.?.code);
     wiring.to_server.close();
 }
 
@@ -148,7 +149,7 @@ test "a call canceled while the application answers the server's input comes bac
     try testing.expect(asked_slowly.load(.acquire));
     // The handler sees the cancel; the call ends with it, where it would
     // send the server an answer saying so and go on.
-    try testing.expectError(error.Canceled, calling.cancel(io));
+    try expect.failure(error.Canceled, calling.cancel(io));
     wiring.to_server.close();
 }
 
@@ -198,8 +199,8 @@ test "a call the server runs as a task: polled, its input given, answered as if 
     const knocked = try client.callTool(io, a, "knock", .{}, null);
     try testing.expectEqualStrings("{\"name\":\"ada\"}", knocked.content[0].text.text);
     var why: Client.Diagnostics = .{};
-    try testing.expectError(error.Failed, client.callTool(io, a, "refuse", .{}, &why));
-    try testing.expectEqual(parley.wire.Code.internal_error, why.failure.?.code);
+    try expect.failure(error.Failed, client.callTool(io, a, "refuse", .{}, &why));
+    try expect.equal(parley.wire.Code.internal_error, why.failure.?.code);
     wiring.to_server.close();
 }
 
@@ -317,8 +318,8 @@ test "a session server: discover not understood, so initialize, then requests wi
     defer channel.deinit(io);
 
     try client.connect(io);
-    try testing.expectEqual(Client.Era.session, client.era);
-    try testing.expectEqual(parley.Revision.@"2025-06-18", client.revision);
+    try expect.equal(Client.Era.session, client.era);
+    try expect.equal(parley.Revision.@"2025-06-18", client.revision);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const called = try client.callTool(io, arena.allocator(), "anything", .{}, null);
@@ -377,8 +378,8 @@ test "a 2024-11-05 server: its revision taken, a batch from it taken, its reques
     defer channel.deinit(io);
 
     try client.connect(io);
-    try testing.expectEqual(Client.Era.session, client.era);
-    try testing.expectEqual(parley.Revision.@"2024-11-05", client.revision);
+    try expect.equal(Client.Era.session, client.era);
+    try expect.equal(parley.Revision.@"2024-11-05", client.revision);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const called = try client.callTool(io, arena.allocator(), "anything", .{}, null);
@@ -432,19 +433,19 @@ test "a tool's structured content is checked against the output schema tools/lis
     _ = try client.list(io, a, "tools/list", null, null);
     const counted = try client.callTool(io, a, "count", .{ .mode = "good" }, null);
     try testing.expectEqualStrings("{\"count\":3,\"tag\":\"aa\"}", counted.structured.?.bytes);
-    try testing.expectEqual(0, counted.unchecked.len);
+    try expect.equal(0, counted.unchecked.len);
     var why: Client.Diagnostics = .{};
-    try testing.expectError(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "bad" }, &why));
+    try expect.failure(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "bad" }, &why));
     try testing.expectEqualStrings("/count", why.schema.?.instance_location);
     why = .{};
-    try testing.expectError(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "none" }, &why));
+    try expect.failure(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "none" }, &why));
     try testing.expect(why.schema.?.message.len != 0);
     // An error result answers the model, and is not checked.
     try testing.expect((try client.callTool(io, a, "count", .{ .mode = "fail" }, null)).is_error);
     const tagged = try client.callTool(io, a, "tagged", .{ .mode = "good" }, null);
-    try testing.expectEqual(1, tagged.unchecked.len);
+    try expect.equal(1, tagged.unchecked.len);
     why = .{};
-    try testing.expectError(error.OutputSchemaRefused, client.callTool(io, a, "broken", .{ .mode = "good" }, &why));
+    try expect.failure(error.OutputSchemaRefused, client.callTool(io, a, "broken", .{ .mode = "good" }, &why));
     try testing.expect(std.mem.endsWith(u8, why.schema.?.schema_location, "/properties/count/type"));
     // A tool with no output schema is not checked.
     _ = try client.callTool(io, a, "unlisted", .{ .mode = "bad" }, null);

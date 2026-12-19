@@ -14,6 +14,7 @@ const Guard = @import("parley.oauth").Guard;
 const ResourceMetadata = @import("parley.oauth").ResourceMetadata;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Io = std.Io;
 const form = uplink.wire.form;
 
@@ -409,8 +410,8 @@ test "a client signs in when the server asks, and steps up for a tool that needs
     _ = try client.list(io, arena, "tools/list", null, null);
     _ = try client.callTool(io, arena, "read", .{}, null);
     provider.mutex.lockUncancelable(io);
-    try testing.expectEqual(@as(u32, 1), provider.sign_ins);
-    try testing.expectEqual(@as(u32, 1), provider.registrations);
+    try expect.equal(@as(u32, 1), provider.sign_ins);
+    try expect.equal(@as(u32, 1), provider.registrations);
     try testing.expect(provider.application_type_named);
     // Everything the resource lists, and a refresh token where the server
     // gives them; the resource named as its metadata names it.
@@ -422,8 +423,8 @@ test "a client signs in when the server asks, and steps up for a tool that needs
     // keeps what was granted.
     _ = try client.callTool(io, arena, "write", .{}, null);
     provider.mutex.lockUncancelable(io);
-    try testing.expectEqual(@as(u32, 2), provider.sign_ins);
-    try testing.expectEqual(@as(u32, 1), provider.registrations);
+    try expect.equal(@as(u32, 2), provider.sign_ins);
+    try expect.equal(@as(u32, 1), provider.registrations);
     try testing.expectEqualStrings("mcp:read offline_access mcp:write", provider.scope);
     provider.mutex.unlock(io);
 }
@@ -480,8 +481,8 @@ fn dpopRound(nonces: bool) !void {
     _ = try client.callTool(io, arena_state.allocator(), "read", .{}, null);
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
-    try testing.expectEqual(@as(u32, 1), provider.proofs);
-    try testing.expectEqual(@as(u32, if (nonces) 1 else 0), provider.nonces_asked);
+    try expect.equal(@as(u32, 1), provider.proofs);
+    try expect.equal(@as(u32, if (nonces) 1 else 0), provider.nonces_asked);
 }
 
 test "a DPoP-bound token: a proof at the token endpoint and on every request to the MCP server" {
@@ -563,11 +564,11 @@ test "enterprise-managed authorization: no sign-in; the identity provider's ID-J
     _ = try client.callTool(io, arena, "write", .{}, null);
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
-    try testing.expectEqual(@as(u32, 0), provider.sign_ins);
-    try testing.expectEqual(@as(u32, 0), provider.registrations);
+    try expect.equal(@as(u32, 0), provider.sign_ins);
+    try expect.equal(@as(u32, 0), provider.registrations);
     // One for the first 401, one for the step-up.
-    try testing.expectEqual(@as(u32, 2), provider.exchanges);
-    try testing.expectEqual(@as(u32, 2), provider.grants);
+    try expect.equal(@as(u32, 2), provider.exchanges);
+    try expect.equal(@as(u32, 2), provider.grants);
 }
 
 test "a workload's token as the grant: no client, no sign-in" {
@@ -604,6 +605,6 @@ test "a workload's token as the grant: no client, no sign-in" {
     _ = try client.callTool(io, arena_state.allocator(), "read", .{}, null);
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
-    try testing.expectEqual(@as(u32, 0), provider.sign_ins);
-    try testing.expectEqual(@as(u32, 1), provider.grants);
+    try expect.equal(@as(u32, 0), provider.sign_ins);
+    try expect.equal(@as(u32, 1), provider.grants);
 }

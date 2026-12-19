@@ -16,6 +16,7 @@
 //! which its task returns on its own: with nothing to answer
 //! (`error.Closed`), never with `error.Canceled`.
 const std = @import("std");
+const expect = @import("shakedown").expect;
 const aegis = @import("aegis");
 const wire = @import("wire.zig");
 
@@ -367,7 +368,7 @@ test "a stream's end, before or after it starts, ends its wait" {
     var end: End = .{};
     var listener: Listener = .{ .id = null, .lists = .empty };
     try std.testing.expect(end.attach(io, &listener));
-    try std.testing.expectEqual(@as(?u32, null), try listener.wait(io, 0, .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } }));
+    try expect.equal(@as(?u32, null), try listener.wait(io, 0, .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } }));
     end.end(io);
     try std.testing.expect(listener.over(io));
     try std.testing.expect(try listener.wait(io, 0, .none) != null);

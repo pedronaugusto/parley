@@ -5,6 +5,7 @@ const wire = @import("wire.zig");
 const wire_limits = wire.limitsFor(wire.default_message);
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 
 fn decode(bytes: []const u8, fault: *wire.Fault) wire.DecodeError!wire.Message {
     return wire.decode(testing.allocator, bytes, .{ .fault = fault, .limits = wire_limits });
@@ -18,9 +19,9 @@ fn expectRefused(bytes: []const u8, code: wire.Code, id: ?wire.Id) !void {
         std.debug.print("accepted {s} as {t}\n", .{ bytes, m });
         return error.TestExpectedError;
     } else |err| {
-        try testing.expectEqual(if (code == .parse_error) error.Malformed else error.Invalid, err);
+        try expect.equal(if (code == .parse_error) error.Malformed else error.Invalid, err);
     }
-    try testing.expectEqual(code, fault.code);
+    try expect.equal(code, fault.code);
     if (id) |want| {
         try testing.expect(fault.id != null);
         try testing.expect(want.eql(fault.id.?));
@@ -30,7 +31,7 @@ fn expectRefused(bytes: []const u8, code: wire.Code, id: ?wire.Id) !void {
 test "a request with an integer id and params, as written" {
     var fault: wire.Fault = .{};
     const m = try decode("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{\"cursor\":\"a\"}}", &fault);
-    try testing.expectEqual(wire.Id{ .integer = 7 }, m.request.id);
+    try expect.equal(wire.Id{ .integer = 7 }, m.request.id);
     try testing.expectEqualStrings("tools/list", m.request.method);
     try testing.expectEqualStrings("{\"cursor\":\"a\"}", m.request.params.?);
 }
@@ -63,11 +64,11 @@ test "a result and an error, an error's id may be null" {
     try testing.expectEqualStrings("{\"resultType\":\"complete\"}", r.result.result);
     const e = try decode("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\",\"data\":[1]}}", &fault);
     try testing.expect(e.failure.id == null);
-    try testing.expectEqual(wire.Code.parse_error, e.failure.code);
+    try expect.equal(wire.Code.parse_error, e.failure.code);
     try testing.expectEqualStrings("Parse error", e.failure.message);
     try testing.expectEqualStrings("[1]", e.failure.data.?);
     const peer = try decode("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"message\":\"x\",\"code\":-1}}", &fault);
-    try testing.expectEqual(@as(i64, -1), @backingInt(peer.failure.code));
+    try expect.equal(@as(i64, -1), @backingInt(peer.failure.code));
 }
 
 test "what is not JSON is a parse error; what is not a message is invalid, naming its id when it has one" {
@@ -103,13 +104,13 @@ test "a batch's elements are read each on its own: messages, and refusals naming
         \\ 7]
     ;
     const elements = try wire.decodeBatch(arena.allocator(), batch, .{ .limits = wire_limits });
-    try testing.expectEqual(@as(usize, 5), elements.len);
+    try expect.equal(@as(usize, 5), elements.len);
     try testing.expectEqualStrings("tools/list", elements[0].read.message.request.method);
     try testing.expectEqualStrings("notifications/cancelled", elements[1].read.message.notification.method);
-    try testing.expectEqual(wire.Id{ .integer = 2 }, elements[2].read.message.result.id);
-    try testing.expectEqual(wire.Code.invalid_request, elements[3].read.refused.code);
+    try expect.equal(wire.Id{ .integer = 2 }, elements[2].read.message.result.id);
+    try expect.equal(wire.Code.invalid_request, elements[3].read.refused.code);
     try testing.expect(elements[3].read.refused.id.?.eql(.{ .string = "q" }));
-    try testing.expectEqual(wire.Code.invalid_request, elements[4].read.refused.code);
+    try expect.equal(wire.Code.invalid_request, elements[4].read.refused.code);
     try testing.expect(elements[4].read.refused.id == null);
     // Each element keeps the bytes it was written as.
     try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}", elements[2].bytes);
@@ -125,8 +126,8 @@ test "a batch that is not JSON, empty, or not an array is refused whole" {
     };
     for (cases) |case| {
         var fault: wire.Fault = .{};
-        try testing.expectError(case[1], wire.decodeBatch(arena.allocator(), case[0], .{ .fault = &fault, .limits = wire_limits }));
-        try testing.expectEqual(case[2], fault.code);
+        try expect.failure(case[1], wire.decodeBatch(arena.allocator(), case[0], .{ .fault = &fault, .limits = wire_limits }));
+        try expect.equal(case[2], fault.code);
     }
     // One message alone is no batch, and a batch is not one message.
     try testing.expect(wire.isBatch(" \n[{}]"));
@@ -196,18 +197,18 @@ test "every limit grows with the message limit: a value past strand's defaults i
     @memset(text, 'x');
     const bytes = try a.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"text\":\"{s}\"}}}}", .{text});
     var fault: wire.Fault = .{};
-    try testing.expectError(error.Invalid, wire.decode(a, bytes, .{ .fault = &fault, .limits = wire_limits }));
+    try expect.failure(error.Invalid, wire.decode(a, bytes, .{ .fault = &fault, .limits = wire_limits }));
     try testing.expectEqualStrings("the message is past a limit", fault.reason);
     const m = try wire.decode(a, bytes, .{ .limits = wire.limitsFor(.literal("32MiB")) });
-    try testing.expectEqual(bytes.len - 2 - "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":".len + 1, m.request.params.?.len);
+    try expect.equal(bytes.len - 2 - "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":".len + 1, m.request.params.?.len);
 }
 
 test "the limits of a small message bound nothing its bytes admit" {
     const l = wire.limitsFor(.fromRaw(64));
-    try testing.expectEqual(@as(usize, 64), l.input_bytes.raw());
-    try testing.expectEqual(@as(usize, 32), l.items);
+    try expect.equal(@as(usize, 64), l.input_bytes.raw());
+    try expect.equal(@as(usize, 32), l.items);
     // strand's default work per byte of input, 128 Mi over 16 MiB.
-    try testing.expectEqual(@as(usize, 64 * 8), l.work);
+    try expect.equal(@as(usize, 64 * 8), l.work);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const dense = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":[1,2,3,4,5,6,7]}";
@@ -219,12 +220,12 @@ test "a frame is one message, or a batch's elements where the revision has batch
     defer arena.deinit();
     const one = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
     const single = try wire.decodeFrame(arena.allocator(), one, false, .{ .limits = wire_limits });
-    try testing.expectEqual(@as(usize, 1), single.len);
+    try expect.equal(@as(usize, 1), single.len);
     try testing.expectEqualStrings(one, single[0].bytes);
     const batch = "[" ++ one ++ ",{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}]";
     const elements = try wire.decodeFrame(arena.allocator(), batch, true, .{ .limits = wire_limits });
-    try testing.expectEqual(@as(usize, 2), elements.len);
+    try expect.equal(@as(usize, 2), elements.len);
     try testing.expectEqualStrings("notifications/progress", elements[1].read.message.notification.method);
     // Where the revision has none, a batch is refused as any non-message.
-    try testing.expectError(error.Invalid, wire.decodeFrame(arena.allocator(), batch, false, .{ .limits = wire_limits }));
+    try expect.failure(error.Invalid, wire.decodeFrame(arena.allocator(), batch, false, .{ .limits = wire_limits }));
 }

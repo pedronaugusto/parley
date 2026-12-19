@@ -9,6 +9,7 @@ const Pipe = @import("testing/Pipe.zig");
 const shakedown = @import("shakedown");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Call = parley.Call;
 
 fn echo(_: *Call, args: struct { text: []const u8 }) error{}![]const u8 {
@@ -169,7 +170,7 @@ test "a 2025-03-26 session takes a batch: one array of its requests' answers, it
     // initialize; the batch's array; the empty batch's refusal; ping, in
     // the order they were answered: the batch's when its last request is.
     // The batch of one notification has no answer.
-    try testing.expectEqual(@as(usize, 4), lines.items.len);
+    try expect.equal(@as(usize, 4), lines.items.len);
     var arrays: usize = 0;
     var batch: []const u8 = "";
     var refusal: []const u8 = "";
@@ -180,7 +181,7 @@ test "a 2025-03-26 session takes a batch: one array of its requests' answers, it
             batch = line;
         } else if (std.mem.find(u8, line, "\"id\":null") != null) refusal = line else if (std.mem.find(u8, line, "\"id\":6,") != null) ping = line;
     }
-    try testing.expectEqual(@as(usize, 1), arrays);
+    try expect.equal(@as(usize, 1), arrays);
     try testing.expect(batch[batch.len - 1] == ']');
     try expectContains(batch, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
     try expectContains(batch, "\"in a batch\"");
@@ -204,8 +205,8 @@ test "a batch is refused whole on a session whose revision removed them, and bef
     defer out.deinit();
     try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
-    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, lines, "\n"));
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, lines, "a batch is taken only on a session at 2025-03-26 or 2024-11-05"));
+    try expect.equal(@as(usize, 3), std.mem.count(u8, lines, "\n"));
+    try expect.equal(@as(usize, 2), std.mem.count(u8, lines, "a batch is taken only on a session at 2025-03-26 or 2024-11-05"));
     try testing.expect(std.mem.find(u8, lines, "\"id\":3,\"result\"") == null);
 }
 
@@ -236,7 +237,7 @@ test "a session whose list changes have no task to go out on is refused, where i
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try testing.expectError(error.ConcurrencyUnavailable, stdio.serve(serial.io(), testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{}));
+    try expect.failure(error.ConcurrencyUnavailable, stdio.serve(serial.io(), testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{}));
     // The handshake itself was answered, inline: requests need no task.
     try expectContains(answerTo(out.written(), "\"id\":1,").?, "\"protocolVersion\":\"2025-11-25\"");
 }

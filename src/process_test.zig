@@ -5,6 +5,7 @@ const parley = @import("parley");
 const process = @import("parley.process");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 
 const client_options: parley.Client.Options = .{ .info = .{ .name = "c", .version = "1" }, .validator = null };
 
@@ -26,14 +27,14 @@ test "a server process answers its client, and ends when its input does" {
     });
     defer child.deinit(io);
     try child.client.connect(io);
-    try testing.expectEqual(parley.Client.Era.modern, child.client.era);
+    try expect.equal(parley.Client.Era.modern, child.client.era);
     try testing.expectEqualStrings("parley-fixture", child.client.server_info.?.name);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const echoed = try child.client.callTool(io, arena.allocator(), "echo", .{ .text = "over a pipe" }, null);
     try testing.expectEqualStrings("over a pipe", echoed.content[0].text.text);
     const term = try child.close(io);
-    try testing.expectEqual(@as(?u32, 0), process.exitCode(term));
+    try expect.equal(@as(?u32, 0), process.exitCode(term));
     var tail: [64]u8 = undefined;
     try testing.expectEqualStrings("ready\n", child.stderrTail(io, &tail));
 }
@@ -64,11 +65,11 @@ test "a request to a server that has gone fails Closed" {
         .stderr = .ignore,
     });
     defer child.deinit(io);
-    try testing.expectError(error.Closed, child.client.connect(io));
+    try expect.failure(error.Closed, child.client.connect(io));
 }
 
 test "a program that is not there is not spawned" {
-    try testing.expectError(error.FileNotFound, process.Child.spawn(testing.allocator, testing.io, .{
+    try expect.failure(error.FileNotFound, process.Child.spawn(testing.allocator, testing.io, .{
         .argv = &.{"parley-no-such-program-anywhere"},
         .client = client_options,
     }));
@@ -93,7 +94,7 @@ fn refuseOnceCanceled(_: ?*anyopaque, _: *std.Io.Group, _: []const u8, _: std.me
 fn spawnRefused(io: std.Io) !void {
     const server = try fixtureServer();
     defer testing.allocator.free(server);
-    try testing.expectError(error.ConcurrencyUnavailable, process.Child.spawn(testing.allocator, io, .{
+    try expect.failure(error.ConcurrencyUnavailable, process.Child.spawn(testing.allocator, io, .{
         .argv = &.{server},
         .client = client_options,
         .stderr = .ignore,
@@ -113,7 +114,7 @@ test "a cancel that lands while a failed spawn reaps its child is the caller's a
     var waited: u32 = 0;
     while (!refusing_waits.load(.acquire) and waited < 1000) : (waited += 1) try testing.io.sleep(.fromMilliseconds(10), .awake);
     try testing.expect(refusing_waits.load(.acquire));
-    try testing.expectError(error.Canceled, spawning.cancel(testing.io));
+    try expect.failure(error.Canceled, spawning.cancel(testing.io));
 }
 
 test "the latest bytes are kept" {

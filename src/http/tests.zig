@@ -9,6 +9,7 @@ const Endpoint = http.Endpoint;
 const SseEndpoint = http.SseEndpoint;
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Io = std.Io;
 const Call = parley.Call;
 
@@ -139,7 +140,7 @@ test "a request answered as JSON; one with progress as an event stream ending wi
     const a = arena.allocator();
 
     const listed = try h.post(io, a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{" ++ meta ++ "}}", standard("tools/list", null)[0..2]);
-    try testing.expectEqual(std.http.Status.ok, listed.status);
+    try expect.equal(std.http.Status.ok, listed.status);
     try testing.expectEqualStrings("application/json", listed.content_type);
     try expectContains(listed.body, "\"name\":\"echo\"");
 
@@ -160,7 +161,7 @@ test "an answer larger than a buffer goes out as it is written: as JSON of its l
     const a = arena.allocator();
 
     const json = try h.post(io, a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"large\",\"arguments\":{\"progress\":false}," ++ meta ++ "}}", &standard("tools/call", "large"));
-    try testing.expectEqual(std.http.Status.ok, json.status);
+    try expect.equal(std.http.Status.ok, json.status);
     try testing.expectEqualStrings("application/json", json.content_type);
     try testing.expect(std.mem.startsWith(u8, json.body, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"));
     const text = try std.mem.concat(a, u8, &.{ "\"text\":\"", try repeated(a, "line of the large answer\\n", large_lines), "\"" });
@@ -191,17 +192,17 @@ test "headers that disagree with the body, or are missing, are -32020 with a 400
     const call = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"x\"}," ++ meta ++ "}}";
 
     const wrong_name = try h.post(io, a, call, &standard("tools/call", "other"));
-    try testing.expectEqual(std.http.Status.bad_request, wrong_name.status);
+    try expect.equal(std.http.Status.bad_request, wrong_name.status);
     try expectContains(wrong_name.body, "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32020");
     const no_version = try h.post(io, a, call, standard("tools/call", "echo")[1..]);
-    try testing.expectEqual(std.http.Status.bad_request, no_version.status);
+    try expect.equal(std.http.Status.bad_request, no_version.status);
     try expectContains(no_version.body, "-32020");
     const encoded = try h.post(io, a, call, &.{
         .{ .name = "MCP-Protocol-Version", .value = "2026-07-28" },
         .{ .name = "Mcp-Method", .value = "tools/call" },
         .{ .name = "Mcp-Name", .value = "=?base64?ZWNobw==?=" },
     });
-    try testing.expectEqual(std.http.Status.ok, encoded.status);
+    try expect.equal(std.http.Status.ok, encoded.status);
     try expectContains(encoded.body, "\"text\":\"x\"");
 }
 
@@ -216,19 +217,19 @@ test "what HTTP refuses: other origins, other methods, notifications taken, unkn
     const discover = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{" ++ meta ++ "}}";
 
     const evil = try h.post(io, a, discover, &.{ standard("server/discover", null)[0], standard("server/discover", null)[1], .{ .name = "Origin", .value = "http://evil.example.com" } });
-    try testing.expectEqual(std.http.Status.forbidden, evil.status);
+    try expect.equal(std.http.Status.forbidden, evil.status);
     const local = try h.post(io, a, discover, &.{ standard("server/discover", null)[0], standard("server/discover", null)[1], .{ .name = "Origin", .value = "http://localhost:3000" } });
-    try testing.expectEqual(std.http.Status.ok, local.status);
+    try expect.equal(std.http.Status.ok, local.status);
     const note = try h.post(io, a, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}", &.{});
-    try testing.expectEqual(std.http.Status.accepted, note.status);
+    try expect.equal(std.http.Status.accepted, note.status);
     const unknown = try h.post(io, a, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\",\"params\":{" ++ meta ++ "}}", standard("ping", null)[0..2]);
-    try testing.expectEqual(std.http.Status.not_found, unknown.status);
+    try expect.equal(std.http.Status.not_found, unknown.status);
     try expectContains(unknown.body, "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601");
     const unsupported = try h.post(io, a, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", &.{
         .{ .name = "MCP-Protocol-Version", .value = "1900-01-01" },
         .{ .name = "Mcp-Method", .value = "tools/list" },
     });
-    try testing.expectEqual(std.http.Status.bad_request, unsupported.status);
+    try expect.equal(std.http.Status.bad_request, unsupported.status);
     try expectContains(unsupported.body, "-32022");
 }
 
@@ -246,7 +247,7 @@ fn acceptEmpty(_: *parley.Client.Handlers, _: Io, _: std.mem.Allocator, _: []con
 
 const Transport = http.Transport;
 
-fn clientRound(io: Io, h: *Harness, revisions: []const parley.Revision, expect: parley.Client.Era) !void {
+fn clientRound(io: Io, h: *Harness, revisions: []const parley.Revision, expected: parley.Client.Era) !void {
     var url_buffer: [64]u8 = undefined;
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
@@ -261,7 +262,7 @@ fn clientRound(io: Io, h: *Harness, revisions: []const parley.Revision, expect: 
     });
     defer client.deinit();
     try client.connect(io);
-    try testing.expectEqual(expect, client.era);
+    try expect.equal(expected, client.era);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -314,7 +315,7 @@ test "a session client with no task for the session's stream is refused at conne
         .revisions = &.{.@"2025-11-25"},
     });
     defer client.deinit();
-    try testing.expectError(error.ConcurrencyUnavailable, client.connect(serial.io()));
+    try expect.failure(error.ConcurrencyUnavailable, client.connect(serial.io()));
 }
 
 test "a request the Io has no task to bound is refused by name before it is sent, never as the connection closed" {
@@ -344,7 +345,7 @@ test "a request the Io has no task to bound is refused by name before it is sent
         .timeout = .literal("5s"),
         .client = &client,
     };
-    try testing.expectError(error.ConcurrencyUnavailable, remote.transport().request(serial.io(), arena.allocator(), &exchange));
+    try expect.failure(error.ConcurrencyUnavailable, remote.transport().request(serial.io(), arena.allocator(), &exchange));
 }
 
 /// An `Io` whose every group task starts a while after it is asked for, as
@@ -394,7 +395,7 @@ test "connect returns once the session's stream is answered, however late its ta
     // request: a server-to-client request a tool call starts goes to it.
     var held = h.endpoint.sessions.acquireUncancelable(io);
     defer held.deinit(io);
-    try testing.expectEqual(@as(usize, 1), held.value().items.len);
+    try expect.equal(@as(usize, 1), held.value().items.len);
     try testing.expect(held.value().items[0].streaming.load(.acquire) == .open);
 }
 
@@ -424,7 +425,7 @@ test "a session's stream ends when the session is deleted" {
         .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" },
     } });
     defer deleted.deinit(io);
-    try testing.expectEqual(std.http.Status.no_content, deleted.status);
+    try expect.equal(std.http.Status.no_content, deleted.status);
     // The stream ends with the session: its reader returns, the server still up.
     try streaming.await(io);
 }
@@ -441,7 +442,7 @@ fn readStream(h: *Harness, io: Io, url: []const u8, session: []const u8) !void {
         .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" },
     } });
     defer stream.deinit(io);
-    try testing.expectEqual(std.http.Status.ok, stream.status);
+    try expect.equal(std.http.Status.ok, stream.status);
     stream_open.store(true, .release);
     _ = try stream.collect(arena.allocator(), io, .limited(1 << 16));
 }
@@ -530,7 +531,7 @@ test "a call canceled while its answer's event stream is read comes back Cancele
     // The log line is on its way: the client reads the stream for the
     // answer when the cancel lands.
     try io.sleep(.fromMilliseconds(200), .awake);
-    try testing.expectError(error.Canceled, calling.cancel(io));
+    try expect.failure(error.Canceled, calling.cancel(io));
 }
 
 fn cancelServing(serving: *Io.Future(void), io: Io) void {
@@ -649,11 +650,11 @@ test "a 2025-03-26 session over HTTP takes a batch: one array of answers, 202 fo
     // A 2025-03-26 client sends no MCP-Protocol-Version: the session's is taken.
     const by_session = [_]uplink.Header{.{ .name = "Mcp-Session-Id", .value = session }};
     const notices = try h.post(io, a, "[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]", &by_session);
-    try testing.expectEqual(std.http.Status.accepted, notices.status);
+    try expect.equal(std.http.Status.accepted, notices.status);
     const batch = try h.post(io, a,
         \\[{"jsonrpc":"2.0","id":2,"method":"ping"},{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"in a batch"}}},{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}},{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}]
     , &by_session);
-    try testing.expectEqual(std.http.Status.ok, batch.status);
+    try expect.equal(std.http.Status.ok, batch.status);
     try expectContains(batch.content_type, "application/json");
     try testing.expect(batch.body[0] == '[' and batch.body[batch.body.len - 1] == ']');
     try expectContains(batch.body, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
@@ -680,11 +681,11 @@ test "a batch over HTTP is refused whole on a 2025-11-25 session and without one
     const a = arena.allocator();
     const ping = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]";
     const alone = try h.post(io, a, ping, &.{});
-    try testing.expectEqual(std.http.Status.bad_request, alone.status);
+    try expect.equal(std.http.Status.bad_request, alone.status);
     try expectContains(alone.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
     const session = try openSession(&h, io, a, "2025-11-25");
     const later = try h.post(io, a, ping, &.{ .{ .name = "Mcp-Session-Id", .value = session }, .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" } });
-    try testing.expectEqual(std.http.Status.bad_request, later.status);
+    try expect.equal(std.http.Status.bad_request, later.status);
     try expectContains(later.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
 }
 
@@ -709,7 +710,7 @@ const SseClient = struct {
             .{ .name = "Connection", .value = "close" },
         } });
         errdefer c.stream.deinit(io);
-        try testing.expectEqual(std.http.Status.ok, c.stream.status);
+        try expect.equal(std.http.Status.ok, c.stream.status);
         c.events = .init(c.stream.readEnd(io), &c.data);
         const first = (try c.events.next()).?;
         try testing.expectEqualStrings("endpoint", first.type);
@@ -747,23 +748,23 @@ test "HTTP+SSE: the stream names where to POST; each POST is taken with 202 and 
     try c.open(&h, io);
     defer c.close(io);
 
-    try testing.expectEqual(std.http.Status.accepted, try c.post(io, initialize_2024));
+    try expect.equal(std.http.Status.accepted, try c.post(io, initialize_2024));
     try expectContains(try c.next(), "\"protocolVersion\":\"2024-11-05\"");
-    try testing.expectEqual(std.http.Status.accepted, try c.post(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
-    try testing.expectEqual(std.http.Status.accepted, try c.post(io, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"over sse\"}}}"));
+    try expect.equal(std.http.Status.accepted, try c.post(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+    try expect.equal(std.http.Status.accepted, try c.post(io, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"over sse\"}}}"));
     const answer = try c.next();
     try expectContains(answer, "\"id\":2");
     try expectContains(answer, "over sse");
 
     // A batch, as 2024-11-05 has them: its answers one array, one event.
-    try testing.expectEqual(std.http.Status.accepted, try c.post(io, "[{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"batched\"}}}]"));
+    try expect.equal(std.http.Status.accepted, try c.post(io, "[{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"batched\"}}}]"));
     const array = try c.next();
     try testing.expect(array[0] == '[');
     try expectContains(array, "\"id\":3");
     try expectContains(array, "batched");
 
     // What does not decode is refused on the stream, as stdio refuses a line.
-    try testing.expectEqual(std.http.Status.accepted, try c.post(io, "{not json"));
+    try expect.equal(std.http.Status.accepted, try c.post(io, "{not json"));
     try expectContains(try c.next(), "\"code\":-32700");
 }
 
@@ -776,7 +777,7 @@ test "HTTP+SSE: a POST naming no session, or one whose stream has ended, is refu
     const unknown = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/sse?sessionId=00", .{h.port});
     var refused = try h.client.send(io, .{ .method = .post, .url = unknown, .headers = &.{.{ .name = "Content-Type", .value = "application/json" }}, .body = .{ .bytes = initialize_2024 } });
     defer refused.deinit(io);
-    try testing.expectEqual(std.http.Status.not_found, refused.status);
+    try expect.equal(std.http.Status.not_found, refused.status);
 
     var c: SseClient = undefined;
     try c.open(&h, io);
@@ -807,8 +808,8 @@ test "HTTP+SSE: a POST whose answer's write to the stream is canceled returns Ca
     // Where uplink's cancel was taken for a stream gone, the POST was
     // answered 202 as if its answer went out.
     const answered = c.post(io, initialize_2024) catch null;
-    try testing.expectEqual(@as(?std.http.Status, null), answered);
-    try testing.expectEqual(@as(usize, 1), fio.fired().len);
+    try expect.equal(@as(?std.http.Status, null), answered);
+    try expect.equal(@as(usize, 1), fio.fired().len);
 }
 
 test "plain values travel as they are; others in the sentinel, which reads back" {
@@ -824,6 +825,6 @@ test "plain values travel as they are; others in the sentinel, which reads back"
     for ([_][]const u8{ "us-west1", "Hello, 世界", " padded ", "line1\nline2", "=?base64?literal?=", "" }) |v| {
         try std.testing.expectEqualStrings(v, try http.headers.decode(a, try http.headers.encode(a, v)));
     }
-    try std.testing.expectError(error.Invalid, http.headers.decode(a, "=?base64?!!!?="));
-    try std.testing.expectError(error.Invalid, http.headers.decode(a, "a\x01b"));
+    try expect.failure(error.Invalid, http.headers.decode(a, "=?base64?!!!?="));
+    try expect.failure(error.Invalid, http.headers.decode(a, "a\x01b"));
 }

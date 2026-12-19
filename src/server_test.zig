@@ -9,6 +9,7 @@ const validation = @import("parley.validation");
 const shakedown = @import("shakedown");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Server = parley.Server;
 const Call = parley.Call;
 
@@ -200,7 +201,7 @@ test "a typed tool: structured content, the same JSON as text, progress on the r
     defer r.deinit();
     const answer = try ask(&s, arena.allocator(), &r, "tools/call", "{\"name\":\"forecast\",\"arguments\":{\"city\":\"Lisbon\"}," ++ meta ++ "}");
     try expectContains(answer, "\"content\":[{\"type\":\"text\",\"text\":\"{\\\"city\\\":\\\"Lisbon\\\",\\\"celsius\\\":21.5}\"}],\"structuredContent\":{\"city\":\"Lisbon\",\"celsius\":21.5}");
-    try testing.expectEqual(@as(usize, 1), r.messages.items.len);
+    try expect.equal(@as(usize, 1), r.messages.items.len);
     try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"p1\",\"progress\":1,\"total\":2,\"message\":\"asking the sky\"}}", r.messages.items[0]);
 }
 
@@ -356,8 +357,8 @@ test "a given input schema checks every call's arguments before the handler runs
     try expectContains(try ask(&s, a, &r, "tools/call", "{\"name\":\"short\",\"arguments\":{\"text\":\"abcd\"}," ++ meta ++ "}"), "\"text\":\"invalid arguments: ");
     // A schema strand_schema does not compile, or a pattern it cannot run in
     // linear time, is refused when the tool is added.
-    try testing.expectError(error.InvalidSchema, s.addDynamicTool(testing.io, .{ .name = "bad", .input_schema = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":12}}}" }, &handler));
-    try testing.expectError(error.InvalidSchema, s.addDynamicTool(testing.io, .{ .name = "slow", .input_schema = "{\"type\":\"object\",\"properties\":{\"a\":{\"pattern\":\"(a)\\\\1\"}}}" }, &handler));
+    try expect.failure(error.InvalidSchema, s.addDynamicTool(testing.io, .{ .name = "bad", .input_schema = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":12}}}" }, &handler));
+    try expect.failure(error.InvalidSchema, s.addDynamicTool(testing.io, .{ .name = "slow", .input_schema = "{\"type\":\"object\",\"properties\":{\"a\":{\"pattern\":\"(a)\\\\1\"}}}" }, &handler));
     // A tool removed while nothing holds its schema frees it.
     try testing.expect(try s.removeTool(testing.io, "book", null));
 }
@@ -539,10 +540,10 @@ test "a canceled remove returns Canceled with the tool unlinked, and the last ca
             while (slow.running.load(.acquire) == 0) try io.sleep(.fromMilliseconds(1), .awake);
             var removal = try io.concurrent(removeSlow, .{ &s, io, &slow, @as(u8, 0) });
             try io.sleep(.fromMilliseconds(5), .awake);
-            try testing.expectError(error.Canceled, removal.cancel(io));
+            try expect.failure(error.Canceled, removal.cancel(io));
             // Unlinked: no new call finds it, and no remove does.
             try testing.expect(!try s.removeTool(io, "slow", null));
-            try testing.expectEqual(@as(u32, 1), slow.running.load(.acquire));
+            try expect.equal(@as(u32, 1), slow.running.load(.acquire));
             slow.gate.store(true, .release);
             call.await(io);
             // The call's end freed the entry; the allocator's leak check holds it to that.

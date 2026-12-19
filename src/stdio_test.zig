@@ -10,6 +10,7 @@ const stdio = @import("stdio.zig");
 const Pipe = @import("testing/Pipe.zig");
 
 const testing = std.testing;
+const expect = @import("shakedown").expect;
 const Call = parley.Call;
 
 const meta =
@@ -68,7 +69,7 @@ test "a line a message: answers, refusals naming their request, blank lines pass
     defer out.deinit();
     try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
-    try testing.expectEqual(@as(usize, 6), std.mem.count(u8, lines, "\n"));
+    try expect.equal(@as(usize, 6), std.mem.count(u8, lines, "\n"));
     try testing.expect(std.mem.find(u8, answerTo(lines, "\"id\":1,").?, "\"text\":\"one\"") != null);
     try testing.expect(std.mem.find(u8, answerTo(lines, "\"id\":\"two\"").?, "\"tools\":[") != null);
     try testing.expect(answerTo(lines, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700") != null);
@@ -264,7 +265,7 @@ test "a request answered on serve's own task, canceled there, ends serve Cancele
     try until(&Stall.started);
     // Where the cancel was taken for the request's own and spent there,
     // serve read on to the end of its input and returned as if done.
-    try testing.expectError(error.Canceled, serving.cancel(testing.io));
+    try expect.failure(error.Canceled, serving.cancel(testing.io));
     try testing.expectEqualStrings("", out.written());
 }
 
@@ -329,12 +330,12 @@ test "an answer canceled while it waits for its turn on the stream returns Cance
     // A request answered on the task that takes it: its answer waits for
     // the stream, and the cancel lands there. Where it was dropped, the
     // take returned as if answered.
-    try testing.expectError(error.Canceled, takeWhileHeld(&conn, serial.io(), &holding, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{" ++ meta ++ "}}"));
+    try expect.failure(error.Canceled, takeWhileHeld(&conn, serial.io(), &holding, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{" ++ meta ++ "}}"));
     // A batch's array, written once its last request is answered.
     try conn.take(serial.io(), try testing.allocator.dupe(u8, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}"));
-    try testing.expectError(error.Canceled, takeWhileHeld(&conn, serial.io(), &holding, "[{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}]"));
+    try expect.failure(error.Canceled, takeWhileHeld(&conn, serial.io(), &holding, "[{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}]"));
     // Neither went out; the handshake's answer did.
-    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, holding.written.written(), "\n"));
+    try expect.equal(@as(usize, 1), std.mem.count(u8, holding.written.written(), "\n"));
     try testing.expect(answerTo(holding.written.written(), "\"id\":2,") != null);
 }
 
@@ -364,8 +365,8 @@ test "an answer on serve's own task whose flush is canceled ends serve Canceled"
     var out = file.writerStreaming(fio.io(), &buffer);
     // Where the end could not say why the write failed, the stream was
     // taken for broken, the cancel spent, and serve read on to its end.
-    try testing.expectError(error.Canceled, stdio.serve(fio.io(), testing.allocator, &server, .causeless(&in), .fromFile(&out), .{}));
-    try testing.expectEqual(@as(usize, 1), fio.fired().len);
+    try expect.failure(error.Canceled, stdio.serve(fio.io(), testing.allocator, &server, .causeless(&in), .fromFile(&out), .{}));
+    try expect.equal(@as(usize, 1), fio.fired().len);
 }
 
 test "a channel's write canceled returns Canceled, not Closed" {
@@ -382,8 +383,8 @@ test "a channel's write canceled returns Canceled, not Closed" {
     defer channel.deinit(testing.io);
     // Where the end could not say why, a canceled write was the server's
     // input gone.
-    try testing.expectError(error.Canceled, channel.transport().notify(testing.io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
-    try testing.expectEqual(@as(usize, 1), fio.fired().len);
+    try expect.failure(error.Canceled, channel.transport().notify(testing.io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+    try expect.equal(@as(usize, 1), fio.fired().len);
 }
 
 /// Reports progress before it answers: a stream that cannot take the

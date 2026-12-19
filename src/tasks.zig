@@ -8,6 +8,7 @@
 //! what it waits for, its outcome, and its life (a time to live from its
 //! creation, a bound on how many are held). The server runs the handlers.
 const std = @import("std");
+const expect = @import("shakedown").expect;
 const aegis = @import("aegis");
 const strand = @import("strand");
 const almanac = @import("almanac");
@@ -420,5 +421,5 @@ test "a task's status: input asked and given, then one end, final" {
     _ = try l.step(.@"resume");
     _ = try l.step(.complete);
     try std.testing.expect(l.isTerminal());
-    try std.testing.expectError(error.IllegalEvent, l.step(.cancel));
+    try expect.failure(error.IllegalEvent, l.step(.cancel));
 }
