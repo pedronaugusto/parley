@@ -31,8 +31,8 @@
         },
 
         .strand_schema = .{
-            .url = "git+https://github.com/pedronaugusto/strand-schema#a2549840b2dde5aa060bc6f83777dc4e94a201ae",
-            .hash = "strand_schema-0.1.0-_ZWmI_1NBQDRJxhu85cJcVQxIA_0NzkVv7Xjd8TkuouB",
+            .url = "git+https://github.com/pedronaugusto/strand-schema?ref=v0.1.0#77cbe386d8e91c5386e339b0d22449605739f6be",
+            .hash = "strand_schema-0.1.0-_ZWmIyBOBQDujZzsZ6RTrddU0MLdKH1FrL8zpX7un32p",
             .lazy = true,
         },
 
