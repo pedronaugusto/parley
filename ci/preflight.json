@@ -1,4 +1,5 @@
 {
+  "site": {"description": "Model Context Protocol (MCP) for Zig: servers and clients, stateless core, stdio and streamable HTTP", "category": "networking", "license": "MIT"},
   "policy": "family",
   "sources": [
     "src"
