@@ -43,8 +43,8 @@
         },
 
         .clearance = .{
-            .url = "git+https://github.com/pedronaugusto/clearance#87c1c1d333fbb1624e9a7c61be0c1b75353626c5",
-            .hash = "clearance-0.4.1--QKm-JVADQAHdUNMybyz4EDNfhcqfqbAM73JTK-XME6G",
+            .url = "git+https://github.com/pedronaugusto/clearance?ref=v0.5.0#d537f9612bc4337e29450a312f593c11f88c5e5d",
+            .hash = "clearance-0.5.0--QKm-LZADQDNtxyQp9ASiBT6oF1EAurbAcZxSA7x_MQJ",
             .lazy = true,
         },
 
