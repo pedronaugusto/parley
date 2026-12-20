@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-20
+
 ### Breaking
 
 - `types.readOptions` bounds a read and no more (its `limits`): what an MCP value is read accepting is `types.accept` (members a type does not name passed over), given beside it, as strand's JSON parses now take a comptime `json.Accept` before `json.ParseOptions`: `json.parseLeaky(T, arena, bytes, parley.types.accept, parley.types.readOptions(limits))`. A typed tool's arguments are read strictly, as before.
