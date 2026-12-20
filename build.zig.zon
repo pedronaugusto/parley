@@ -1,6 +1,6 @@
 .{
     .name = .parley,
-    .version = "0.9.0",
+    .version = "0.9.1",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0xaf1afeb663f077c7, // Changing this has security and trust implications.
     // What a consumer fetches: the modules and their documents. The tests,
@@ -16,41 +16,41 @@
     },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",
-            .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
+            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
         },
 
         .almanac = .{
-            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.0#5a1d37178fd92285239255fcc5732e3092ec1648",
-            .hash = "almanac-0.1.0-sQeSOV6ECgAZO01NEt__55xVYapL91POS9G0VdwW-9S5",
+            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.1#540c474041e3afbeba21dffe5b136056b435e960",
+            .hash = "almanac-0.1.1-sQeSOUaGCgA4V_t2vKO005iL4P9BT7VdnXfUPK6L5wCr",
         },
 
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.0#365a9ad7fcb81ef904dc4be2d8e84e3b69bc6766",
-            .hash = "strand-0.16.0-8LNWVkFxJwAp0syZC7LcgCimDTBisxYJ5K2rTmOe0WQp",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.1#77aa2a51792e651fe74135257894cc9b9f64f65c",
+            .hash = "strand-0.16.1-8LNWVm5zJwD60l37Fxj7RuKwnpMSOsjaAVuI_fLEzUos",
         },
 
         .strand_schema = .{
-            .url = "git+https://github.com/pedronaugusto/strand-schema?ref=v0.1.0#77cbe386d8e91c5386e339b0d22449605739f6be",
-            .hash = "strand_schema-0.1.0-_ZWmIyBOBQDujZzsZ6RTrddU0MLdKH1FrL8zpX7un32p",
+            .url = "git+https://github.com/pedronaugusto/strand-schema?ref=v0.1.1#9da0ec0c12e5ce82796bfcbae6fc2158c3a1353f",
+            .hash = "strand_schema-0.1.1-_ZWmI09SBQBZA7fgX7j2zelWVAT08vK7sf3sVUXFq7Ba",
             .lazy = true,
         },
 
         .uplink = .{
-            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.11.0#16feda57e0a54c621788a3cfcd28a4e5df3340a5",
-            .hash = "uplink-0.11.0-0eVSJmk1HwDCA4UQrmqK14f0PH4Bop4uhI4yIuqa6jc3",
+            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.11.3#602313b4ee30472c6eac32aa9b1c8e2a821e476a",
+            .hash = "uplink-0.11.3-0eVSJhQ6HwAolM0whOid2LaCHP6CmSgL-u6WLkyeGQG8",
             .lazy = true,
         },
 
         .clearance = .{
-            .url = "git+https://github.com/pedronaugusto/clearance?ref=v0.5.0#d537f9612bc4337e29450a312f593c11f88c5e5d",
-            .hash = "clearance-0.5.0--QKm-LZADQDNtxyQp9ASiBT6oF1EAurbAcZxSA7x_MQJ",
+            .url = "git+https://github.com/pedronaugusto/clearance?ref=v0.5.1#14ae7b7e84d6bd6bfd8e7afe8dcc809dc6a39d6d",
+            .hash = "clearance-0.5.1--QKm-NlCDQBJXyPR3mbDXd6TgextaJzBvnUhPAhSQOYV",
             .lazy = true,
         },
 
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.11.0#0fc1f15a4473fcebc8315e6465ec5dee92819826",
-            .hash = "conduit-0.11.0-4rIA7wUwGACERH4daIo20EiNJEjhDsUsYryFQB9usX3v",
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.11.3#397cad3c0d8f8893a60efb51f7e00273598ef500",
+            .hash = "conduit-0.11.3-4rIA78s1GACVnw64zY5GRegjmBpUGZaoZlUQ0sGSevPq",
             .lazy = true,
         },
     },
