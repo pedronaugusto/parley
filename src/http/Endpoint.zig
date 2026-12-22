@@ -308,25 +308,33 @@ fn idOf(message: wire.Message) ?wire.Id {
 /// `initialize`: a new session of `principal`'s, named in the answer's
 /// `Mcp-Session-Id`.
 fn openSession(e: *Endpoint, io: Io, arena: Allocator, response: *Response, req: wire.Request, principal: ?[]const u8) anyerror!void {
-    const entry = try e.gpa.create(Entry);
-    errdefer e.gpa.destroy(entry);
-    var random: [16]u8 = undefined;
-    try io.randomSecure(&random);
-    entry.* = .{ .id = std.fmt.bytesToHex(random, .lower), .session = .init(e.gpa, e.server, e.options.session), .used = .init(now(io)) };
-    if (principal) |p| entry.principal = try e.gpa.dupe(u8, p);
-    entry.session.principal = entry.principal;
+    const entry = try e.create(io, principal);
+    // Held here until it is answered, whether or not the table holds it too.
+    defer entry.release(e.gpa);
     var stream: Stream = .init(io, response);
     const reply = try entry.session.handle(io, arena, req, stream.sink(e));
     if (reply == .result) {
         try e.admit(io, entry);
         try response.header(headers.session_id, &entry.id);
-    } else entry.release(e.gpa);
+    }
     return e.answer(io, arena, response, &stream, req.id, reply);
 }
 
-/// Adds `entry`, ending sessions idle too long, and the one idle longest
-/// when there is no room.
-fn admit(e: *Endpoint, io: Io, entry: *Entry) Io.Cancelable!void {
+/// A session of `principal`'s, held by the caller until `release`.
+fn create(e: *Endpoint, io: Io, principal: ?[]const u8) (Allocator.Error || Io.RandomSecureError)!*Entry {
+    var random: [16]u8 = undefined;
+    try io.randomSecure(&random);
+    const owner = if (principal) |p| try e.gpa.dupe(u8, p) else null;
+    errdefer if (owner) |p| e.gpa.free(p);
+    const entry = try e.gpa.create(Entry);
+    entry.* = .{ .id = std.fmt.bytesToHex(random, .lower), .session = .init(e.gpa, e.server, e.options.session), .principal = owner, .used = .init(now(io)) };
+    entry.session.principal = owner;
+    return entry;
+}
+
+/// Adds `entry`, which the table then holds too, ending sessions idle too
+/// long, and the one idle longest when there is no room.
+fn admit(e: *Endpoint, io: Io, entry: *Entry) (Allocator.Error || Io.Cancelable)!void {
     var held = try e.sessions.acquire(io);
     defer held.deinit(io);
     const sessions = held.value();
@@ -347,10 +355,8 @@ fn admit(e: *Endpoint, io: Io, entry: *Entry) Io.Cancelable!void {
         };
         sessions.swapRemove(oldest).release(e.gpa);
     }
-    sessions.append(e.gpa, entry) catch {
-        entry.release(e.gpa);
-        return;
-    };
+    try sessions.append(e.gpa, entry);
+    _ = entry.refs.fetchAddWrapping(.fromRaw(1), .acq_rel);
 }
 
 /// Why a request on a session is refused where there is none by its name, or

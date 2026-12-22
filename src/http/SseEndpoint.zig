@@ -185,7 +185,11 @@ fn open(e: *SseEndpoint, io: Io, request: *Request, response: *Response, princip
         return err;
     };
     session.connection.principal = session.principal;
-    if (!try e.admit(io, session)) {
+    const held = e.admit(io, session) catch |err| {
+        e.destroy(session);
+        return err;
+    };
+    if (!held) {
         e.destroy(session);
         return refuse(io, response, .service_unavailable, null, .internal_error, "The server holds as many sessions as it takes");
     }
