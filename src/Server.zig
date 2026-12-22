@@ -603,7 +603,7 @@ pub const Content = struct {
                     for (t.result.content) |block| try r.item(block);
                     try r.close();
                 } else try r.field("content", t.result.content);
-                if (t.result.structured) |value| try r.raw("structuredContent", value.bytes);
+                if (t.result.structured) |value| try r.field("structuredContent", value);
                 if (t.result.is_error) try r.field("isError", true);
                 if (t.identify) try r.end(s, null, false) else try r.endPlain();
             },
@@ -796,12 +796,6 @@ const Result = struct {
             // UTF-8): the result cannot be written.
             else => error.OutOfMemory,
         };
-    }
-
-    /// `"name":` and `json`, one value as written.
-    fn raw(r: *Result, member: []const u8, json: []const u8) BuildError!void {
-        try r.name(member);
-        r.w().writeAll(json) catch return error.OutOfMemory;
     }
 
     /// Before a member: the object's brace (and `resultType`), or a comma.

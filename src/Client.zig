@@ -393,7 +393,9 @@ fn writeCapabilities(c: *const Client, w: *Writer) Writer.Error!void {
 }
 
 /// Sends `method` with `params` (one JSON object) and returns the answer.
-/// Under 2026-07-28 the params gain the `_meta` every request carries.
+/// Under 2026-07-28 the params gain the `_meta` every request carries, and
+/// params that do not read within the client's limits are `Protocol`,
+/// nothing sent.
 fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []const u8, name: ?[]const u8, arguments: ?[]const u8, era: Era, timeout: Duration) RequestError!wire.Message {
     const id: wire.Id = .{ .integer = c.next_id.fetchAddWrapping(.fromRaw(1), .monotonic).raw() };
     var out: Writer.Allocating = .init(arena);
@@ -404,7 +406,10 @@ fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []cons
     wire.writeString(w, method) catch return error.OutOfMemory;
     w.writeAll(",\"params\":") catch return error.OutOfMemory;
     if (era == .modern) {
-        c.writeWithMeta(w, params) catch return error.OutOfMemory;
+        c.writeWithMeta(w, params) catch |err| return switch (err) {
+            error.WriteFailed => error.OutOfMemory,
+            error.Protocol => error.Protocol,
+        };
     } else w.writeAll(params) catch return error.OutOfMemory;
     w.writeByte('}') catch return error.OutOfMemory;
     var exchange: Exchange = .{
@@ -421,8 +426,9 @@ fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []cons
     return wire.decode(arena, bytes, .{ .limits = c.jsonLimits() }) catch error.Refused;
 }
 
-/// `params` with the `_meta` of a 2026-07-28 request merged in.
-fn writeWithMeta(c: *const Client, w: *Writer, params: []const u8) Writer.Error!void {
+/// `params` with the `_meta` of a 2026-07-28 request merged in. `Protocol`:
+/// they are not one JSON object within the client's limits.
+fn writeWithMeta(c: *const Client, w: *Writer, params: []const u8) (Writer.Error || error{Protocol})!void {
     try w.writeAll("{\"_meta\":{\"" ++ meta.protocol_version ++ "\":\"");
     try w.writeAll(c.revision.text());
     try w.writeAll("\",\"" ++ meta.client_info ++ "\":");
@@ -433,7 +439,7 @@ fn writeWithMeta(c: *const Client, w: *Writer, params: []const u8) Writer.Error!
     // The rest of the params' members, but a `_meta` of their own.
     var members: strand.json.Members = undefined;
     members.init(params, .{ .limits = c.jsonLimits() });
-    while (members.next() catch null) |m| {
+    while (members.next() catch return error.Protocol) |m| {
         if (m.is("_meta")) continue;
         try w.writeByte(',');
         try w.writeAll(params[m.start..m.valueEnd()]);
@@ -527,6 +533,9 @@ fn encode(arena: Allocator, limits: strand.core.Limits, value: anytype) error{Wr
     return out.written();
 }
 
+/// `Protocol`: the server's answer is not what the protocol says, or the
+/// call's arguments are not JSON within the client's limits, and nothing
+/// was sent.
 /// `Failed`: the server answered with a JSON-RPC error, or a task's input
 /// was not given by the application, which cancels the task; `failure`
 /// holds either after the call. `StructuredContentInvalid`: a tool's result is
@@ -966,13 +975,19 @@ fn outputSchema(c: *Client, io: Io, arena: Allocator, name: []const u8, diagnost
     }
 }
 
-/// Arguments as the object a request carries: a `Raw` as it is, an empty
-/// literal (`.{}`) as `{}`, anything else as strand writes it.
-fn argumentsJson(arena: Allocator, limits: strand.core.Limits, arguments: anytype) error{OutOfMemory}![]const u8 {
+/// Arguments as the object a request carries: an empty literal (`.{}`) as
+/// `{}`, anything else as strand writes it, on one line: a `Raw` is checked,
+/// and its line breaks written as spaces. `Protocol`: they are not JSON
+/// within the client's limits.
+fn argumentsJson(arena: Allocator, limits: strand.core.Limits, arguments: anytype) error{ OutOfMemory, Protocol }![]const u8 {
     const T = @TypeOf(arguments);
-    if (T == Raw) return arguments.bytes;
     if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return "{}";
-    return encode(arena, limits, arguments) catch error.OutOfMemory;
+    var out: Writer.Allocating = .init(arena);
+    strand.json.write(&out.writer, arguments, types.writeOptions(limits)) catch |err| return switch (err) {
+        error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
+        else => error.Protocol,
+    };
+    return out.written();
 }
 
 /// What a tool call returned.

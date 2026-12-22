@@ -2,6 +2,7 @@
 //! input asked across rounds), and against a session server that does not
 //! know `server/discover`.
 const std = @import("std");
+const strand = @import("strand");
 const parley = @import("parley.zig");
 const validation = @import("parley.validation");
 const stdio = @import("stdio.zig");
@@ -150,6 +151,48 @@ test "a call canceled while the application answers the server's input comes bac
     // The handler sees the cancel; the call ends with it, where it would
     // send the server an answer saying so and go on.
     try expect.failure(error.Canceled, calling.cancel(io));
+    wiring.to_server.close();
+}
+
+var cleaned: std.atomic.Value(u32) = .init(0);
+
+fn clean(_: *Call, args: struct { path: []const u8 = "everything" }) error{}![]const u8 {
+    _ = cleaned.fetchAdd(1, .monotonic);
+    return args.path;
+}
+
+test "a Raw's arguments: laid out over lines they are one message, and ones that do not read are refused, nothing sent" {
+    const io = testing.io;
+    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = &validation.json_schema });
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "clean" }, clean);
+
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var task = try io.concurrent(serveTask, .{ io, &server, &wiring.to_server, &wiring.from_server });
+    defer task.cancel(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema, .timeout = .literal("10s") });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    try client.connect(io);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    cleaned.store(0, .monotonic);
+    const laid_out: strand.json.Raw = .{ .bytes = "{\r\n  \"path\": \"/tmp\"\n}\n" };
+    const called = try client.callTool(io, a, "clean", laid_out, null);
+    try testing.expectEqualStrings("/tmp", called.content[0].text.text);
+    // A trailing comma, values nested deeper than the client reads, and nothing at all.
+    const nested = "{\"path\":" ++ @as([200]u8, @splat('[')) ++ @as([200]u8, @splat(']')) ++ "}";
+    for ([_][]const u8{ "{\"path\":\"/tmp\",}", nested, "" }) |bytes| {
+        try expect.failure(error.Protocol, client.callTool(io, a, "clean", @as(strand.json.Raw, .{ .bytes = bytes }), null));
+    }
+    try expect.equal(1, cleaned.load(.monotonic));
     wiring.to_server.close();
 }
 

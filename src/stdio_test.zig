@@ -122,6 +122,29 @@ test "a tool's answer past the limit is refused, and nothing of it is written" {
     try testing.expect(std.mem.find(u8, out.written(), "xxxx") == null);
 }
 
+/// Structured content laid out over lines, as a file or another program
+/// gives it.
+fn pretty(_: *parley.ToolHandler, _: *Call, _: ?[]const u8) Call.Error!parley.ToolResult {
+    return .{ .text = "3", .structured = .{ .bytes = "{\n  \"count\": 3\r\n}" } };
+}
+
+test "structured content laid out over lines is one line of the answer" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    var handler: parley.ToolHandler = .{ .callFn = pretty };
+    try server.addDynamicTool(io, .{ .name = "pretty", .input_schema = "{\"type\":\"object\"}" }, &handler);
+    var in: std.Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"pretty\"," ++ meta ++ "}}\n");
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try stdio.serve(io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try expect.equal(@as(usize, 1), std.mem.count(u8, out.written(), "\n"));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const answer = try parley.wire.decode(arena.allocator(), std.mem.trimEnd(u8, out.written(), "\n"), .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+    try testing.expect(std.mem.find(u8, answer.result.result, "\"structuredContent\":{   \"count\": 3  }") != null);
+}
+
 fn serveTask(io: std.Io, server: *parley.Server, in: *Pipe, out: *Pipe) void {
     // the test reads what was written; how the serving ended is not what it checks
     stdio.serve(io, testing.allocator, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
