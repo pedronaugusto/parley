@@ -147,6 +147,8 @@ fn sealedState(sealer: *const state.Sealer, c: *shake.Case) !void {
     const opened = try sealer.open(io, c.gpa, binding, sealed);
     if (!std.mem.eql(u8, opened, payload)) return error.OpenedOtherBytes;
     if (sealer.open(io, c.gpa, .{ .principal = "someone", .method = "tools/call", .subject = "t" }, sealed)) |_| return error.OpenedForAnotherPrincipal else |_| {}
+    const arguments = try state.digest(c.gpa, "{\"a\":1}", .{});
+    if (sealer.open(io, c.gpa, .{ .principal = null, .method = "tools/call", .subject = "t", .arguments = arguments }, sealed)) |_| return error.OpenedForOtherArguments else |_| {}
     var buffer: [256]u8 = undefined;
     const changed = shake.gen.mutated(c.source, &buffer, &.{sealed});
     if (std.mem.eql(u8, changed, sealed)) return;

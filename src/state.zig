@@ -3,21 +3,23 @@
 //! The client is not trusted with it (2026-07-28 MRTR, server requirements
 //! 4 and 5): it is sealed with XChaCha20-Poly1305 under the server's key,
 //! bound to who asked (the transport's principal), what was asked (the
-//! method and the tool, prompt or resource it names) and an expiry, so it
-//! can be neither read, changed, replayed on another request nor kept past
-//! its time.
+//! method, the tool, prompt or resource it names, and its arguments) and an
+//! expiry, so it can be neither read, changed, replayed on another request
+//! nor kept past its time.
 //!
 //! Sealed: base64url of `version (1) | nonce (24) | ciphertext | tag (16)`,
 //! the ciphertext holding `expiry ms (8, big-endian) | payload`.
 const std = @import("std");
 const aegis = @import("aegis");
+const strand = @import("strand");
+const types = @import("types.zig");
 
 const Aead = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
 const base64 = std.base64.url_safe_no_pad;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-const version: u8 = 1;
+const version: u8 = 2;
 const overhead = 1 + Aead.nonce_length + 8 + Aead.tag_length;
 
 /// How long a seal holds: parley's one duration type.
@@ -106,7 +108,71 @@ pub const Binding = struct {
     method: []const u8,
     /// The tool or prompt name, or the resource URI.
     subject: []const u8,
+    /// The request's arguments, as `digest` reads them; null when it has
+    /// none.
+    arguments: ?Digest = null,
 };
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+/// What a request's arguments are, in the space of a hash.
+pub const Digest = [Sha256.digest_length]u8;
+
+/// The digest of `arguments`, a JSON value read within `limits`: the same
+/// however it is spelled, its members' order, its escapes and its whitespace
+/// apart, since a client that retries may write it anew. A number is its
+/// text.
+pub fn digest(arena: Allocator, arguments: []const u8, limits: strand.core.Limits) Allocator.Error!Digest {
+    var h: Sha256 = .init(.{});
+    if (strand.json.parseLeaky(strand.json.Value, arena, arguments, types.accept, types.readOptions(limits))) |value| {
+        try addValue(arena, &h, value);
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // What does not read is its text.
+        else => addPart(&h, '?', arguments),
+    }
+    return h.finalResult();
+}
+
+fn addValue(arena: Allocator, h: *Sha256, value: strand.json.Value) Allocator.Error!void {
+    switch (value) {
+        .null_value => addPart(h, 'n', ""),
+        .boolean => |b| addPart(h, 'b', if (b) "1" else "0"),
+        .number => |text| addPart(h, '0', text),
+        .string => |text| addPart(h, '"', text),
+        .array => |items| {
+            addLen(h, '[', items.len);
+            for (items) |item| try addValue(arena, h, item);
+        },
+        .object => |members| {
+            const sorted = try arena.dupe(strand.json.Member, members);
+            std.mem.sort(strand.json.Member, sorted, {}, struct {
+                fn less(_: void, a: strand.json.Member, b: strand.json.Member) bool {
+                    return std.mem.lessThan(u8, a.key, b.key);
+                }
+            }.less);
+            addLen(h, '{', sorted.len);
+            for (sorted) |member| {
+                addPart(h, '"', member.key);
+                try addValue(arena, h, member.value);
+            }
+        },
+    }
+}
+
+/// `part` after its kind and its length, so no two sequences of parts are
+/// the same bytes.
+fn addPart(h: *Sha256, kind: u8, part: []const u8) void {
+    addLen(h, kind, part.len);
+    h.update(part);
+}
+
+fn addLen(h: *Sha256, kind: u8, len: usize) void {
+    var head: [9]u8 = undefined;
+    head[0] = kind;
+    std.mem.writeInt(u64, head[1..9], len, .big);
+    h.update(&head);
+}
 
 /// The binding as one byte string, each part length-prefixed so no two
 /// bindings spell the same bytes.
@@ -114,14 +180,9 @@ const AssociatedData = struct {
     hash: [32]u8 = undefined,
 
     fn of(ad: *AssociatedData, b: Binding) []const u8 {
-        var h = std.crypto.hash.sha2.Sha256.init(.{});
-        for ([_][]const u8{ b.principal orelse "", b.method, b.subject }, 0..) |part, i| {
-            var len: [9]u8 = undefined;
-            len[0] = if (i == 0 and b.principal == null) 0 else 1;
-            std.mem.writeInt(u64, len[1..9], part.len, .big);
-            h.update(&len);
-            h.update(part);
-        }
+        var h: Sha256 = .init(.{});
+        const arguments: ?[]const u8 = if (b.arguments) |*hash| hash else null;
+        for ([_]?[]const u8{ b.principal, b.method, b.subject, arguments }) |part| addPart(&h, if (part == null) 0 else 1, part orelse "");
         h.final(&ad.hash);
         return &ad.hash;
     }

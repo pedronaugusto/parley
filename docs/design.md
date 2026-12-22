@@ -64,9 +64,9 @@ client's model (sampling) or its roots asks through its `Call` and returns
 `error.InputRequired`; the client is asked for everything recorded at once and
 retries with the answers. What the handler keeps between rounds
 (`Call.setState`) travels with the client sealed with XChaCha20-Poly1305 under
-the server's key, bound to who asked, the method and the tool, prompt or
-resource, and an expiry: it can be neither read, changed nor replayed on
-another request. Asking a client for what it did not declare is `-32021`,
+the server's key, bound to who asked, the method, the tool, prompt or
+resource with the arguments given it (however they are spelled), and an
+expiry: it can be neither read, changed nor replayed on another request. Asking a client for what it did not declare is `-32021`,
 naming the capability.
 
 **Tasks.** A server given `Options.tasks` serves the tasks extension

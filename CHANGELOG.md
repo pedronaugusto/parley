@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The state a handler keeps across rounds is bound to the call's arguments too, however the client spells them: a retry with others is `-32602`. State sealed before the upgrade no longer opens. `parley.state.Binding` gains `arguments`, which `parley.state.digest` makes.
 - `Server.Filter` is asked about every URI a client watches, as `resources/read` asks: one it hides is left out of what `subscriptions/listen` acknowledges, and a session's `resources/subscribe` answers it as not found. A completion for a prompt or resource it hides has nothing to complete. `Server.mayRead` asks it.
 - `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments, which they leaked.
 - `Server.Options.logging = false` sends no log line, whatever level a request or a session asks for; a session's `logging/setLevel` is then a method the server does not have.

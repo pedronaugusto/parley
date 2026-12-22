@@ -999,16 +999,33 @@ const Round = struct {
     state: ?[]const u8,
 };
 
+/// What a request asks for, which the state its handler keeps is bound to.
+const Named = struct {
+    method: []const u8,
+    /// The tool or prompt name, or the resource URI.
+    subject: []const u8,
+    arguments: ?[]const u8 = null,
+
+    fn binding(n: Named, s: *const Server, arena: Allocator, principal: ?[]const u8) Allocator.Error!state.Binding {
+        return .{
+            .principal = principal,
+            .method = n.method,
+            .subject = n.subject,
+            .arguments = if (n.arguments) |json| try state.digest(arena, json, s.jsonLimits()) else null,
+        };
+    }
+};
+
 /// Reads a retry's `inputResponses` and opens its `requestState`, bound to
-/// what the request names.
-fn round(s: *Server, io: Io, arena: Allocator, context: *const Context, method: []const u8, subject: []const u8, responses: ?Raw, sealed: ?[]const u8) BuildError!union(enum) { ok: Round, refused: Reply } {
+/// what the request asks for.
+fn round(s: *Server, io: Io, arena: Allocator, context: *const Context, named: Named, responses: ?Raw, sealed: ?[]const u8) BuildError!union(enum) { ok: Round, refused: Reply } {
     var result: Round = .{ .responses = null, .state = null };
     if (responses) |raw| {
         if (raw.bytes.len == 0 or raw.bytes[0] != '{') return .{ .refused = failure(.invalid_params, "inputResponses is not an object") };
         result.responses = raw.bytes;
     }
     if (sealed) |text| {
-        result.state = s.sealer.open(io, arena, .{ .principal = context.principal, .method = method, .subject = subject }, text) catch |err| switch (err) {
+        result.state = s.sealer.open(io, arena, try named.binding(s, arena, context.principal), text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Tampered => return .{ .refused = failure(.invalid_params, "requestState is not one this server sealed for this request") },
             error.Expired => return .{ .refused = failure(.invalid_params, "requestState has expired: send the request again without it") },
@@ -1022,12 +1039,12 @@ fn newCall(s: *const Server, io: Io, arena: Allocator, request: wire.Request, co
 }
 
 /// What a handler's failure is answered with, or the input it asked for.
-fn outcome(s: *Server, io: Io, arena: Allocator, call: *Call, err: Call.Error, method: []const u8, subject: []const u8) BuildError!Reply {
+fn outcome(s: *Server, io: Io, arena: Allocator, call: *Call, err: Call.Error, named: Named) BuildError!Reply {
     return switch (err) {
         error.Canceled => error.Canceled,
         error.Closed => error.Closed,
         error.OutOfMemory => error.OutOfMemory,
-        error.InputRequired => s.inputRequired(io, arena, call, method, subject),
+        error.InputRequired => s.inputRequired(io, arena, call, named),
         error.MissingCapability => missing(arena, call.missing.?),
         error.InvalidInput => failure(.invalid_params, "an input response is not the answer to what was asked"),
         error.NotFound => failure(.invalid_params, "not found"),
@@ -1035,7 +1052,7 @@ fn outcome(s: *Server, io: Io, arena: Allocator, call: *Call, err: Call.Error, m
     };
 }
 
-fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, method: []const u8, subject: []const u8) BuildError!Reply {
+fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named) BuildError!Reply {
     if (call.pending.items.len == 0 and call.state_out == null)
         return failure(.internal_error, "the handler asked for input without asking for any");
     if (call.pending.items.len > s.options.limits.input_requests) return failure(.internal_error, "the handler asked for more input than the server allows at once");
@@ -1048,7 +1065,7 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, method: []co
     if (call.state_out) |payload| {
         const size: aegis.units.Bytes(u32) = .fromRaw(std.math.cast(u32, payload.len) orelse std.math.maxInt(u32));
         if (size.compare(s.options.limits.state) == .gt) return failure(.internal_error, "the handler's state is past the server's limit");
-        sealed = s.sealer.seal(io, arena, .{ .principal = call.context.principal, .method = method, .subject = subject }, payload) catch |err| switch (err) {
+        sealed = s.sealer.seal(io, arena, try named.binding(s, arena, call.context.principal), payload) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             error.EntropyUnavailable => return failure(.internal_error, "no entropy to seal the request's state"),
@@ -1129,19 +1146,20 @@ fn callTool(s: *Server, io: Io, arena: Allocator, request: wire.Request, context
     // A tool that cannot answer but as a task, asked by a client that
     // cannot take one (tasks extension: required capabilities).
     if (task_support == .required and !tasks_declared) return missingTasks();
-    const r = switch (try s.round(io, arena, context, request.method, p.name, p.input_responses, p.request_state)) {
+    const named: Named = .{ .method = request.method, .subject = p.name, .arguments = if (p.arguments) |a| a.bytes else null };
+    const r = switch (try s.round(io, arena, context, named, p.input_responses, p.request_state)) {
         .ok => |r| r,
         .refused => |reply| return reply,
     };
-    if (task_support != .forbidden and tasks_declared) return s.callAsTask(io, arena, request, context, sink, tool, p.name, r);
+    if (task_support != .forbidden and tasks_declared) return s.callAsTask(io, arena, request, context, sink, tool, named, r);
     var call = s.newCall(io, arena, request, context, sink, r);
-    const returned = handler.call(&call, if (p.arguments) |a| a.bytes else null);
-    return s.answerTool(io, arena, &call, returned, request.method, p.name, context.revision);
+    const returned = handler.call(&call, named.arguments);
+    return s.answerTool(io, arena, &call, returned, named, context.revision);
 }
 
 /// A tool call's answer: its result, the input it asks for, or its failure.
-fn answerTool(s: *Server, io: Io, arena: Allocator, call: *Call, returned: Call.Error!registry.ToolResult, method: []const u8, name: []const u8, revision: Revision) BuildError!Reply {
-    const result = returned catch |err| return s.outcome(io, arena, call, err, method, name);
+fn answerTool(s: *Server, io: Io, arena: Allocator, call: *Call, returned: Call.Error!registry.ToolResult, named: Named, revision: Revision) BuildError!Reply {
+    const result = returned catch |err| return s.outcome(io, arena, call, err, named);
     return .{ .result = try Content.body(s, arena, revision, .{ .tool = .{ .result = result, .identify = true } }) };
 }
 
@@ -1260,7 +1278,7 @@ const Run = struct {
     }
 };
 
-fn callAsTask(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink, tool: *registry.Tool, name: []const u8, r: Round) BuildError!Reply {
+fn callAsTask(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink, tool: *registry.Tool, named: Named, r: Round) BuildError!Reply {
     const table = &s.task_table.?;
     const task = table.create(io, context.principal, request.params orelse "{}", tasks.now(io)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -1309,7 +1327,7 @@ fn callAsTask(s: *Server, io: Io, arena: Allocator, request: wire.Request, conte
     // Answered as asked: the reply is written on the call's arena before the
     // round's goes.
     defer table.destroy(task);
-    const reply = try s.answerTool(io, arena, &run.call, answered, request.method, name, context.revision);
+    const reply = try s.answerTool(io, arena, &run.call, answered, named, context.revision);
     return switch (reply) {
         .input_required => |ir| .{ .result = .{ .json = try s.inputRequiredJson(arena, ir) } },
         // Made whole: what the handler returned is on the round's arena.
@@ -1501,7 +1519,7 @@ fn recordOutcome(s: *Server, table: *tasks.Table, h: *tasks.Table.Held, run: *Ru
             return false;
         },
         else => |e| {
-            const reply = s.outcome(io, a, &run.call, e, "tools/call", "") catch |failed| switch (failed) {
+            const reply = s.outcome(io, a, &run.call, e, .{ .method = "tools/call", .subject = "" }) catch |failed| switch (failed) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.TooLong => failure(.internal_error, too_long),
                 error.NotJson => failure(.internal_error, not_json),
@@ -1667,14 +1685,15 @@ fn readResource(s: *Server, io: Io, arena: Allocator, request: wire.Request, con
         };
         break :found null;
     } orelse return try notFound(arena, context.revision, p.uri);
-    const r = switch (try s.round(io, arena, context, request.method, p.uri, p.input_responses, p.request_state)) {
+    const named: Named = .{ .method = request.method, .subject = p.uri };
+    const r = switch (try s.round(io, arena, context, named, p.input_responses, p.request_state)) {
         .ok => |r| r,
         .refused => |reply| return reply,
     };
     var call = s.newCall(io, arena, request, context, sink, r);
     const result = handler.read(&call, p.uri) catch |err| switch (err) {
         error.NotFound => return try notFound(arena, context.revision, p.uri),
-        else => |e| return s.outcome(io, arena, &call, e, request.method, p.uri),
+        else => |e| return s.outcome(io, arena, &call, e, named),
     };
     // An empty list would read as a resource with nothing in it (2026-07-28
     // resources: MUST NOT for one that does not exist).
@@ -1782,13 +1801,14 @@ fn getPrompt(s: *Server, io: Io, arena: Allocator, request: wire.Request, contex
         const given = if (p.arguments) |a| has(a.bytes, name, s.jsonLimits()) else false;
         if (!given) return failure(.invalid_params, try std.mem.concat(arena, u8, &.{ "Missing required argument: ", name }));
     }
-    const r = switch (try s.round(io, arena, context, request.method, p.name, p.input_responses, p.request_state)) {
+    const named: Named = .{ .method = request.method, .subject = p.name, .arguments = if (p.arguments) |a| a.bytes else null };
+    const r = switch (try s.round(io, arena, context, named, p.input_responses, p.request_state)) {
         .ok => |r| r,
         .refused => |reply| return reply,
     };
     var call = s.newCall(io, arena, request, context, sink, r);
-    const result = handler.get(&call, if (p.arguments) |a| a.bytes else null) catch |err|
-        return s.outcome(io, arena, &call, err, request.method, p.name);
+    const result = handler.get(&call, named.arguments) catch |err|
+        return s.outcome(io, arena, &call, err, named);
     var out: Result = .begin(s, arena, context.revision);
     if (result.description) |d| try out.field("description", d);
     try out.field("messages", result.messages);
@@ -1814,7 +1834,7 @@ fn complete(s: *Server, io: Io, arena: Allocator, request: wire.Request, context
     var call = s.newCall(io, arena, request, context, sink, .{ .responses = null, .state = null });
     const completion: types.Completion = completer.complete(&call, p) catch |err| switch (err) {
         error.NotFound => return failure(.invalid_params, "nothing to complete there"),
-        else => |e| return s.outcome(io, arena, &call, e, request.method, ""),
+        else => |e| return s.outcome(io, arena, &call, e, .{ .method = request.method, .subject = "" }),
     };
     var out: Result = .begin(s, arena, context.revision);
     // At most 100 values in one answer (2025-11-25 completion: MUST NOT exceed).

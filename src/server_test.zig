@@ -288,6 +288,38 @@ test "input across rounds: asked, retried with the answer and the sealed state, 
     try expectContains(wrong, "\"code\":-32602");
 }
 
+/// Asks before it pays, and keeps that it asked.
+fn pay(call: *Call, args: struct { amount: u32, to: []const u8 }) Call.Error!parley.ToolResult {
+    if (call.state() == null) {
+        try call.setState("asked");
+        return error.InputRequired;
+    }
+    return .ofText(try call.arena.print("paid {d} to {s}", .{ args.amount, args.to }));
+}
+
+test "the state of a call opens for its own arguments, however they are spelled, and for no others" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s = try newServer(testing.io);
+    defer s.deinit(testing.io);
+    try s.addTool(testing.io, .{ .name = "pay" }, pay);
+    var r: Recorder = .{ .gpa = testing.allocator };
+    defer r.deinit();
+    const first = try ask(&s, a, &r, "tools/call", "{\"name\":\"pay\",\"arguments\":{\"amount\":10,\"to\":\"ada\"}," ++ meta ++ "}");
+    const Answer = struct { result: struct { requestState: []const u8 } };
+    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true }, .{})).result.requestState;
+    for ([_][2][]const u8{
+        .{ "{\"amount\":10,\"to\":\"ada\"}", "\"text\":\"paid 10 to ada\"" },
+        .{ "{ \"to\": \"\\u0061da\", \"amount\": 10 }", "\"text\":\"paid 10 to ada\"" },
+        .{ "{\"amount\":10000,\"to\":\"ada\"}", "\"code\":-32602" },
+        .{ "{\"amount\":10,\"to\":\"eve\"}", "\"code\":-32602" },
+    }) |case| {
+        const retry = try a.print("{{\"name\":\"pay\",\"arguments\":{s},\"requestState\":\"{s}\",{s}}}", .{ case[0], sealed, meta });
+        try expectContains(try ask(&s, a, &r, "tools/call", retry), case[1]);
+    }
+}
+
 test "input a client did not declare it can give is -32021, naming the capability" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
