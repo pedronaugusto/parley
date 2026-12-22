@@ -93,7 +93,8 @@ Input a handler asks for goes to the client as the server's own requests
 handler is called again with the answers. A handler is the same in both eras.
 An `initialize` for a version parley does not speak is answered with
 2025-11-25. A session at 2025-03-26 or 2024-11-05 takes a JSON-RPC batch, read
-by one decoder (`wire.decodeBatch`) and bounded as single messages are:
+by one decoder (`wire.decodeBatch`) and bounded as single messages are, no more
+than `max_in_flight` of its requests answered at once:
 `initialize` inside one is refused, and the answers to its requests go back as
 one array (one line on stdio; over Streamable HTTP a 202 when it holds no
 request, else one JSON array or one event stream). Nothing is down-levelled

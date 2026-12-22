@@ -92,6 +92,9 @@ pub const Options = struct {
     max_sessions: u32 = 1024,
     /// A session unused this long is ended.
     session_idle: parley.Server.Duration = .literal("10m"),
+    /// Requests of one batch answered at once (2025-03-26 and 2024-11-05);
+    /// the ones past it wait their turn. At least one is.
+    max_in_flight: u32 = 64,
     session: parley.compat.Options = .{},
 };
 
@@ -469,6 +472,7 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
     for (answers) |*a| a.* = .{ .arena = .init(e.gpa) };
     defer for (answers) |*a| a.arena.deinit();
     var stream: Stream = .init(io, response);
+    var turns: Io.Semaphore = .{ .permits = @max(1, e.options.max_in_flight) };
     {
         var group: Io.Group = .init;
         defer group.cancel(io);
@@ -481,11 +485,12 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
                         continue;
                     }
                     a.request = req;
-                    group.concurrent(io, Answered.run, .{ a, io, session, stream.sink(e) }) catch {
+                    try turns.wait(io);
+                    group.concurrent(io, Answered.run, .{ a, io, session, stream.sink(e), &turns }) catch {
                         // No task to spare: answered here, where a cancel
                         // the handler meets is this task's: nothing is
                         // answered, and the connection ends.
-                        a.run(io, session, stream.sink(e));
+                        a.run(io, session, stream.sink(e), &turns);
                         if (a.outcome.?.answered) |_| {} else |err| switch (err) {
                             error.Canceled => return error.Canceled,
                             error.Closed, error.OutOfMemory => {},
@@ -548,7 +553,9 @@ const Answered = struct {
         answered: parley.Server.HandleError!parley.Server.Reply,
     } = null,
 
-    fn run(a: *Answered, io: Io, session: *parley.compat.Session, sink: parley.Sink) void {
+    /// Answers the request in its turn of `turns`, and gives the turn on.
+    fn run(a: *Answered, io: Io, session: *parley.compat.Session, sink: parley.Sink, turns: *Io.Semaphore) void {
+        defer turns.post(io);
         a.outcome = .{ .answered = session.serve(io, a.arena.allocator(), a.request, sink) };
     }
 };

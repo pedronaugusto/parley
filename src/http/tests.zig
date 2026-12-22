@@ -877,6 +877,44 @@ test "a batch over HTTP is refused whole on a 2025-11-25 session and without one
     try expectContains(later.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
 }
 
+/// A tool that counts how many of its calls run at once.
+const Crowd = struct {
+    var running: std.atomic.Value(u32) = .init(0);
+    var peak: std.atomic.Value(u32) = .init(0);
+
+    fn handle(call: *Call) Call.Error!parley.ToolResult {
+        _ = peak.fetchMax(running.fetchAdd(1, .acq_rel) + 1, .acq_rel);
+        defer _ = running.fetchSub(1, .acq_rel);
+        try call.io.sleep(.fromMilliseconds(5), .awake);
+        return .ofText("counted");
+    }
+};
+
+test "a batch over HTTP is answered whole, no more of its requests at once than the endpoint takes" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try h.core.addTool(io, .{ .name = "crowd" }, Crowd.handle);
+    h.endpoint.options.max_in_flight = 4;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try openSession(&h, io, a, "2025-03-26");
+    var batch: std.ArrayList(u8) = .empty;
+    for (0..64) |i| {
+        try batch.append(a, if (i == 0) '[' else ',');
+        try batch.print(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"crowd\"}}}}", .{i});
+    }
+    try batch.append(a, ']');
+    Crowd.peak.store(0, .release);
+    const answered = try postOn(&h, io, a, session, batch.items);
+    const elements = try parley.wire.decodeBatch(a, answered.body, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+    try expect.equal(@as(usize, 64), elements.len);
+    for (elements) |element| try testing.expect(element.read == .message and element.read.message == .result);
+    try testing.expect(Crowd.peak.load(.acquire) <= 4);
+}
+
 /// Posts `body` on `session`, and says what came back.
 fn postOn(h: *Harness, io: Io, arena: std.mem.Allocator, session: []const u8, body: []const u8) !Harness.Answer {
     return h.post(io, arena, body, &.{.{ .name = "Mcp-Session-Id", .value = session }});
