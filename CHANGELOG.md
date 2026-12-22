@@ -14,11 +14,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `wire.Code.header_mismatch`, `missing_required_client_capability`, `unsupported_protocol_version` and `resource_not_found` are constants of `wire` (`wire.header_mismatch`), compared with `==`.
 - `types.accept` is gone: `types.readOptions` says what an MCP value is read accepting too, `json.parseLeaky(T, arena, bytes, parley.types.readOptions(limits))`.
 - A span is a `std.Io.Duration` wherever one is given: `Server.Duration`, `Client.Duration`, `process.Duration`, `state.Duration` and `tasks.Duration` are gone, and `.literal("60s")` is `.fromSeconds(60)`. Any span is taken: a negative one is zero, and one past the clock's range the longest there is. What parley writes in milliseconds (`ttlMs`, `pollIntervalMs`) is the largest number there is for a longer span.
+- `Server.removeResource` takes the call it is made from, or null, and waits as `Server.removeTool` does: `removeResource(io, uri, null)` returns once no read runs the resource's handler.
 - `Client.Transport.VTable.established` takes a `std.Io.Timeout`.
+
+### Added
+
+- `Server.addToolFor`, `addPromptFor`, `addResourceFor` and `addTemplateFor` take a context the handler is given at every call: `addToolFor(io, .{ .name = "add" }, &counter, Counter.add)`, where `Counter.add` is `fn (*Counter, *Call, Args) E!Out`. The context outlives the entry.
+- `Server.removeTemplate` removes a resource template, as `removeResource` removes a resource.
+- `ToolSpec.listed = false` adds a tool that is called by its name and is in no list.
 
 ### Changed
 
+- The last page of a list a `Server.Filter` shapes has no `nextCursor`, where what is left of the list is hidden.
 - A batch where one message is taken is refused with `a batch, where one message was asked for`.
+
+### Fixed
+
+- A resource's read holds the resource, or the template that matched, until it is answered: a remove of it from outside any call waits.
+- `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 
 ## [0.10.0] - 2026-12-22
 

@@ -10,4 +10,5 @@ test {
     _ = @import("tasks.zig");
     _ = @import("tasks_test.zig");
     _ = @import("spans_test.zig");
+    _ = @import("handlers_test.zig");
 }

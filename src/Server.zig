@@ -34,7 +34,7 @@ sealer: state.Sealer,
 identity: []const u8,
 /// Private: the four lists and their generations.
 lists: aegis.BlockingGuarded(Lists) = .init(.{}),
-/// Signaled, under `lists`, when the last call holding a tool or a prompt
+/// Signaled, under `lists`, when the last call holding an entry of theirs
 /// ends: what a remove waiting on it wakes to.
 released: aegis.Condition = .init(),
 completer: ?*Completer = null,
@@ -219,6 +219,7 @@ fn freeEntry(s: *Server, entry: anytype) void {
         registry.freeHeaderParams(s.gpa, entry.headers);
         if (entry.input) |*input| input.release();
     }
+    entry.handling.deinit(s.gpa);
     inline for (@typeInfo(@TypeOf(entry.*)).@"struct".field_names) |name| {
         const F = @FieldType(@TypeOf(entry.*), name);
         if (F == []const u8) s.gpa.free(@field(entry, name));
@@ -246,6 +247,20 @@ pub const AddError = Allocator.Error || Io.Cancelable || error{ Duplicate, Inval
 pub fn addTool(s: *Server, io: Io, spec: registry.ToolSpec, comptime handler: anytype) AddError!void {
     const S = registry.Signature(handler);
     return s.addToolWith(io, spec, spec.input_schema orelse registry.inputSchema(S.Args), spec.output_schema orelse registry.outputSchema(S.Out), .{ .typed = registry.typedTool(handler) });
+}
+
+/// Adds a tool as `addTool` does, whose handler is given `context` at every
+/// call: `fn (Context, *Call, Args) E!Out` or `fn (Context, *Call) E!Out`.
+/// One function serves several tools, each with a context of its own.
+///
+/// What `context` points to outlives the tool: until a `removeTool` from
+/// outside any call returns true, or `deinit` returns. Calls run at once
+/// share it.
+pub fn addToolFor(s: *Server, io: Io, spec: registry.ToolSpec, context: anytype, comptime handler: anytype) AddError!void {
+    const S = registry.BoundSignature(handler);
+    const bound = try registry.boundTool(s.gpa, handler, context);
+    errdefer bound.deinit(s.gpa);
+    return s.addToolWith(io, spec, spec.input_schema orelse registry.inputSchema(S.Args), spec.output_schema orelse registry.outputSchema(S.Out), .{ .bound = bound });
 }
 
 /// Adds a tool with a handler that takes its arguments as JSON; `spec`
@@ -276,7 +291,7 @@ fn addToolWith(s: *Server, io: Io, spec: registry.ToolSpec, input: []const u8, o
         };
     };
     errdefer if (compiled) |*c| c.release();
-    tool.* = .{ .name = name, .listed = listed, .handling = handling, .headers = params, .task = spec.task, .input = compiled };
+    tool.* = .{ .name = name, .listed = listed, .hidden = !spec.listed, .handling = handling, .headers = params, .task = spec.task, .input = compiled };
     try s.insert(io, .tools, tool, name);
 }
 
@@ -297,7 +312,7 @@ pub fn toolHeaders(s: *Server, io: Io, arena: Allocator, name: []const u8) (Allo
     return null;
 }
 
-/// What removing a tool or a prompt can fail with.
+/// What removing a tool, a resource, a template or a prompt can fail with.
 pub const RemoveError = Io.Cancelable || error{
     /// More removes wait at once than the server's wait admits (65535).
     WaiterLimit,
@@ -323,36 +338,70 @@ pub fn removeTool(s: *Server, io: Io, name: []const u8, from: ?*const Call) Remo
     return s.remove(io, .tools, name, from);
 }
 
-/// Adds a resource read by `read`.
+/// Adds a resource read by `handler`, which the application keeps until the
+/// resource is removed (`removeResource`) or the server ends.
 pub fn addResource(s: *Server, io: Io, spec: registry.ResourceSpec, handler: *registry.ReadHandler) AddError!void {
+    return s.addResourceWith(io, spec, .{ .dynamic = handler });
+}
+
+/// Adds a resource read by `read`, which is given `context` at every read.
+/// What `context` points to outlives the resource, as `addToolFor`'s
+/// outlives its tool.
+pub fn addResourceFor(s: *Server, io: Io, spec: registry.ResourceSpec, context: anytype, comptime read: fn (@TypeOf(context), *Call, []const u8) Call.Error!registry.ReadResult) AddError!void {
+    const bound = try registry.boundRead(s.gpa, @TypeOf(context), context, read);
+    errdefer bound.deinit(s.gpa);
+    return s.addResourceWith(io, spec, .{ .bound = bound });
+}
+
+fn addResourceWith(s: *Server, io: Io, spec: registry.ResourceSpec, handling: registry.Handling(registry.ReadHandler)) AddError!void {
     const resource = try s.gpa.create(registry.Resource);
     errdefer s.gpa.destroy(resource);
     const uri = try s.gpa.dupe(u8, spec.uri);
     errdefer s.gpa.free(uri);
     const listed = try registry.listResource(s.gpa, s.jsonLimits(), spec);
     errdefer s.gpa.free(listed);
-    resource.* = .{ .uri = uri, .listed = listed, .handler = handler };
+    resource.* = .{ .uri = uri, .listed = listed, .handling = handling };
     try s.insert(io, .resources, resource, uri);
 }
 
-pub fn removeResource(s: *Server, io: Io, uri: []const u8) Io.Cancelable!bool {
-    return s.remove(io, .resources, uri, null) catch |err| switch (err) {
-        error.Canceled => error.Canceled,
-        error.WaiterLimit => unreachable, // unreachable: a resource has no calls held on it
-    };
+/// Removes the resource `uri`, as `removeTool` removes a tool: from outside
+/// any call it returns once no read runs its handler, and canceled leaves
+/// the free to the last read; from inside a call it never waits.
+pub fn removeResource(s: *Server, io: Io, uri: []const u8, from: ?*const Call) RemoveError!bool {
+    return s.remove(io, .resources, uri, from);
 }
 
 /// Adds a resource template: a URI that matches it (RFC 6570, `{name}` a
-/// segment, `{+name}` anything) is read by `read`.
+/// segment, `{+name}` anything) is read by `handler`, which the application
+/// keeps until the template is removed (`removeTemplate`) or the server ends.
 pub fn addTemplate(s: *Server, io: Io, spec: registry.TemplateSpec, handler: *registry.ReadHandler) AddError!void {
+    return s.addTemplateWith(io, spec, .{ .dynamic = handler });
+}
+
+/// Adds a resource template whose URIs are read by `read`, which is given
+/// `context` at every read. What `context` points to outlives the template,
+/// as `addToolFor`'s outlives its tool.
+pub fn addTemplateFor(s: *Server, io: Io, spec: registry.TemplateSpec, context: anytype, comptime read: fn (@TypeOf(context), *Call, []const u8) Call.Error!registry.ReadResult) AddError!void {
+    const bound = try registry.boundRead(s.gpa, @TypeOf(context), context, read);
+    errdefer bound.deinit(s.gpa);
+    return s.addTemplateWith(io, spec, .{ .bound = bound });
+}
+
+fn addTemplateWith(s: *Server, io: Io, spec: registry.TemplateSpec, handling: registry.Handling(registry.ReadHandler)) AddError!void {
     const template = try s.gpa.create(registry.Template);
     errdefer s.gpa.destroy(template);
     const pattern = try s.gpa.dupe(u8, spec.uri_template);
     errdefer s.gpa.free(pattern);
     const listed = try registry.listTemplate(s.gpa, s.jsonLimits(), spec);
     errdefer s.gpa.free(listed);
-    template.* = .{ .uri_template = pattern, .listed = listed, .handler = handler };
+    template.* = .{ .uri_template = pattern, .listed = listed, .handling = handling };
     try s.insert(io, .templates, template, pattern);
+}
+
+/// Removes the template added as `uri_template`, as `removeResource` removes
+/// a resource.
+pub fn removeTemplate(s: *Server, io: Io, uri_template: []const u8, from: ?*const Call) RemoveError!bool {
+    return s.remove(io, .templates, uri_template, from);
 }
 
 /// Adds a prompt whose arguments are `handler`'s argument struct (string
@@ -360,6 +409,17 @@ pub fn addTemplate(s: *Server, io: Io, spec: registry.TemplateSpec, handler: *re
 pub fn addPrompt(s: *Server, io: Io, spec: registry.PromptSpec, comptime handler: anytype) AddError!void {
     const S = registry.Signature(handler);
     return s.addPromptWith(io, spec, spec.arguments orelse comptime registry.promptArguments(S.Args), .{ .typed = registry.typedPrompt(handler) });
+}
+
+/// Adds a prompt as `addPrompt` does, whose handler is given `context` at
+/// every call: `fn (Context, *Call, Args) E!PromptResult` or `fn (Context,
+/// *Call) E!PromptResult`. What `context` points to outlives the prompt, as
+/// `addToolFor`'s outlives its tool.
+pub fn addPromptFor(s: *Server, io: Io, spec: registry.PromptSpec, context: anytype, comptime handler: anytype) AddError!void {
+    const S = registry.BoundSignature(handler);
+    const bound = try registry.boundPrompt(s.gpa, handler, context);
+    errdefer bound.deinit(s.gpa);
+    return s.addPromptWith(io, spec, spec.arguments orelse comptime registry.promptArguments(S.Args), .{ .bound = bound });
 }
 
 /// Adds a prompt whose handler takes its arguments as JSON.
@@ -422,7 +482,14 @@ fn keyOf(entry: anytype) []const u8 {
     return entry.name;
 }
 
+/// Whether a list may name `entry`: every one but a tool added unlisted.
+fn isListed(entry: anytype) bool {
+    return if (@TypeOf(entry) == *registry.Tool) !entry.hidden else true;
+}
+
 fn insert(s: *Server, io: Io, comptime which: List, entry: anytype, key: []const u8) AddError!void {
+    // Read here: once the list holds the entry, a remove may free it.
+    const listed = isListed(entry);
     {
         var held = try s.lists.acquire(io);
         defer held.deinit(io);
@@ -432,11 +499,12 @@ fn insert(s: *Server, io: Io, comptime which: List, entry: anytype, key: []const
         try items.append(s.gpa, entry);
         l.generations.getPtr(which).* +%= 1;
     }
-    s.hub.listChanged(io, changeOf(which));
+    if (listed) s.hub.listChanged(io, changeOf(which));
 }
 
 fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*const Call) RemoveError!bool {
     const Entry = std.meta.Elem(@FieldType(@FieldType(Lists, @tagName(which)), "items"));
+    var listed = true;
     // What becomes of the unlinked entry: freed here, left to the last call
     // holding it, or left so by a wait that failed.
     const fate: union(enum) { free: Entry, left, failed: RemoveError } = found: {
@@ -448,31 +516,30 @@ fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*con
             if (std.mem.eql(u8, keyOf(e), key)) break i;
         } else return false;
         const entry = items.items[index];
+        listed = isListed(entry);
         l.generations.getPtr(which).* +%= 1;
         // Order kept: a list is written in the order it was made.
         _ = items.orderedRemove(index);
         // No call finds it now; one that found it before may still run its
         // handler, which may be the entry's own.
-        if (@hasField(@TypeOf(entry.*), "use")) {
-            if (from != null and entry.use.calls != 0) {
-                // A call never waits on another's: the last holder frees it.
-                entry.use.orphaned = true;
-                break :found .left;
-            }
-            while (entry.use.calls != 0) held.wait(&s.released, io, .none) catch |err| {
-                entry.use.orphaned = true;
-                break :found .{
-                    .failed = switch (err) {
-                        error.Canceled => error.Canceled,
-                        error.WaiterLimit => error.WaiterLimit,
-                        error.Timeout => unreachable, // unreachable: the wait has no timeout
-                    },
-                };
-            };
+        if (from != null and entry.use.calls != 0) {
+            // A call never waits on another's: the last holder frees it.
+            entry.use.orphaned = true;
+            break :found .left;
         }
+        while (entry.use.calls != 0) held.wait(&s.released, io, .none) catch |err| {
+            entry.use.orphaned = true;
+            break :found .{
+                .failed = switch (err) {
+                    error.Canceled => error.Canceled,
+                    error.WaiterLimit => error.WaiterLimit,
+                    error.Timeout => unreachable, // unreachable: the wait has no timeout
+                },
+            };
+        };
         break :found .{ .free = entry };
     };
-    s.hub.listChanged(io, changeOf(which));
+    if (listed) s.hub.listChanged(io, changeOf(which));
     switch (fate) {
         .free => |entry| s.destroyEntry(which, entry),
         .left => {},
@@ -487,16 +554,16 @@ fn destroyEntry(s: *Server, comptime which: List, entry: anytype) void {
     s.freeEntry(entry);
 }
 
-/// Takes a call's hold on `entry`, a tool or a prompt a list holds or a
-/// held one: removing it waits until `letGo`.
+/// Takes a call's hold on `entry`, one a list holds or a held one:
+/// removing it waits until `letGo`.
 fn holdAgain(s: *Server, io: Io, entry: anytype) void {
     var held = s.lists.acquireUncancelable(io);
     defer held.deinit(io);
     entry.use.calls += 1;
 }
 
-/// Ends a call's hold on `entry`, a tool or a prompt: the last wakes a
-/// remove waiting on it, or frees it where a canceled remove left it.
+/// Ends a call's hold on `entry`: the last wakes a remove waiting on it, or
+/// frees it where a remove left it to the last.
 fn letGo(s: *Server, io: Io, comptime which: List, entry: anytype) void {
     const orphaned = last: {
         var held = s.lists.acquireUncancelable(io);
@@ -980,17 +1047,24 @@ fn listPage(s: *Server, io: Io, arena: Allocator, comptime which: List, params: 
     var i = @min(start, items.len);
     while (i < items.len and written < size) : (i += 1) {
         const item = items[i];
-        if (!s.admitted(context, which, keyOf(item))) continue;
+        if (!s.shown(context, which, item)) continue;
         if (written != 0) r.w().writeByte(',') catch return error.OutOfMemory;
         r.w().writeAll(item.listed) catch return error.OutOfMemory;
         written += 1;
     }
     r.w().writeByte(']') catch return error.OutOfMemory;
+    // Another page is named only where it has an item.
+    while (i < items.len and !s.shown(context, which, items[i])) i += 1;
     if (i < items.len) {
         try r.field("nextCursor", try arena.print("{d}.{d}", .{ generation, i }));
     }
     try r.end(s, hint, s.options.filter != null);
     return .{ .result = try r.body() };
+}
+
+/// Whether a list written for the request has `item`.
+fn shown(s: *const Server, context: *const Context, comptime which: List, item: anytype) bool {
+    return isListed(item) and s.admitted(context, which, keyOf(item));
 }
 
 const Cursor = struct { generation: u32, offset: usize };
@@ -1679,29 +1753,56 @@ fn unknown(arena: Allocator, comptime what: []const u8, name: []const u8) Alloca
     return failure(.invalid_params, try std.mem.concat(arena, u8, &.{ what, name }));
 }
 
+/// What reads a URI: the resource, or a template it matches.
+const Reader = union(enum) {
+    resource: *registry.Resource,
+    template: *registry.Template,
+
+    fn handler(r: Reader) *registry.ReadHandler {
+        return switch (r) {
+            inline else => |entry| entry.handling.handler(),
+        };
+    }
+
+    fn release(r: Reader, s: *Server, io: Io) void {
+        switch (r) {
+            .resource => |entry| s.letGo(io, .resources, entry),
+            .template => |entry| s.letGo(io, .templates, entry),
+        }
+    }
+};
+
+/// What reads `uri` for the request, held (`Reader.release`), or null when
+/// nothing does.
+fn readerOf(s: *Server, io: Io, context: *const Context, uri: []const u8) Io.Cancelable!?Reader {
+    var held = try s.lists.acquire(io);
+    defer held.deinit(io);
+    const l = held.value();
+    // Held past the lock: removing what is found waits for this read.
+    for (l.resources.items) |res| if (std.mem.eql(u8, res.uri, uri)) {
+        if (!s.admitted(context, .resources, res.uri)) return null;
+        res.use.calls += 1;
+        return .{ .resource = res };
+    };
+    for (l.templates.items) |t| if (matches(t.uri_template, uri)) {
+        if (!s.admitted(context, .templates, t.uri_template)) return null;
+        t.use.calls += 1;
+        return .{ .template = t };
+    };
+    return null;
+}
+
 fn readResource(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
     const p = try s.parseParams(types.ReadResourceParams, arena, request.params) orelse return failure(.invalid_params, "params are not what the schema says");
-    const handler = found: {
-        var held = s.lists.acquire(io) catch return error.Canceled;
-        defer held.deinit(io);
-        const l = held.value();
-        for (l.resources.items) |res| if (std.mem.eql(u8, res.uri, p.uri)) {
-            if (!s.admitted(context, .resources, res.uri)) break :found null;
-            break :found res.handler;
-        };
-        for (l.templates.items) |t| if (matches(t.uri_template, p.uri)) {
-            if (!s.admitted(context, .templates, t.uri_template)) break :found null;
-            break :found t.handler;
-        };
-        break :found null;
-    } orelse return try notFound(arena, context.revision, p.uri);
+    const reader = try s.readerOf(io, context, p.uri) orelse return try notFound(arena, context.revision, p.uri);
+    defer reader.release(s, io);
     const named: Named = .{ .method = request.method, .subject = p.uri };
     const r = switch (try s.round(io, arena, context, named, p.input_responses, p.request_state)) {
         .ok => |r| r,
         .refused => |reply| return reply,
     };
     var call = s.newCall(io, arena, request, context, sink, r);
-    const result = handler.read(&call, p.uri) catch |err| switch (err) {
+    const result = reader.handler().read(&call, p.uri) catch |err| switch (err) {
         error.NotFound => return try notFound(arena, context.revision, p.uri),
         else => |e| return s.outcome(io, arena, &call, e, named),
     };

@@ -87,6 +87,14 @@ fn newServer(gpa: std.mem.Allocator, io: Io) !parley.Server {
 ```
 <!-- END GENERATED -->
 
+A handler with state of its own takes it before the call, typed:
+`addToolFor(io, .{ .name = "add" }, &counter, Counter.add)`, where
+`Counter.add` is `fn (*Counter, *parley.Call, Args) E!Out`. `addPromptFor`,
+`addResourceFor` and `addTemplateFor` do the same. `removeTool` and its
+siblings, called from outside any call, return once nothing runs the handler,
+so the state may be freed then. A tool added with `.listed = false` is called
+by its name and is in no list.
+
 Over stdio, as a client launches a server:
 
 <!-- BEGIN GENERATED zig build docs -- stdio -->

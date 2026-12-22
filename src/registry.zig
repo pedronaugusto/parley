@@ -47,6 +47,10 @@ pub const ToolSpec = struct {
     meta: ?[]const u8 = null,
     /// Whether a call may run as a task (the tasks extension).
     task: TaskSupport = .forbidden,
+    /// Whether `tools/list` names the tool. False: a client that knows its
+    /// name may call it, no list shows it, and no client is told that it was
+    /// added or removed.
+    listed: bool = true,
 };
 
 /// Whether a tool's calls may run as tasks: the handler decides per call
@@ -73,18 +77,68 @@ pub const ToolHandler = struct {
 };
 
 /// An entry's handler: a typed one the entry holds (`typedTool`,
-/// `typedPrompt`), or one the application owns and keeps.
+/// `typedPrompt`), one bound to a context, which the entry owns
+/// (`boundTool`, `boundPrompt`, `boundRead`), or one the application owns
+/// and keeps.
 pub fn Handling(comptime Handler: type) type {
     return union(enum) {
         typed: Handler,
+        bound: Bound(Handler),
         dynamic: *Handler,
 
         /// The handler, where it stays: the entry's own, or the application's.
         pub fn handler(h: *@This()) *Handler {
             return switch (h.*) {
                 .typed => |*own| own,
+                .bound => |b| b.handler,
                 .dynamic => |given| given,
             };
+        }
+
+        /// Frees what the entry owns of its handler.
+        pub fn deinit(h: @This(), gpa: Allocator) void {
+            switch (h) {
+                .bound => |b| b.deinit(gpa),
+                .typed, .dynamic => {},
+            }
+        }
+    };
+}
+
+/// A handler function and the context it is given at each call, on the
+/// allocator that made it, their types erased.
+pub fn Bound(comptime Handler: type) type {
+    return struct {
+        handler: *Handler,
+        /// Private: frees the binding, whose types it knows.
+        destroyFn: *const fn (h: *Handler, gpa: Allocator) void,
+
+        pub fn deinit(b: @This(), gpa: Allocator) void {
+            b.destroyFn(b.handler, gpa);
+        }
+    };
+}
+
+/// What a `Bound` handler is within: the handler, and the context beside it.
+fn Binding(comptime Handler: type, comptime Context: type) type {
+    return struct {
+        handler: Handler,
+        context: Context,
+
+        const Self = @This();
+
+        fn create(gpa: Allocator, handler: Handler, context: Context) Allocator.Error!Bound(Handler) {
+            const b = try gpa.create(Self);
+            b.* = .{ .handler = handler, .context = context };
+            return .{ .handler = &b.handler, .destroyFn = destroy };
+        }
+
+        fn of(h: *Handler) *Self {
+            return @alignCast(@fieldParentPtr("handler", h));
+        }
+
+        fn destroy(h: *Handler, gpa: Allocator) void {
+            gpa.destroy(of(h));
         }
     };
 }
@@ -93,7 +147,7 @@ pub fn Handling(comptime Handler: type) type {
 /// its lists: a remove waits for them, so it frees no handler a call runs.
 pub const Use = struct {
     /// The calls that found the entry and run, or will run, its handler: a
-    /// tool's call, a task's round, a prompt's get.
+    /// tool's call, a task's round, a prompt's get, a resource's read.
     calls: u32 = 0,
     /// Unlinked by a remove canceled while it waited: the last call to end
     /// frees the entry.
@@ -104,6 +158,8 @@ pub const Tool = struct {
     name: []const u8,
     /// The `Tool` object, as `tools/list` writes it.
     listed: []const u8,
+    /// Whether every list leaves it out (`ToolSpec.listed` false).
+    hidden: bool = false,
     handling: Handling(ToolHandler),
     /// The arguments its schema mirrors into `Mcp-Param-{name}` headers.
     headers: []const HeaderParam = &.{},
@@ -136,7 +192,10 @@ pub const HeaderParam = struct {
 pub fn headerParams(gpa: Allocator, schema: []const u8, limits: strand.core.Limits) (Allocator.Error || error{InvalidSchema})![]const HeaderParam {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const root = strand.json.parseLeaky(strand.json.Value, arena.allocator(), schema, .{ .limits = limits }) catch return error.InvalidSchema;
+    const root = strand.json.parseLeaky(strand.json.Value, arena.allocator(), schema, .{ .limits = limits }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidSchema,
+    };
     var found: std.ArrayList(HeaderParam) = .empty;
     errdefer {
         for (found.items) |p| freeHeaderParam(gpa, p);
@@ -278,13 +337,15 @@ pub const ReadHandler = struct {
 pub const Resource = struct {
     uri: []const u8,
     listed: []const u8,
-    handler: *ReadHandler,
+    handling: Handling(ReadHandler),
+    use: Use = .{},
 };
 
 pub const Template = struct {
     uri_template: []const u8,
     listed: []const u8,
-    handler: *ReadHandler,
+    handling: Handling(ReadHandler),
+    use: Use = .{},
 };
 
 pub const PromptSpec = struct {
@@ -426,13 +487,26 @@ pub fn outputSchema(comptime Out: type) ?[]const u8 {
 /// What a handler function takes and returns: `fn (*Call) E!Out` or
 /// `fn (*Call, Args) E!Out`.
 pub fn Signature(comptime handler: anytype) type {
+    return SignatureAfter(handler, 0, "a handler is fn (*parley.Call) or fn (*parley.Call, Args)");
+}
+
+/// What a handler function given a context takes and returns:
+/// `fn (Context, *Call) E!Out` or `fn (Context, *Call, Args) E!Out`.
+pub fn BoundSignature(comptime handler: anytype) type {
+    return SignatureAfter(handler, 1, "a handler given a context is fn (Context, *parley.Call) or fn (Context, *parley.Call, Args)");
+}
+
+/// The signature of a handler whose `*Call` comes after `before` parameters.
+fn SignatureAfter(comptime handler: anytype, comptime before: usize, comptime form: []const u8) type {
     const info = @typeInfo(@TypeOf(handler)).@"fn";
-    if (info.param_types.len == 0 or info.param_types[0] != *Call or info.param_types.len > 2)
-        @compileError("a handler is fn (*parley.Call) or fn (*parley.Call, Args)");
+    if (info.param_types.len <= before or info.param_types[before] != *Call or info.param_types.len > before + 2)
+        @compileError(form);
     const R = info.return_type.?;
     if (@typeInfo(R) != .error_union) @compileError("a handler returns an error union: it may be canceled");
     return struct {
-        pub const Args = if (info.param_types.len == 2) info.param_types[1].? else void;
+        /// The type of the context the handler is given, `void` for none.
+        pub const Context = if (before == 0) void else info.param_types[0] orelse @compileError(form);
+        pub const Args = if (info.param_types.len == before + 2) info.param_types[before + 1].? else void;
         pub const Out = @typeInfo(R).error_union.payload;
         pub const HandlerError = @typeInfo(R).error_union.error_set;
     };
@@ -443,26 +517,43 @@ pub fn Signature(comptime handler: anytype) type {
 /// can correct), its result turned into a `ToolResult`, and any error of its
 /// own an execution error naming it.
 pub fn typedTool(comptime handler: anytype) ToolHandler {
-    const S = Signature(handler);
     const Erased = struct {
         fn call(_: *ToolHandler, c: *Call, arguments: ?[]const u8) Call.Error!ToolResult {
-            const out = if (S.Args == void)
-                handler(c)
-            else blk: {
-                var diagnostics: strand.core.Diagnostics = .{};
-                // A tool's arguments are read strictly: a member its type
-                // does not name is refused.
-                const args = strand.json.parseLeaky(S.Args, c.arena, arguments orelse "{}", .{ .limits = c.limits, .diagnostics = &diagnostics }) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    else => return .failure(try invalidArguments(c.arena, err, &diagnostics)),
-                };
-                break :blk handler(c, args);
-            };
-            const value = out catch |err| return handlerError(err);
-            return toolResult(c.arena, c.limits, value);
+            return callTool(handler, Signature(handler).Args, .{}, c, arguments);
         }
     };
     return .{ .callFn = Erased.call };
+}
+
+/// `handler` bound to `context`, as `typedTool` makes one that takes none.
+pub fn boundTool(gpa: Allocator, comptime handler: anytype, context: BoundSignature(handler).Context) Allocator.Error!Bound(ToolHandler) {
+    const S = BoundSignature(handler);
+    const B = Binding(ToolHandler, S.Context);
+    const Erased = struct {
+        fn call(h: *ToolHandler, c: *Call, arguments: ?[]const u8) Call.Error!ToolResult {
+            return callTool(handler, S.Args, .{B.of(h).context}, c, arguments);
+        }
+    };
+    return B.create(gpa, .{ .callFn = Erased.call }, context);
+}
+
+/// Calls a tool's `handler` with what comes `before` the call (its context,
+/// or nothing), the call, and its arguments decoded.
+fn callTool(comptime handler: anytype, comptime Args: type, before: anytype, c: *Call, arguments: ?[]const u8) Call.Error!ToolResult {
+    const out = if (Args == void)
+        @call(.auto, handler, before ++ .{c})
+    else blk: {
+        var diagnostics: strand.core.Diagnostics = .{};
+        // A tool's arguments are read strictly: a member its type
+        // does not name is refused.
+        const args = strand.json.parseLeaky(Args, c.arena, arguments orelse "{}", .{ .limits = c.limits, .diagnostics = &diagnostics }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .failure(try invalidArguments(c.arena, err, &diagnostics)),
+        };
+        break :blk @call(.auto, handler, before ++ .{ c, args });
+    };
+    const value = out catch |err| return handlerError(err);
+    return toolResult(c.arena, c.limits, value);
 }
 
 fn invalidArguments(arena: Allocator, err: anyerror, diagnostics: *const strand.core.Diagnostics) Allocator.Error![]const u8 {
@@ -520,20 +611,47 @@ pub fn promptArguments(comptime Args: type) []const types.PromptArgument {
 
 /// `handler` as a `PromptHandler`, its arguments decoded with strand.
 pub fn typedPrompt(comptime handler: anytype) PromptHandler {
-    const S = Signature(handler);
     const Erased = struct {
         fn get(_: *PromptHandler, c: *Call, arguments: ?[]const u8) Call.Error!PromptResult {
-            const out = if (S.Args == void) handler(c) else blk: {
-                const args = strand.json.parseLeaky(S.Args, c.arena, arguments orelse "{}", types.readOptions(c.limits)) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    else => return error.InvalidInput,
-                };
-                break :blk handler(c, args);
-            };
-            return out catch |err| ownError(err);
+            return getPrompt(handler, Signature(handler).Args, .{}, c, arguments);
         }
     };
     return .{ .getFn = Erased.get };
+}
+
+/// `handler` bound to `context`, as `typedPrompt` makes one that takes none.
+pub fn boundPrompt(gpa: Allocator, comptime handler: anytype, context: BoundSignature(handler).Context) Allocator.Error!Bound(PromptHandler) {
+    const S = BoundSignature(handler);
+    const B = Binding(PromptHandler, S.Context);
+    const Erased = struct {
+        fn get(h: *PromptHandler, c: *Call, arguments: ?[]const u8) Call.Error!PromptResult {
+            return getPrompt(handler, S.Args, .{B.of(h).context}, c, arguments);
+        }
+    };
+    return B.create(gpa, .{ .getFn = Erased.get }, context);
+}
+
+/// Calls a prompt's `handler` as `callTool` calls a tool's.
+fn getPrompt(comptime handler: anytype, comptime Args: type, before: anytype, c: *Call, arguments: ?[]const u8) Call.Error!PromptResult {
+    const out = if (Args == void) @call(.auto, handler, before ++ .{c}) else blk: {
+        const args = strand.json.parseLeaky(Args, c.arena, arguments orelse "{}", types.readOptions(c.limits)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidInput,
+        };
+        break :blk @call(.auto, handler, before ++ .{ c, args });
+    };
+    return out catch |err| ownError(err);
+}
+
+/// `read` bound to `context`: what reads a resource, or a template's.
+pub fn boundRead(gpa: Allocator, comptime Context: type, context: Context, comptime read: fn (Context, *Call, []const u8) Call.Error!ReadResult) Allocator.Error!Bound(ReadHandler) {
+    const B = Binding(ReadHandler, Context);
+    const Erased = struct {
+        fn readBound(h: *ReadHandler, c: *Call, uri: []const u8) Call.Error!ReadResult {
+            return read(B.of(h).context, c, uri);
+        }
+    };
+    return B.create(gpa, .{ .readFn = Erased.readBound }, context);
 }
 
 /// A handler's error: the core's pass through; any of its own is

@@ -101,9 +101,11 @@ request, else one JSON array or one event stream). Nothing is down-levelled
 for the older revisions: fields they lack go out as they are, as the
 TypeScript SDK sends them.
 
-**Changes.** A tool, prompt or resource added or removed, or a resource
-updated, is told to every open `subscriptions/listen` stream that asked for
-it, and to every session's stream. A change never queues: each stream keeps a
+**Changes.** A tool, prompt, resource or template added or removed, or a
+resource updated, is told to every open `subscriptions/listen` stream that
+asked for it, and to every session's stream; a tool that is not listed is told
+to none. A call holds what it runs: an entry removed while calls of it run is
+freed when the last ends, which a remove from outside any call waits for. A change never queues: each stream keeps a
 flag per list and a bit per watched resource, so a slow reader costs the same
 however many changes it misses.
 
