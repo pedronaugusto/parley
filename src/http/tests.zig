@@ -974,7 +974,11 @@ test "HTTP+SSE: the stream names where to POST; each POST is taken with 202 and 
     // A batch, as 2024-11-05 has them: its answers one array, one event.
     try expect.equal(std.http.Status.accepted, try c.post(io, "[{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"batched\"}}}]"));
     const array = try c.next();
-    try testing.expect(array[0] == '[');
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const elements = try parley.wire.decodeBatch(arena.allocator(), array, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+    try expect.equal(@as(usize, 2), elements.len);
+    for (elements) |element| try testing.expect(element.read == .message and element.read.message == .result);
     try expectContains(array, "\"id\":3");
     try expectContains(array, "batched");
 

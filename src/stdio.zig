@@ -586,10 +586,11 @@ const Answer = union(enum) {
     result: Server.Body,
     failure: Server.Failure,
 
-    fn write(answer: Answer, w: *Io.Writer, id: wire.Id) Io.Writer.Error!void {
+    /// `id` is null only for a failure, of what named none that reads.
+    fn write(answer: Answer, w: *Io.Writer, id: ?wire.Id) Io.Writer.Error!void {
         switch (answer) {
             .result => |body| {
-                try wire.beginResult(w, id);
+                try wire.beginResult(w, id.?);
                 try body.write(w);
                 try wire.endResult(w);
             },
@@ -620,25 +621,27 @@ const Batch = struct {
         held.value().holders += 1;
     }
 
-    /// One answer into the array.
+    /// One answer into the array, whole: one there is no memory for leaves
+    /// the array as it was.
     fn add(b: *Batch, io: Io, id: wire.Id, answer: Answer) Allocator.Error!void {
-        var held = b.held.acquireUncancelable(io);
-        defer held.deinit(io);
-        const a = held.value();
-        var w: Io.Writer.Allocating = .fromArrayList(b.conn.gpa, &a.out);
-        defer a.out = w.toArrayList();
-        w.writer.writeByte(if (a.out.items.len == 0) '[' else ',') catch return error.OutOfMemory;
-        answer.write(&w.writer, id) catch return error.OutOfMemory;
+        return b.element(io, id, answer);
     }
 
+    /// The same for an element that is refused, whose `id` may not read.
     fn addFailure(b: *Batch, io: Io, id: ?wire.Id, code: wire.Code, message: []const u8) Allocator.Error!void {
+        return b.element(io, id, .{ .failure = .{ .code = code, .message = message } });
+    }
+
+    fn element(b: *Batch, io: Io, id: ?wire.Id, answer: Answer) Allocator.Error!void {
         var held = b.held.acquireUncancelable(io);
         defer held.deinit(io);
         const a = held.value();
+        const before = a.out.items.len;
         var w: Io.Writer.Allocating = .fromArrayList(b.conn.gpa, &a.out);
         defer a.out = w.toArrayList();
-        w.writer.writeByte(if (a.out.items.len == 0) '[' else ',') catch return error.OutOfMemory;
-        wire.writeFailure(&w.writer, id, code, message, null) catch return error.OutOfMemory;
+        errdefer w.shrinkRetainingCapacity(before);
+        w.writer.writeByte(if (before == 0) '[' else ',') catch return error.OutOfMemory;
+        answer.write(&w.writer, id) catch return error.OutOfMemory;
     }
 
     /// A holder is done: the last writes the array and frees the batch.

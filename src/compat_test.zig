@@ -204,7 +204,13 @@ test "a 2025-03-26 session takes a batch: one array of its requests' answers, it
         } else if (std.mem.find(u8, line, "\"id\":null") != null) refusal = line else if (std.mem.find(u8, line, "\"id\":6,") != null) ping = line;
     }
     try expect.equal(@as(usize, 1), arrays);
-    try testing.expect(batch[batch.len - 1] == ']');
+    // One array that reads whole, an element for each request and each
+    // element refused.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const elements = try parley.wire.decodeBatch(arena.allocator(), batch, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+    try expect.equal(@as(usize, 4), elements.len);
+    for (elements) |element| try testing.expect(element.read == .message);
     try expectContains(batch, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}");
     try expectContains(batch, "\"in a batch\"");
     try expectContains(batch, "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32600");
