@@ -31,6 +31,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The answers of a batch of more than one request read as the one JSON array they are, over stdio and HTTP+SSE: `[` stood where each comma belongs. One there is no memory for leaves the others whole.
 - `http.SseEndpoint` frees a message its `Access` refuses, whether or not the refusal can be written.
 - A Streamable HTTP session's GET stream is kept open by a comment every `keep_alive`, and ends when its client leaves, which may then open another; it was held until something changed, a new one refused with 409. A session ended to make room for another ends its stream.
+- `notifications/cancelled` on a Streamable HTTP session cancels the request it names, in a batch too: its handler sees `error.Canceled`, and its response ends with no answer. It was taken and passed over. Added for it: `compat.Session.serve` and `cancel`, and `compat.canceledRequest`.
 
 ## [0.9.1] - 2026-12-22
 

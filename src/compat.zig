@@ -74,6 +74,8 @@ pub const Session = struct {
         client_info: ?types.Implementation = null,
         log_level: ?types.LoggingLevel = null,
         outgoing: std.ArrayList(*Outgoing) = .empty,
+        /// The client's requests `serve` is answering.
+        running: std.ArrayList(*Running) = .empty,
     };
 
     /// The server's requests to the client: one at a time, they never
@@ -92,6 +94,7 @@ pub const Session = struct {
         s.listener.deinit(s.gpa);
         const h = s.held.teardown();
         h.outgoing.deinit(s.gpa);
+        h.running.deinit(s.gpa);
         h.arena.deinit();
     }
 
@@ -156,6 +159,66 @@ pub const Session = struct {
             };
             current.params = try withInput(arena, s.server.jsonLimits(), current.params, responses, ir.state);
         }
+    }
+
+    const Watched = union(enum) {
+        done: Server.HandleError!Server.Reply,
+        canceled: Io.Cancelable!void,
+    };
+
+    /// `handle`, until the client cancels the request (`cancel`): its
+    /// handler is stopped then, seeing `error.Canceled`, and the request is
+    /// `Closed`, with nothing to answer. For a transport that keeps no
+    /// requests of its own to cancel.
+    pub fn serve(s: *Session, io: Io, arena: Allocator, request: wire.Request, sink: Sink) Server.HandleError!Server.Reply {
+        var running: Running = .{ .id = request.id };
+        {
+            var guard = s.held.acquireUncancelable(io);
+            defer guard.deinit(io);
+            try guard.value().running.append(s.gpa, &running);
+        }
+        defer s.finished(io, &running);
+        var buffer: [2]Watched = undefined;
+        var select: Io.Select(Watched) = .init(io, &buffer);
+        // Both tasks have ended before the request's memory goes.
+        defer select.cancelDiscard();
+        select.concurrent(.done, handle, .{ s, io, arena, request, sink }) catch
+            // No task to spare: answered here, and never stopped.
+            return s.handle(io, arena, request, sink);
+        select.concurrent(.canceled, Running.waitCancel, .{ &running, io }) catch {
+            const outcome = try select.await();
+            return outcome.done;
+        };
+        switch (try select.await()) {
+            .done => |reply| return reply,
+            .canceled => |waited| {
+                try waited;
+                return error.Closed;
+            },
+        }
+    }
+
+    fn finished(s: *Session, io: Io, running: *Running) void {
+        var guard = s.held.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const all = &guard.value().running;
+        for (all.items, 0..) |r, i| if (r == running) {
+            _ = all.swapRemove(i);
+            return;
+        };
+    }
+
+    /// `notifications/cancelled`: the request it names, if `serve` is
+    /// answering it, is stopped. One it does not name, or one already
+    /// answered, is passed over (cancellation §error handling).
+    pub fn cancel(s: *Session, io: Io, arena: Allocator, params: ?[]const u8) Allocator.Error!void {
+        const id = try canceledRequest(arena, s.server.jsonLimits(), params) orelse return;
+        var guard = s.held.acquireUncancelable(io);
+        defer guard.deinit(io);
+        // One canceled twice was stopped by the first.
+        for (guard.value().running.items) |r| if (r.id.eql(id)) {
+            _ = r.canceled.set(io, {});
+        };
     }
 
     /// What a request with the `_meta` `m` is answered in: what the
@@ -396,6 +459,32 @@ pub const Session = struct {
             _ = outgoing.swapRemove(i);
             return;
         };
+    }
+};
+
+/// The request the params of a `notifications/cancelled` name, on `arena`,
+/// or null where they name none that reads.
+pub fn canceledRequest(arena: Allocator, limits: strand.core.Limits, params: ?[]const u8) Allocator.Error!?wire.Id {
+    const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return null, types.accept, types.readOptions(limits)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // One that does not read names no request.
+        else => return null,
+    };
+    return wire.idFrom(arena, p.request_id.bytes, limits) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // One naming no valid id names no request.
+        error.Invalid => return null,
+    };
+}
+
+/// A request of the client's being answered, and whether it was canceled.
+const Running = struct {
+    id: wire.Id,
+    /// Set by `cancel`; the request's task waits on it.
+    canceled: aegis.Signal(void) = .{},
+
+    fn waitCancel(r: *const Running, io: Io) Io.Cancelable!void {
+        _ = try r.canceled.wait(io);
     }
 };
 

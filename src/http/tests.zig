@@ -877,6 +877,43 @@ test "a batch over HTTP is refused whole on a 2025-11-25 session and without one
     try expectContains(later.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
 }
 
+/// Posts `body` on `session`, and says what came back.
+fn postOn(h: *Harness, io: Io, arena: std.mem.Allocator, session: []const u8, body: []const u8) !Harness.Answer {
+    return h.post(io, arena, body, &.{.{ .name = "Mcp-Session-Id", .value = session }});
+}
+
+test "a session's request its client cancels is stopped, alone or in a batch, and nothing answers it" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    // The two POSTs' own memory: an arena is one task's.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var calls: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer calls.deinit();
+    const session = try openSession(&h, io, arena.allocator(), "2025-03-26");
+    const cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"nine\"}}";
+    const call = "{\"jsonrpc\":\"2.0\",\"id\":\"nine\",\"method\":\"tools/call\",\"params\":{\"name\":\"stall\"}}";
+    for ([_][]const u8{ call, "[" ++ call ++ ",{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"}]" }, [_][]const u8{ cancel, "[" ++ cancel ++ "]" }, 0..) |asked, canceled, i| {
+        Stall.started.store(false, .release);
+        Stall.canceled.store(false, .release);
+        var calling = try io.concurrent(postOn, .{ &h, io, calls.allocator(), session, asked });
+        // reached only when the test failed first; how the call ends is not what it checks
+        defer if (calling.cancel(io)) |_| {} else |_| {};
+        try Stall.until(&Stall.started);
+        try expect.equal(std.http.Status.accepted, (try postOn(&h, io, arena.allocator(), session, canceled)).status);
+        try Stall.until(&Stall.canceled);
+        const answered = try calling.await(io);
+        try expect.equal(std.http.Status.ok, answered.status);
+        try testing.expect(std.mem.find(u8, answered.body, "nine") == null);
+        // The batch's other request is answered.
+        try expect.equal(i == 1, std.mem.find(u8, answered.body, "\"id\":10,\"result\"") != null);
+    }
+    // One naming no request running changes nothing.
+    try expect.equal(std.http.Status.accepted, (try postOn(&h, io, arena.allocator(), session, cancel)).status);
+}
+
 /// Admits everyone, as the principal their `X-Name` names.
 const ByName = struct {
     access: Endpoint.Access = .{ .checkFn = check },

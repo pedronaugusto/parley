@@ -405,21 +405,38 @@ fn serveSession(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respo
                     return refuse(io, response, .bad_request, req.id, .invalid_request, "MCP-Protocol-Version is not the session's version");
             }
             var stream: Stream = .init(io, response);
-            const reply = session.handle(io, arena, req, stream.sink(e)) catch |err| switch (err) {
-                // The stream is gone: nothing to answer.
-                error.Closed => return,
+            const reply = session.serve(io, arena, req, stream.sink(e)) catch |err| switch (err) {
+                // Canceled by its client, or the stream is gone: nothing
+                // to answer.
+                error.Closed => return unanswered(io, response, &stream),
                 // Canceled: nothing is answered, and the connection ends.
                 error.Canceled, error.OutOfMemory => |x| return x,
             };
             return e.answer(io, arena, response, &stream, req.id, reply);
         },
-        .notification => |n| if (std.mem.eql(u8, n.method, "notifications/initialized")) {
-            _ = session.initialized(io);
-        },
+        .notification => |n| try notice(io, arena, session, n),
         .result, .failure => session.deliver(io, message),
     }
     response.status = .accepted;
     return response.end(io);
+}
+
+/// A notification on a session: its handshake done, or a request canceled,
+/// which is all that cancels one (a disconnect does not, in its revisions).
+fn notice(io: Io, arena: Allocator, session: *parley.compat.Session, n: wire.Notification) Allocator.Error!void {
+    if (std.mem.eql(u8, n.method, "notifications/cancelled")) try session.cancel(io, arena, n.params);
+    if (std.mem.eql(u8, n.method, "notifications/initialized")) _ = session.initialized(io);
+}
+
+/// Ends the response of a request nothing answers: an event stream that
+/// closes with no answer on it.
+fn unanswered(io: Io, response: *Response, stream: *Stream) Io.Cancelable!void {
+    stream.keepAlive(io) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        // The client is gone: there is nothing to end.
+        error.Closed, error.OutOfMemory => return,
+    };
+    return guard.endStream(io, response);
 }
 
 /// A batch on a session: its notifications and answers taken, its requests
@@ -475,9 +492,7 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
                         }
                     };
                 },
-                .notification => |n| if (std.mem.eql(u8, n.method, "notifications/initialized")) {
-                    _ = session.initialized(io);
-                },
+                .notification => |n| try notice(io, arena, session, n),
                 .result, .failure => session.deliver(io, message),
             },
         };
@@ -498,8 +513,8 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
             .refused => |f| try wire.writeFailure(&one.writer, f.id, f.code, f.reason, null),
             .answered => |result| {
                 const reply = result catch |err| switch (err) {
-                    // Nothing is answered for it: its task was canceled, or
-                    // the stream is gone.
+                    // Nothing is answered for it: its client canceled it, its
+                    // task was canceled, or the stream is gone.
                     error.Canceled, error.Closed => continue,
                     error.OutOfMemory => return err,
                 };
@@ -534,7 +549,7 @@ const Answered = struct {
     } = null,
 
     fn run(a: *Answered, io: Io, session: *parley.compat.Session, sink: parley.Sink) void {
-        a.outcome = .{ .answered = session.handle(io, a.arena.allocator(), a.request, sink) };
+        a.outcome = .{ .answered = session.serve(io, a.arena.allocator(), a.request, sink) };
     }
 };
 

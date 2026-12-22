@@ -136,7 +136,8 @@ stdio's input ends; a session's stream when the session is deleted, or ended to
 make room, or its input ends, and over HTTP when its client leaves, which may
 open another; every stream when the server closes, answered `complete`. A
 session's GET stream and DELETE are served for the session revisions, where a
-disconnect is not a cancellation.
+disconnect is not a cancellation: `notifications/cancelled` is, which stops the
+request it names, and its response ends with no answer.
 
 **HTTP+SSE (2024-11-05).** The transport 2025-03-26 deprecated, served for the
 clients that speak only it: `parley.http.SseEndpoint`, mounted at a path of

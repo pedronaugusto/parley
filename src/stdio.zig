@@ -14,9 +14,7 @@
 //! (`parley.http.SseEndpoint`).
 const std = @import("std");
 const aegis = @import("aegis");
-const strand = @import("strand");
 const wire = @import("wire.zig");
-const types = @import("types.zig");
 const Server = @import("Server.zig");
 const compat = @import("compat.zig");
 const subscriptions = @import("subscriptions.zig");
@@ -526,17 +524,7 @@ pub const Connection = struct {
     /// is canceled. One it does not name, or one already answered, is
     /// passed over (cancellation §error handling).
     fn cancel(c: *Connection, io: Io, arena: Allocator, params: ?[]const u8) ServeError!void {
-        const limits = c.server.jsonLimits();
-        const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return, types.accept, types.readOptions(limits)) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // One that does not read names no request.
-            else => return,
-        };
-        const id = wire.idFrom(arena, p.request_id.bytes, limits) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // One naming no valid id names no request.
-            error.Invalid => return,
-        };
+        const id = try compat.canceledRequest(arena, c.server.jsonLimits(), params) orelse return;
         var held = try c.jobs.acquire(io);
         defer held.deinit(io);
         for (held.value().items) |j| if (j.request.id.eql(id)) j.stop(io);
