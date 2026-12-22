@@ -10,37 +10,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The state a handler keeps across rounds is bound to the call's arguments too, however the client spells them: a retry with others is `-32602`. State sealed before the upgrade no longer opens. `parley.state.Binding` gains `arguments`, which `parley.state.digest` makes.
 - `Server.Filter` is asked about every URI a client watches, as `resources/read` asks: one it hides is left out of what `subscriptions/listen` acknowledges, and a session's `resources/subscribe` answers it as not found. A completion for a prompt, resource or template it hides has nothing to complete. `Server.mayRead` asks it.
-- `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments, which they leaked.
+- `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments.
 - `Server.Options.logging = false` sends no log line, whatever level a request or a session asks for; a session's `logging/setLevel` is then a method the server does not have.
-- What a handler gives that JSON cannot hold (text that is not UTF-8, a `Raw` that does not read), and a task's answer past the message limit, are internal errors that say so, where they were said to be out of memory. A log line or progress message that cannot be written fails its call `HandlerFailed`.
-- `Client.list` of `tools/list` that runs out of memory leaves the client whole, with the output schemas it had learned or the new ones, and says `OutOfMemory` where it said `Protocol` or `Refused`.
-- `process.Child.close` ends a server that reads nothing within its grace, a call still being written to it, which fails `Closed`; it waited for that write. Added for it: `stdio.Channel.endWithin`.
+- What a handler gives that JSON cannot hold (text that is not UTF-8, a `Raw` that does not read), and a task's answer past the message limit, are internal errors that say so. A log line or progress message that cannot be written fails its call `HandlerFailed`.
+- `Client.list` of `tools/list` that runs out of memory leaves the client whole, with the output schemas it had learned or the new ones, and says `OutOfMemory`.
+- `process.Child.close` ends a server that reads nothing within its grace, a call still being written to it, which fails `Closed`. Added for it: `stdio.Channel.endWithin`.
 - Over stdio a request's `timeout` covers its sending: a server that reads nothing times it out, and any behind it. A message is always written whole: one stopped partway by a cancel, a client's request or a server's log line, is finished by the next to write, and a request's cancel notice follows it.
 - A URL elicitation asked on a session carries the `elicitationId` 2025-11-25 requires, one of its own for each.
 - A session keeps nothing of an `initialize` it refuses.
 - A session is the principal's who opened it (HTTP with an `Access`): its handlers and the server's filter see them in `Call.context.principal`, on Streamable HTTP and on HTTP+SSE. A request on the session from anyone else, its stream and its DELETE among them, is answered as one naming no session (404).
-- A resource template matches every URI it describes: an expression ends where the rest of the template matches, so `file:///{name}.json` serves `file:///report.v2.json` and `repo://{+path}/meta` serves `repo://a/b/meta`, where it ended at the first character the template goes on with.
+- A resource template matches every URI it describes: an expression ends where the rest of the template matches, so `file:///{name}.json` serves `file:///report.v2.json` and `repo://{+path}/meta` serves `repo://a/b/meta`.
 - A tool's `structured` content and a client's `strand.json.Raw` arguments are checked and written on one line, as every other JSON value is, however they are laid out.
-- Arguments that are not JSON within the client's limits fail the call (`Protocol`) with nothing sent, where the request went out without them.
-- A tool call that runs as a task ends when the application does not give the input the task asks for: the task is canceled and the call fails, `Diagnostics.failure` saying why, where it polled for as long as the server held the task. A task that asks again under a key it used in an earlier round is answered again.
-- The keys of a task's `inputRequests` are read however the server lays them out: one with a space after its colon failed the call (`Protocol`).
+- Arguments that are not JSON within the client's limits fail the call (`Protocol`) with nothing sent.
+- A tool call that runs as a task ends when the application does not give the input the task asks for: the task is canceled and the call fails, `Diagnostics.failure` saying why. A task that asks again under a key it used in an earlier round is answered again.
+- The keys of a task's `inputRequests` are read however the server lays them out.
 - A task's `lastUpdatedAt` is later at every change, two within one millisecond among them.
 - `http.Endpoint` holds a session until its `initialize` is answered, and fails the request where it has no memory to keep the session.
 - A tool call that runs as a task counts its rounds of input against `Client.Options.max_rounds`, leaves at least 10 ms between two polls whatever interval the server names, and cancels the task when the call is canceled or fails before the task has ended.
 - A session's call over HTTP whose answer's event stream is reopened more than once holds one stream at a time, and frees each when it closes.
-- The answers of a batch of more than one request read as the one JSON array they are, over stdio and HTTP+SSE: `[` stood where each comma belongs. One there is no memory for leaves the others whole.
+- The answers of a batch of more than one request read as the one JSON array they are, over stdio and HTTP+SSE. One there is no memory for leaves the others whole.
 - `http.SseEndpoint` keeps nothing of a message its `Access` refuses.
-- A Streamable HTTP session's GET stream is kept open by a comment every `keep_alive`, and ends when its client leaves, which may then open another; it was held until something changed, a new one refused with 409. A session ended to make room for another ends its stream.
-- `notifications/cancelled` on a Streamable HTTP session cancels the request it names, in a batch too: its handler sees `error.Canceled`, and its response ends with no answer. It was taken and passed over. Added for it: `compat.Session.serve` and `cancel`, and `compat.canceledRequest`.
+- A Streamable HTTP session's GET stream is kept open by a comment every `keep_alive`, and ends when its client leaves, which may then open another. A session ended to make room for another ends its stream.
+- `notifications/cancelled` on a Streamable HTTP session cancels the request it names, in a batch too: its handler sees `error.Canceled`, and its response ends with no answer. Added for it: `compat.Session.serve` and `cancel`, and `compat.canceledRequest`.
 - `http.Endpoint` answers no more than `Options.max_in_flight` requests of a batch at once (64 by default); the others wait their turn.
-- Over stdio the client reads the server's answers while the application answers a request of the server's (an elicitation the user is filling in): other calls waited for it, and timed out. The server's requests are answered on tasks of their own, 64 at once; one past them is refused as busy.
-- `oauth.Authorizer` refreshes tokens kept in `Options.store` that the server takes no more within the request that finds out, a run's first among them, which failed `Unauthorized` with a refresh token at hand. `http.Transport.Authorization.Credentials` gains `kept`, which says so of any credentials.
-- `Client.Options.timeout` covers a session's call over HTTP whole, the reopening of its event stream and the client's answers to what the server asks during it included: the wait a server asks for with `retry`, however long, was slept through, and each reopening had the full time again.
-- A request over HTTP whose time ends while its answer is read is `TimedOut`, where it was `Closed`; `Client.connect` then opens a session with a server whose answer to `server/discover` never ends.
-- A session client's `notifications/initialized` over HTTP carries `MCP-Protocol-Version`, as 2025-06-18 and later require, and `Client.connect` fails (`Refused`, `Unauthorized`) where the server does not take it, which nothing told.
+- Over stdio the client reads the server's answers while the application answers a request of the server's (an elicitation the user is filling in). The server's requests are answered on tasks of their own, 64 at once; one past them is refused as busy.
+- `oauth.Authorizer` refreshes tokens kept in `Options.store` that the server takes no more within the request that finds out, a run's first among them. `http.Transport.Authorization.Credentials` gains `kept`, which says so of any credentials.
+- `Client.Options.timeout` covers a session's call over HTTP whole, the reopening of its event stream and the client's answers to what the server asks during it included, and so the wait a server asks for with `retry`.
+- A request over HTTP whose time ends while its answer is read is `TimedOut`; `Client.connect` then opens a session with a server whose answer to `server/discover` never ends.
+- A session client's `notifications/initialized` over HTTP carries `MCP-Protocol-Version`, as 2025-06-18 and later require, and `Client.connect` fails (`Refused`, `Unauthorized`) where the server does not take it.
 - Over stdio and HTTP+SSE a message refused as it is taken (one that is not a valid request, one past `max_in_flight`) is refused by its own id, a string as a number.
 - A connection over stdio or HTTP+SSE that runs out of memory, or is canceled, as it takes a message frees the message.
-- A session whose client is gone (its input to a stdio server ended, its session over HTTP deleted) fails the requests still waiting for the client's input at once: `stdio.serve` returned only after `input_timeout`, ten minutes by default.
+- A session whose client is gone (its input to a stdio server ended, its session over HTTP deleted) fails the requests still waiting for the client's input at once, so that `stdio.serve` returns.
 
 ## [0.9.1] - 2026-12-22
 
