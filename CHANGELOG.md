@@ -21,6 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stdio.Channel.end` takes how long it waits for a message being written, and returns false where one still is; `endWithin` is gone.
 - `http.Endpoint.Options.hosts` and `http.SseEndpoint.Options.hosts` are an `http.Hosts`, and the option `loopback` is gone: `.loopback` (the default), `.{ .named = &.{"mcp.example"} }`, `.{ .loopback_and = &.{...} }` or `.any`, which serves whatever host a request names. An empty list serves none: write `.any` where `loopback = false` stood alone. An `Origin` of this machine's is served where its hosts are.
 - `http.Access` lets a request in before its body is read: `admitFn(access, io, arena, request)` returns an `http.Admission`, `.admitted` with an `http.Pass` on `arena` or `.refused`. What a message needs is asked of the pass, `Pass.needsFn(pass, arena, message)`, once for each message, each of a batch. `Access.checkFn`, `Access.check` and `Endpoint.Verdict` are gone.
+- `oauth.Authorizer.Options.grant` has no default and is a union: `.{ .authorization_code = .{ .sign_in = &sign_in, .client_name = "..." } }`, `.client_credentials`, `.{ .enterprise = ... }` or `.{ .jwt_bearer = &source }`. The options `sign_in`, `client_name`, `redirect_uri`, `application_type`, `metadata_url` and `offline` are fields of `Authorizer.AuthorizationCode`; `enterprise` and `assertion` are what their grants hold. A program that only refreshes gives a `SignIn` that answers `Declined`.
+- `oauth.Authorizer.Credentials` has `authentication`, `.none`, `.{ .secret = ... }` or `.{ .private_key_jwt = ... }`, in place of `secret` and `private_key_jwt`.
+- An `oauth.TokenStore` of a program's own keeps a set's `client_id`, and its `loadFn` takes the allocator before the `Io`. Kept tokens that name no client are not refreshed: the user signs in.
 
 ### Added
 
@@ -36,6 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The last page of a list a `Server.Filter` shapes has no `nextCursor`, where what is left of the list is hidden.
 - `stdio.serve` refuses a message longer than it reads under the request's own id, where it is a string or an integer of at most 128 bytes, and under null otherwise.
 - A batch where one message is taken is refused with `a batch, where one message was asked for`.
+- `oauth.Authorizer` refreshes kept tokens as the client they were given to, before it registers one: a second run refreshes as the client the first registered. Where the server refuses that, as it does a client it gave a secret, the authorizer registers and the user signs in.
 
 ### Fixed
 

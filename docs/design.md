@@ -196,7 +196,11 @@ enterprise's identity provider exchanged there for an ID-JAG that the
 authorization server redeems; or a workload's identity token from its
 platform as the grant. The request is sent again, once, and once more where the
 tokens were kept from an earlier run and the server takes them no more: they are
-what the refresh starts from. A server that changes is a
+what the refresh starts from. Tokens are refreshed as the client they were
+given to, and no other: kept ones whose client was registered in an earlier run
+as that client, public, since its secret is not kept; where the server refuses
+that, the client registers and the user signs in. What a grant needs is in the
+grant (`Authorizer.Grant`), so none is without it. A server that changes is a
 new start: nothing the old one issued goes to it. `parley.oauth.Guard` is a
 server's side, an endpoint's `access`: every request held to a bearer token
 for this resource (a JWT checked against the authorization server's keys, or

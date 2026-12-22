@@ -13,8 +13,12 @@
 //!
 //! The client, in MCP's order of preference: one registered beforehand with
 //! that server (`Options.registered`), a client ID metadata document's URL
-//! where the server takes one (`Options.metadata_url`), else one registered
-//! now (RFC 7591), as a native or web application.
+//! where the server takes one (`AuthorizationCode.metadata_url`), else one
+//! registered now (RFC 7591), as a native or web application. Tokens are
+//! refreshed as the client they were given to, and no other: kept ones whose
+//! client was registered in an earlier run as that client, public, since its
+//! secret is not kept. Where the server refuses that, the client registers
+//! and the user signs in.
 //!
 //! The grant (`Options.grant`): the user signing in (the authorization code
 //! flow), the client on its own behalf (client credentials), MCP's
@@ -53,32 +57,10 @@ memory: oauth.store.Memory,
 authorizing: http.Transport.Authorization = .{ .vtable = &.{ .credentials = credentials, .nonce = nonce, .refused = refused } },
 
 pub const Options = struct {
-    /// How the user signs in: open the authorization URL (in a browser),
-    /// and return the URL the browser was sent back to (the redirect URI
-    /// with the code). Needed for `.authorization_code`. Outlives the
-    /// authorizer.
-    sign_in: ?*SignIn = null,
-    /// Exactly as registered: for a native application, a loopback one
-    /// (RFC 8252).
-    redirect_uri: []const u8 = "http://127.0.0.1/callback",
-    /// The client's name, sent when it registers.
-    client_name: []const u8,
-    application_type: oauth.registration.ApplicationType = .native,
-    /// A client ID metadata document's URL: the client's id with a server
-    /// that takes them, in place of registering. The document is the
-    /// caller's to publish (`oauth.registration.writeDocument`).
-    metadata_url: ?[]const u8 = null,
+    /// How tokens are got, with what that needs.
+    grant: Grant,
     /// Clients registered beforehand, each with its authorization server.
     registered: []const Credentials = &.{},
-    grant: Grant = .authorization_code,
-    /// The enterprise's identity provider and the user's token there:
-    /// needed for `.enterprise`.
-    enterprise: ?Enterprise = null,
-    /// The workload's identity token: needed for `.jwt_bearer`. Outlives
-    /// the authorizer.
-    assertion: ?*TokenSource = null,
-    /// Ask for refresh tokens where the server gives them.
-    offline: bool = true,
     /// Where tokens are kept between runs, by the server and resource;
     /// null: in this process's memory. Outlives the authorizer.
     store: ?*oauth.TokenStore = null,
@@ -91,21 +73,43 @@ pub const Options = struct {
     dpop: ?*oauth.dpop.Session = null,
 };
 
-pub const Grant = enum {
-    /// A user signs in (`Options.sign_in`).
-    authorization_code,
+pub const Grant = union(enum) {
+    /// A user signs in.
+    authorization_code: AuthorizationCode,
     /// The client on its own behalf, with credentials registered
-    /// beforehand: a machine, no user.
+    /// beforehand (`Options.registered`): a machine, no user.
     client_credentials,
-    /// MCP's enterprise-managed authorization (`Options.enterprise`): the
-    /// user's token at the identity provider exchanged for an ID-JAG
-    /// (RFC 8693), redeemed with the authorization server (RFC 7523) by a
-    /// client registered beforehand with both.
-    enterprise,
-    /// A JWT as the grant (RFC 7523, `Options.assertion`): a workload's
-    /// identity token from its platform. The client is the one registered
-    /// beforehand with the server, or none: the token is the credential.
-    jwt_bearer,
+    /// MCP's enterprise-managed authorization: the user's token at the
+    /// identity provider exchanged for an ID-JAG (RFC 8693), redeemed with
+    /// the authorization server (RFC 7523) by a client registered
+    /// beforehand with both.
+    enterprise: Enterprise,
+    /// A JWT as the grant (RFC 7523): a workload's identity token from its
+    /// platform. The client is the one registered beforehand with the
+    /// server, or none: the token is the credential. The source outlives
+    /// the authorizer.
+    jwt_bearer: *TokenSource,
+};
+
+/// A user's sign-in, for `.authorization_code`, and the client as it
+/// registers.
+pub const AuthorizationCode = struct {
+    /// How the user signs in. A program that only refreshes tokens kept
+    /// from before gives one that answers `Declined`. Outlives the
+    /// authorizer.
+    sign_in: *SignIn,
+    /// The client's name, sent when it registers.
+    client_name: []const u8,
+    /// Exactly as registered: for a native application, a loopback one
+    /// (RFC 8252).
+    redirect_uri: []const u8 = "http://127.0.0.1/callback",
+    application_type: oauth.registration.ApplicationType = .native,
+    /// A client ID metadata document's URL: the client's id with a server
+    /// that takes them, in place of registering. The document is the
+    /// caller's to publish (`oauth.registration.writeDocument`).
+    metadata_url: ?[]const u8 = null,
+    /// Ask for refresh tokens where the server gives them.
+    offline: bool = true,
 };
 
 /// An enterprise's identity provider, for `.enterprise`.
@@ -146,11 +150,18 @@ pub const Credentials = struct {
     /// resource, configured for it).
     issuer: ?[]const u8,
     client_id: []const u8,
+    authentication: Authentication = .none,
+};
+
+/// How a client registered beforehand proves itself.
+pub const Authentication = union(enum) {
+    /// A public client: its id alone.
+    none,
     /// The secret, sent as the server's metadata prefers (`Basic`, in the
     /// body, or an assertion signed with it).
-    secret: ?[]const u8 = null,
-    /// A key the client signs its assertions with (`private_key_jwt`).
-    private_key_jwt: ?oauth.client_auth.PrivateKeyJwt = null,
+    secret: []const u8,
+    /// A key the client signs its assertions with.
+    private_key_jwt: oauth.client_auth.PrivateKeyJwt,
 };
 
 /// How the user signs in. Its owner embeds it and recovers itself with
@@ -189,6 +200,11 @@ const Registered = struct {
     /// Erased as it is freed.
     secret: ?aegis.SecretBytes,
     method: Method,
+
+    /// The client, borrowed.
+    fn client(r: *const Registered) oauth.Client {
+        return .{ .id = r.id, .credentials = withSecret(r.method, if (r.secret) |*s| s.expose() else "") };
+    }
 
     fn deinit(r: *Registered, gpa: Allocator) void {
         gpa.free(r.id);
@@ -293,8 +309,6 @@ const RenewError = oauth.DiscoverError || oauth.RefreshError || oauth.RegisterEr
     NoAuthorizationServer,
     /// No way to authenticate that the server takes.
     NoAuthMethod,
-    /// A sign-in is needed, and the options give no way to have one.
-    NoSignIn,
     /// The grant needs a client registered beforehand with this server.
     NotRegistered,
     /// The server refused to register the client, or registered it without
@@ -302,9 +316,6 @@ const RenewError = oauth.DiscoverError || oauth.RefreshError || oauth.RegisterEr
     RegistrationRefused,
     /// The token endpoint refused the grant.
     TokenRefused,
-    /// The grant needs options it was not given: `.enterprise` without
-    /// `Options.enterprise`, `.jwt_bearer` without `Options.assertion`.
-    NotConfigured,
     /// The identity provider refused to exchange the user's token.
     ExchangeRefused,
 };
@@ -334,32 +345,29 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
     // unless they lack the scope the challenge asks for or have expired, in
     // which case they are what a refresh starts from, as they are when the
     // server refuses them.
-    if (h.active == null) if (try a.store().load(io, a.gpa, key)) |kept| {
+    if (h.active == null) if (try a.store().load(a.gpa, io, key)) |kept| {
         h.active = kept;
         h.kept = true;
-        if (covers(kept.scope, challenge.scope) and !kept.expiresWithin(Io.Clock.real.now(io), .literal("0s"))) return;
+        if (covers(kept.scope, challenge.scope) and !kept.expiresWithin(Io.Clock.real.now(io), .zero)) return;
     };
-    // A workload's token is its own credential: a client only when one was
-    // registered beforehand.
-    const client: ?oauth.Client = if (a.options.grant == .jwt_bearer) try a.registeredWith(as) else try a.clientFor(h, io, as);
+    const registered = try a.registeredWith(as);
     // Refused tokens that can be refreshed, and no more scope asked for:
-    // a refresh first, a sign-in only if it is refused.
-    if (h.active) |*set| if (client != null and set.refresh_token != null and covers(set.scope, challenge.scope)) {
-        switch (try oauth.refresh(a.gpa, io, a.web, as, client.?, set, .{ .resources = &.{resource}, .dpop = a.options.dpop, .fetch = a.options.fetch })) {
+    // a refresh first, before any client is registered, and a sign-in only
+    // if it is refused.
+    if (h.active) |*set| if (set.refresh_token != null and covers(set.scope, challenge.scope)) if (a.clientOfSet(h, set, registered)) |client| {
+        switch (try oauth.refresh(a.gpa, io, a.web, as, client, set, .{ .resources = &.{resource}, .dpop = a.options.dpop, .fetch = a.options.fetch })) {
             .tokens => |renewed| return a.keep(h, io, key, renewed),
             .refused => {},
         }
     };
     const scope = try a.scopeFor(h, arena, challenge.scope, prm.value.scopes_supported, as);
     const response = switch (a.options.grant) {
-        .authorization_code => try a.signIn(io, arena, as, client.?, scope, resource),
-        .client_credentials => try oauth.clientCredentials(a.gpa, io, a.web, as, client.?, scope, .{ .dpop = a.options.dpop, .resources = &.{resource}, .fetch = a.options.fetch }),
-        .enterprise => try a.enterpriseGrant(io, arena, as, client.?, scope, resource),
-        .jwt_bearer => blk: {
-            const source = a.options.assertion orelse return error.NotConfigured;
-            const assertion = try source.get(io, arena);
-            break :blk try oauth.jwtBearer(a.gpa, io, a.web, as, client, assertion, scope, .{ .resources = &.{resource}, .dpop = a.options.dpop, .fetch = a.options.fetch });
-        },
+        .authorization_code => |*code| try a.signIn(io, arena, as, code, registered orelse try a.clientFor(h, io, as, code), scope, resource),
+        .client_credentials => try oauth.clientCredentials(a.gpa, io, a.web, as, registered orelse return error.NotRegistered, scope, .{ .dpop = a.options.dpop, .resources = &.{resource}, .fetch = a.options.fetch }),
+        .enterprise => |*enterprise| try a.enterpriseGrant(io, arena, as, enterprise, registered orelse return error.NotRegistered, scope, resource),
+        // A workload's token is its own credential: a client only when one
+        // was registered beforehand.
+        .jwt_bearer => |source| try oauth.jwtBearer(a.gpa, io, a.web, as, registered, try source.get(io, arena), scope, .{ .resources = &.{resource}, .dpop = a.options.dpop, .fetch = a.options.fetch }),
     };
     switch (response) {
         .tokens => |set| return a.keep(h, io, key, set),
@@ -371,12 +379,10 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
 }
 
 /// The authorization code flow: the user signs in, and the code is spent.
-fn signIn(a: *Authorizer, io: Io, arena: Allocator, as: *const oauth.metadata.AuthorizationServer, client: oauth.Client, scope: ?[]const u8, resource: []const u8) RenewError!oauth.token.Response {
-    const sign_in = a.options.sign_in orelse return error.NoSignIn;
+fn signIn(a: *Authorizer, io: Io, arena: Allocator, as: *const oauth.metadata.AuthorizationServer, code: *const AuthorizationCode, client: oauth.Client, scope: ?[]const u8, resource: []const u8) RenewError!oauth.token.Response {
     var url: Io.Writer.Allocating = .init(arena);
-    var flow = try oauth.AuthorizationFlow.begin(a.gpa, io, as, .{
-        .client_id = client.id,
-        .redirect_uri = a.options.redirect_uri,
+    var flow = try oauth.AuthorizationFlow.begin(a.gpa, io, as, client, .{
+        .redirect_uri = code.redirect_uri,
         .scope = scope,
         .resources = &.{resource},
         // MCP: a server that does not list S256 is not one to sign in with.
@@ -384,15 +390,14 @@ fn signIn(a: *Authorizer, io: Io, arena: Allocator, as: *const oauth.metadata.Au
         .dpop = a.options.dpop,
     }, &url.writer);
     defer flow.deinit();
-    const redirect = try sign_in.open(io, arena, url.written());
-    return flow.finish(a.gpa, io, a.web, as, client, redirect, .{ .fetch = a.options.fetch, .dpop = a.options.dpop });
+    const redirect = try code.sign_in.open(io, arena, url.written());
+    return flow.finish(a.gpa, io, a.web, redirect, .{ .fetch = a.options.fetch });
 }
 
 /// MCP's enterprise-managed authorization: the user's token at the
 /// identity provider exchanged for an ID-JAG naming `as`, the client and the
 /// resource, then redeemed with `as`.
-fn enterpriseGrant(a: *Authorizer, io: Io, arena: Allocator, as: *const oauth.metadata.AuthorizationServer, client: oauth.Client, scope: ?[]const u8, resource: []const u8) RenewError!oauth.token.Response {
-    const e = a.options.enterprise orelse return error.NotConfigured;
+fn enterpriseGrant(a: *Authorizer, io: Io, arena: Allocator, as: *const oauth.metadata.AuthorizationServer, e: *const Enterprise, client: oauth.Client, scope: ?[]const u8, resource: []const u8) RenewError!oauth.token.Response {
     var discovered: ?oauth.metadata.Parsed(oauth.metadata.AuthorizationServer) = null;
     defer if (discovered) |*d| d.deinit();
     const idp: oauth.metadata.AuthorizationServer = if (e.token_endpoint) |endpoint| .{ .issuer = e.issuer, .token_endpoint = endpoint } else blk: {
@@ -449,14 +454,24 @@ fn storeKey(a: *const Authorizer, h: *const Held, arena: Allocator) Allocator.Er
     return std.mem.concat(arena, u8, &.{ h.issuer orelse "", " ", a.resource });
 }
 
-/// The client as `as` knows it.
-fn clientFor(a: *Authorizer, h: *Held, io: Io, as: *const oauth.metadata.AuthorizationServer) RenewError!oauth.Client {
-    if (try a.registeredWith(as)) |client| return client;
-    if (a.options.grant == .client_credentials or a.options.grant == .enterprise) return error.NotRegistered;
-    if (a.options.metadata_url) |url| if (as.client_id_metadata_document_supported) return .{ .id = url };
-    if (h.registered == null) h.registered = try a.register(io, as);
-    const r = h.registered.?;
-    return .{ .id = r.id, .credentials = withSecret(r.method, if (r.secret) |*s| s.expose() else "") };
+/// The client a user signs in to where none was registered beforehand with
+/// `as`: the metadata document's URL where `as` takes one, else one
+/// registered now, once.
+fn clientFor(a: *Authorizer, h: *Held, io: Io, as: *const oauth.metadata.AuthorizationServer, code: *const AuthorizationCode) RenewError!oauth.Client {
+    if (code.metadata_url) |url| if (as.client_id_metadata_document_supported) return .{ .id = url };
+    if (h.registered == null) h.registered = try a.register(io, as, code);
+    return h.registered.?.client();
+}
+
+/// The client `set` was given to, which alone refreshes it: `registered`,
+/// the one registered beforehand, where there is one; else the one
+/// registered in this run, or one of an earlier run, public. Null where the
+/// set is another's, or names none.
+fn clientOfSet(a: *const Authorizer, h: *const Held, set: *const TokenSet, registered: ?oauth.Client) ?oauth.Client {
+    if (registered) |client| return if (set.belongsTo(client.id)) client else null;
+    if (h.registered) |*r| if (set.belongsTo(r.id)) return r.client();
+    if (a.options.grant != .authorization_code) return null;
+    return .{ .id = set.client_id orelse return null };
 }
 
 /// The client registered beforehand with `as`, if one was.
@@ -468,12 +483,18 @@ fn registeredWith(a: *const Authorizer, as: *const oauth.metadata.AuthorizationS
 /// `r` as a client of `as`, authenticating as the server's metadata lists:
 /// with its key, or its secret as `Basic`, in the body, or signing with it.
 fn clientOf(r: Credentials, as: *const oauth.metadata.AuthorizationServer) RenewError!oauth.Client {
-    if (r.private_key_jwt) |key_jwt| {
-        if (oauth.client_auth.choose(as.token_endpoint_auth_methods_supported, &.{.private_key_jwt}) == null) return error.NoAuthMethod;
-        return .{ .id = r.client_id, .credentials = .{ .private_key_jwt = key_jwt } };
+    const listed = as.token_endpoint_auth_methods_supported;
+    switch (r.authentication) {
+        .none => return .{ .id = r.client_id },
+        .secret => |secret| {
+            const method = oauth.client_auth.choose(listed, &.{ .client_secret_basic, .client_secret_post, .client_secret_jwt }) orelse return error.NoAuthMethod;
+            return .{ .id = r.client_id, .credentials = withSecret(method, secret) };
+        },
+        .private_key_jwt => |key_jwt| {
+            if (oauth.client_auth.choose(listed, &.{.private_key_jwt}) == null) return error.NoAuthMethod;
+            return .{ .id = r.client_id, .credentials = .{ .private_key_jwt = key_jwt } };
+        },
     }
-    const secret = r.secret orelse return .{ .id = r.client_id };
-    return .{ .id = r.client_id, .credentials = withSecret(oauth.client_auth.choose(as.token_endpoint_auth_methods_supported, &.{ .client_secret_basic, .client_secret_post, .client_secret_jwt }) orelse return error.NoAuthMethod, secret) };
 }
 
 fn withSecret(method: Method, secret: []const u8) oauth.client_auth.Credentials {
@@ -489,16 +510,16 @@ fn withSecret(method: Method, secret: []const u8) oauth.client_auth.Credentials 
 
 /// Registers the client with `as` (RFC 7591): a public client where the
 /// server takes one, else one with a secret, as the server's metadata says.
-fn register(a: *Authorizer, io: Io, as: *const oauth.metadata.AuthorizationServer) RenewError!Registered {
+fn register(a: *Authorizer, io: Io, as: *const oauth.metadata.AuthorizationServer, code: *const AuthorizationCode) RenewError!Registered {
     const asked = oauth.client_auth.choose(as.token_endpoint_auth_methods_supported, &.{ .none, .client_secret_basic, .client_secret_post }) orelse return error.NoAuthMethod;
-    const grants: []const []const u8 = if (a.options.offline) &.{ "authorization_code", "refresh_token" } else &.{"authorization_code"};
+    const grants: []const []const u8 = if (code.offline) &.{ "authorization_code", "refresh_token" } else &.{"authorization_code"};
     var response = try oauth.register(a.gpa, io, a.web, as, .{
-        .client_name = a.options.client_name,
-        .redirect_uris = &.{a.options.redirect_uri},
+        .client_name = code.client_name,
+        .redirect_uris = &.{code.redirect_uri},
         .grant_types = grants,
         .response_types = &.{"code"},
         .token_endpoint_auth_method = asked.name(),
-        .application_type = a.options.application_type,
+        .application_type = code.application_type,
     }, .{ .fetch = a.options.fetch });
     switch (response) {
         .refused => |e| {
@@ -530,9 +551,13 @@ fn register(a: *Authorizer, io: Io, as: *const oauth.metadata.AuthorizationServe
 fn scopeFor(a: *const Authorizer, h: *const Held, arena: Allocator, challenged: ?[]const u8, listed: ?[]const []const u8, as: *const oauth.metadata.AuthorizationServer) Allocator.Error!?[]const u8 {
     const needed = challenged orelse if (listed) |l| try std.mem.join(arena, " ", l) else "";
     const granted = if (h.active) |set| set.scope else null;
+    const offline = switch (a.options.grant) {
+        .authorization_code => |code| code.offline,
+        .client_credentials, .enterprise, .jwt_bearer => false,
+    };
     var out: Io.Writer.Allocating = .init(arena);
     oauth.challenge.writeStepUp(&out.writer, granted, needed) catch return error.OutOfMemory;
-    if (a.options.offline and a.options.grant == .authorization_code and as.supportsScope("offline_access") and !oauth.challenge.contains(out.written(), "offline_access")) {
+    if (offline and as.supportsScope("offline_access") and !oauth.challenge.contains(out.written(), "offline_access")) {
         if (out.written().len != 0) out.writer.writeByte(' ') catch return error.OutOfMemory;
         out.writer.writeAll("offline_access") catch return error.OutOfMemory;
     }

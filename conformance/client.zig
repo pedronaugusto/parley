@@ -156,31 +156,39 @@ pub fn main(init: std.process.Init) !void {
     var registered: [1]oauth.Authorizer.Credentials = undefined;
     var credentials: []const oauth.Authorizer.Credentials = &.{};
     if (registration.client_id) |id| {
-        registered[0] = .{ .issuer = registration.issuer, .client_id = id, .secret = registration.client_secret };
+        registered[0] = .{ .issuer = registration.issuer, .client_id = id };
+        if (registration.client_secret) |secret| registered[0].authentication = .{ .secret = secret };
         if (registration.private_key_pem) |pem| {
             key = try cloak.PrivateKey.parse(gpa, pem, .{});
             const alg = clearance.Algorithm.parse(registration.signing_algorithm orelse "ES256") orelse return error.UnknownAlgorithm;
-            registered[0].private_key_jwt = .{ .signer = .{ .private = .{ .alg = alg, .key = key.? } } };
+            registered[0].authentication = .{ .private_key_jwt = .{ .signer = .{ .private = .{ .alg = alg, .key = key.? } } } };
         }
         credentials = &registered;
     }
-    var id_token: Given = .{ .token = "" };
-    var enterprise: ?oauth.Authorizer.Enterprise = null;
-    if (registration.idp_issuer) |issuer| {
-        id_token.token = registration.idp_id_token orelse return error.NoIdToken;
-        enterprise = .{
+    // A user signs in, but where a scenario registered the client without
+    // one: the client's own credentials; the identity provider's word for the
+    // user; the workload's own token.
+    var browser: Browser = .{ .web = &web };
+    var held: Given = .{ .token = "" };
+    const grant: oauth.Authorizer.Grant = if (std.mem.startsWith(u8, scenario, "auth/client-credentials"))
+        .client_credentials
+    else if (registration.idp_issuer) |issuer| grant: {
+        held.token = registration.idp_id_token orelse return error.NoIdToken;
+        break :grant .{ .enterprise = .{
             .issuer = issuer,
             .token_endpoint = registration.idp_token_endpoint,
             .client = .{ .issuer = issuer, .client_id = registration.idp_client_id orelse return error.NoIdpClient },
-            .subject = &id_token.source,
-        };
-    }
-    var workload: Given = .{ .token = "" };
-    var assertion: ?*oauth.Authorizer.TokenSource = null;
-    if (registration.valid_jwt) |jwt| {
-        workload.token = jwt;
-        assertion = &workload.source;
-    }
+            .subject = &held.source,
+        } };
+    } else if (registration.valid_jwt) |jwt| grant: {
+        held.token = jwt;
+        break :grant .{ .jwt_bearer = &held.source };
+    } else .{ .authorization_code = .{
+        .sign_in = &browser.sign_in,
+        .client_name = "parley-conformance-client",
+        .redirect_uri = "http://localhost:3000/callback",
+        .metadata_url = metadata_url,
+    } };
     // MCP's `auth/dpop` and `auth/dpop-nonce`: tokens bound to a key, RFC 7515
     // A.3's, which is public, as a program for a test suite may have.
     var dpop_key: ?clearance.jwk.PrivateKey = null;
@@ -190,19 +198,9 @@ pub fn main(init: std.process.Init) !void {
         dpop_key = try clearance.jwk.PrivateKey.parse(gpa, dpop_jwk, .{});
         dpop_session = .init(try .fromJwk(&dpop_key.?, .es256));
     }
-    var browser: Browser = .{ .web = &web };
     var authorizer: oauth.Authorizer = .init(gpa, &web, url, .{
-        .sign_in = &browser.sign_in,
-        .redirect_uri = "http://localhost:3000/callback",
-        .client_name = "parley-conformance-client",
-        .metadata_url = metadata_url,
+        .grant = grant,
         .registered = credentials,
-        // A scenario that registered the client without a user: the
-        // client's own credentials; the identity provider's word for the
-        // user; the workload's own token.
-        .grant = if (std.mem.startsWith(u8, scenario, "auth/client-credentials")) .client_credentials else if (enterprise != null) .enterprise else if (assertion != null) .jwt_bearer else .authorization_code,
-        .enterprise = enterprise,
-        .assertion = assertion,
         .dpop = if (dpop_key != null) &dpop_session else null,
     });
     defer authorizer.deinit();

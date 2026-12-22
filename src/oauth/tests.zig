@@ -45,6 +45,13 @@ const Provider = struct {
     application_type_named: bool = false,
     sign_ins: u32 = 0,
     refreshes: u32 = 0,
+    /// The client that last asked for a refresh, refused or not.
+    refreshed_as_buffer: [32]u8 = undefined,
+    refreshed_as: []const u8 = "",
+    /// The secret a client is given when it registers, and authenticates
+    /// with from then on; null: clients are public. Set before the first
+    /// request.
+    secret: ?[]const u8 = null,
     /// JWT-bearer grants given.
     grants: u32 = 0,
     /// How the token endpoint takes DPoP: not at all, with a proof, or with a
@@ -85,19 +92,21 @@ const Provider = struct {
         if (std.mem.eql(u8, path, "/.well-known/oauth-authorization-server")) {
             return response.send(io, try arena.print(
                 \\{{"issuer":"{s}","authorization_endpoint":"{s}/authorize","token_endpoint":"{s}/token","registration_endpoint":"{s}/register",
-                \\"jwks_uri":"{s}/jwks","code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],
+                \\"jwks_uri":"{s}/jwks","code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["{s}"],
                 \\"scopes_supported":["mcp:read","mcp:write","offline_access"],"grant_types_supported":["authorization_code","refresh_token"],
                 \\"authorization_response_iss_parameter_supported":true}}
-            , .{ p.base, p.base, p.base, p.base, p.base }));
+            , .{ p.base, p.base, p.base, p.base, p.base, if (p.secret == null) "none" else "client_secret_post" }));
         }
         if (std.mem.eql(u8, path, "/register")) {
             const body = try request.collect(arena, io, .limited(8192));
             p.mutex.lockUncancelable(io);
             p.registrations += 1;
+            const count = p.registrations;
             p.application_type_named = std.mem.find(u8, body, "\"application_type\":\"native\"") != null;
             p.mutex.unlock(io);
             response.status = .created;
-            return response.send(io, "{\"client_id\":\"registered-1\",\"token_endpoint_auth_method\":\"none\"}");
+            if (p.secret) |secret| return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"client_secret\":\"{s}\",\"client_secret_expires_at\":0,\"token_endpoint_auth_method\":\"client_secret_post\"}}", .{ count, secret }));
+            return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"token_endpoint_auth_method\":\"none\"}}", .{count}));
         }
         if (std.mem.eql(u8, path, "/authorize")) return p.authorize(io, arena, request, response);
         if (std.mem.eql(u8, path, "/token")) return p.token(io, arena, request, response);
@@ -194,7 +203,13 @@ const Provider = struct {
         }
         const grant = field(arena, body, "grant_type") orelse "";
         if (std.mem.eql(u8, grant, "urn:ietf:params:oauth:grant-type:jwt-bearer")) return jwtBearer(p, io, arena, request, body, response);
-        if (std.mem.eql(u8, grant, "refresh_token")) p.refreshes += 1 else {
+        const refreshing = std.mem.eql(u8, grant, "refresh_token");
+        if (refreshing) p.refreshed_as = try std.mem.print(&p.refreshed_as_buffer, "{s}", .{field(arena, body, "client_id") orelse ""});
+        if (p.secret) |secret| if (!std.mem.eql(u8, field(arena, body, "client_secret") orelse "", secret)) {
+            response.status = .unauthorized;
+            return response.send(io, "{\"error\":\"invalid_client\"}");
+        };
+        if (refreshing) p.refreshes += 1 else {
             const verifier = field(arena, body, "code_verifier") orelse "";
             const expected = oauth.pkce.challengeOf(verifier);
             if (!std.mem.eql(u8, &expected, &p.challenge) or !std.mem.eql(u8, field(arena, body, "resource") orelse "", p.resource)) {
@@ -310,6 +325,40 @@ fn signIn(s: *Authorizer.SignIn, io: Io, arena: std.mem.Allocator, url: []const 
     return arena.dupe(u8, response.headers.get("Location") orelse return error.Declined);
 }
 
+/// The user does not sign in: what a program that only refreshes gives.
+var declines: Authorizer.SignIn = .{ .openFn = declined };
+
+fn declined(_: *Authorizer.SignIn, _: Io, _: std.mem.Allocator, _: []const u8) Authorizer.SignInError![]const u8 {
+    return error.Declined;
+}
+
+/// One run of a program: an authorizer of its own, and a client that
+/// connects to the MCP server at `url` with it.
+fn run(gpa: std.mem.Allocator, io: Io, web: *uplink.Client, url: []const u8, options: Authorizer.Options) !void {
+    var authorizer: Authorizer = .init(gpa, web, url, options);
+    defer authorizer.deinit();
+    var remote: http.Transport = .init(gpa, web, url, .{ .authorization = authorizer.authorization() });
+    defer remote.deinit();
+    defer remote.close(io);
+    var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
+    defer client.deinit();
+    try client.connect(io);
+}
+
+/// Keeps the tokens kept for `url` again with an access token the server
+/// takes no more.
+fn revokeKept(gpa: std.mem.Allocator, io: Io, kept: *oauth.TokenStore, issuer: []const u8, url: []const u8) !void {
+    var key_buffer: [160]u8 = undefined;
+    const key = try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url });
+    var set = (try kept.load(gpa, io, key)) orelse return error.NothingKept;
+    defer set.deinit();
+    var values = set.borrow();
+    values.access_token = "revoked";
+    var revoked = try oauth.TokenSet.init(gpa, values);
+    defer revoked.deinit();
+    try kept.save(io, key, &revoked);
+}
+
 /// An MCP server with the tools `read` and `write`, its endpoint behind a
 /// guard holding requests to the provider's tokens (`mcp:read`, and
 /// `mcp:write` for `write`), its resource metadata served.
@@ -396,27 +445,112 @@ test "tokens kept from an earlier run that the server takes no more are refreshe
     defer kept.deinit();
     {
         var key_buffer: [160]u8 = undefined;
-        var set = try oauth.TokenSet.init(gpa, .{ .access_token = "revoked", .refresh_token = "rt", .scope = "mcp:read" });
+        var set = try oauth.TokenSet.init(gpa, .{ .access_token = "revoked", .refresh_token = "rt", .scope = "mcp:read", .client_id = "registered-1" });
         defer set.deinit();
         try kept.store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ provider.base, mcp.url }), &set);
     }
     // With no way to sign in: the tokens kept are all there is.
-    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
-        .client_name = "parley-test",
+    try run(gpa, io, &web, mcp.url, .{
+        .grant = .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
         .registered = &.{.{ .issuer = null, .client_id = "registered-1" }},
         .store = &kept.store,
     });
-    defer authorizer.deinit();
-    var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
-    defer remote.deinit();
-    defer remote.close(io);
-    var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
-    defer client.deinit();
-    try client.connect(io);
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
     try expect.equal(@as(u32, 1), provider.refreshes);
     try expect.equal(@as(u32, 0), provider.sign_ins);
+}
+
+test "a second run refreshes as the client of the first" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    var kept: oauth.store.Memory = .init(gpa);
+    defer kept.deinit();
+    var browser: Browser = .{ .web = &web };
+    try run(gpa, io, &web, mcp.url, .{
+        .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } },
+        .store = &kept.store,
+    });
+    try revokeKept(gpa, io, &kept.store, provider.base, mcp.url);
+    // The second only refreshes: it registers nothing, and no user signs in.
+    try run(gpa, io, &web, mcp.url, .{
+        .grant = .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
+        .store = &kept.store,
+    });
+    provider.mutex.lockUncancelable(io);
+    defer provider.mutex.unlock(io);
+    try expect.equal(@as(u32, 1), provider.registrations);
+    try expect.equal(@as(u32, 1), provider.sign_ins);
+    try expect.equal(@as(u32, 1), provider.refreshes);
+    try testing.expectEqualStrings("registered-1", provider.refreshed_as);
+}
+
+test "a second run whose first was given a secret is refused the refresh, registers and signs in" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    provider.secret = "s3cret";
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    var kept: oauth.store.Memory = .init(gpa);
+    defer kept.deinit();
+    var browser: Browser = .{ .web = &web };
+    const options: Authorizer.Options = .{
+        .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } },
+        .store = &kept.store,
+    };
+    try run(gpa, io, &web, mcp.url, options);
+    try revokeKept(gpa, io, &kept.store, provider.base, mcp.url);
+    try run(gpa, io, &web, mcp.url, options);
+    provider.mutex.lockUncancelable(io);
+    defer provider.mutex.unlock(io);
+    try testing.expectEqualStrings("registered-1", provider.refreshed_as);
+    try expect.equal(@as(u32, 0), provider.refreshes);
+    try expect.equal(@as(u32, 2), provider.registrations);
+    try expect.equal(@as(u32, 2), provider.sign_ins);
+}
+
+test "tokens kept for another client than the one registered beforehand are not refreshed" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    var kept: oauth.store.Memory = .init(gpa);
+    defer kept.deinit();
+    var browser: Browser = .{ .web = &web };
+    var options: Authorizer.Options = .{
+        .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } },
+        .store = &kept.store,
+    };
+    try run(gpa, io, &web, mcp.url, options);
+    try revokeKept(gpa, io, &kept.store, provider.base, mcp.url);
+    const beforehand = [_]Authorizer.Credentials{.{ .issuer = provider.base, .client_id = "beforehand" }};
+    options.registered = &beforehand;
+    try run(gpa, io, &web, mcp.url, options);
+    provider.mutex.lockUncancelable(io);
+    defer provider.mutex.unlock(io);
+    try testing.expectEqualStrings("", provider.refreshed_as);
+    try expect.equal(@as(u32, 1), provider.registrations);
+    try expect.equal(@as(u32, 2), provider.sign_ins);
 }
 
 test "a client signs in when the server asks, and steps up for a tool that needs more scope" {
@@ -436,8 +570,7 @@ test "a client signs in when the server asks, and steps up for a tool that needs
     // The client: no token at first, a sign-in on the first 401.
     var browser: Browser = .{ .web = &web };
     var authorizer: Authorizer = .init(gpa, &web, url, .{
-        .sign_in = &browser.sign_in,
-        .client_name = "parley-test",
+        .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } },
     });
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, url, .{ .authorization = authorizer.authorization() });
@@ -514,7 +647,7 @@ fn dpopRound(nonces: bool) !void {
     defer private.deinit();
     var session: oauth.dpop.Session = .init(try .fromJwk(&private, .eddsa));
     var browser: Browser = .{ .web = &web };
-    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{ .sign_in = &browser.sign_in, .client_name = "parley-test", .dpop = &session });
+    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{ .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } }, .dpop = &session });
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
@@ -557,7 +690,7 @@ test "a resource that challenges with DPoP alone (RFC 9449 §7.1) is answered: t
     defer private.deinit();
     var session: oauth.dpop.Session = .init(try .fromJwk(&private, .eddsa));
     var browser: Browser = .{ .web = &web };
-    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{ .sign_in = &browser.sign_in, .client_name = "parley-test", .dpop = &session });
+    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{ .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } }, .dpop = &session });
     defer authorizer.deinit();
     const auth = authorizer.authorization();
     // The first request's refusal, as MCP's conformance server writes it: no Bearer challenge.
@@ -586,15 +719,13 @@ test "enterprise-managed authorization: no sign-in; the identity provider's ID-J
     var endpoint_buffer: [96]u8 = undefined;
     var id_token: Authorizer.TokenSource = .{ .getFn = idToken };
     var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
-        .client_name = "parley-test",
-        .grant = .enterprise,
-        .registered = &.{.{ .issuer = provider.base, .client_id = "ema-client" }},
-        .enterprise = .{
+        .grant = .{ .enterprise = .{
             .issuer = idp,
             .token_endpoint = try std.mem.print(&endpoint_buffer, "{s}/token", .{idp}),
             .client = .{ .issuer = idp, .client_id = "idp-app" },
             .subject = &id_token,
-        },
+        } },
+        .registered = &.{.{ .issuer = provider.base, .client_id = "ema-client" }},
     });
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
@@ -635,9 +766,7 @@ test "a workload's token as the grant: no client, no sign-in" {
     try signTyped(gpa, io, &workload.writer, "JWT", .{ .iss = "https://platform.example", .sub = "agent", .aud = provider.base, .exp = now + 600 });
     var source: Workload = .{ .token = workload.written() };
     var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
-        .client_name = "parley-test",
-        .grant = .jwt_bearer,
-        .assertion = &source.source,
+        .grant = .{ .jwt_bearer = &source.source },
     });
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
