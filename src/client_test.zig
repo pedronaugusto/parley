@@ -473,17 +473,97 @@ const PipeWriter = struct {
 
     fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
         const self: *PipeWriter = @alignCast(@fieldParentPtr("writer", w));
-        self.pipe.write(w.buffered()) catch return error.WriteFailed;
-        w.end = 0;
-        var n: usize = 0;
-        for (data[0 .. data.len - 1]) |d| {
-            self.pipe.write(d) catch return error.WriteFailed;
-            n += d.len;
-        }
-        for (0..splat) |_| self.pipe.write(data[data.len - 1]) catch return error.WriteFailed;
-        return n + data[data.len - 1].len * splat;
+        return self.pipe.fill(w, data, splat);
     }
 };
+
+/// Sends `message` as the request `id` over `channel`, answered within
+/// `timeout`.
+fn exchangeOver(channel: *stdio.Channel, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Client.Duration) Client.RequestError![]const u8 {
+    const client = channel.client.?;
+    var exchange: Client.Exchange = .{ .id = .{ .integer = id }, .method = "tools/call", .message = message, .revision = client.revision, .timeout = timeout, .client = client };
+    return channel.transport().request(io, arena, &exchange);
+}
+
+/// The request `id`, longer than the pipes the tests write it to.
+fn longRequest(comptime id: []const u8) []const u8 {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" ++ id ++ ",\"method\":\"tools/call\",\"params\":{\"name\":\"" ++ @as([4096]u8, @splat('n')) ++ "\"}}";
+}
+
+/// The next line in the pipe, however long, on `arena`.
+fn nextLine(pipe: *Pipe, arena: std.mem.Allocator) ![]const u8 {
+    var line: Io.Writer.Allocating = .init(arena);
+    _ = try pipe.reader.streamDelimiter(&line.writer, '\n');
+    pipe.reader.toss(1);
+    return line.written();
+}
+
+test "a request to a server that reads nothing times out, and so does one waiting behind it" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    wiring.to_server = .init(io, wiring.storage[0][0..64], wiring.storage[1][0..64], &.{});
+    var writer_buffer: [64]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The pipe closed, a write that waits for ever fails instead.
+    var watching = try io.concurrent(closeLate, .{ io, &wiring.to_server });
+    defer watching.cancel(io);
+    var first = try io.concurrent(exchangeOver, .{ &channel, io, arena.allocator(), 1, longRequest("1"), .literal("200ms") });
+    defer _ = first.cancel(io) catch "";
+    // The first is partway out: the second waits for its turn.
+    _ = try wiring.to_server.reader.peekByte();
+    var other: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer other.deinit();
+    try expect.failure(error.TimedOut, exchangeOver(&channel, io, other.allocator(), 2, longRequest("2"), .literal("50ms")));
+    try expect.failure(error.TimedOut, first.await(io));
+    // Ending it waits for no reader either.
+    try testing.expect(channel.endWithin(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
+}
+
+/// Closes `pipe` after ten seconds.
+fn closeLate(io: Io, pipe: *Pipe) void {
+    io.sleep(.fromSeconds(10), .awake) catch return;
+    pipe.close();
+}
+
+test "a request canceled partway out: the server reads it whole, then its cancel, then the next request" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    wiring.to_server = .init(io, wiring.storage[0][0..64], wiring.storage[1][0..64], &.{});
+    var writer_buffer: [64]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    var arenas: [3]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    var first = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, longRequest("1"), .literal("60s") });
+    _ = wiring.to_server.reader.peekByte() catch |err| {
+        _ = first.cancel(io) catch "";
+        return err;
+    };
+    try expect.failure(error.Canceled, first.cancel(io));
+
+    var second = try io.concurrent(exchangeOver, .{ &channel, io, arenas[1].allocator(), 2, longRequest("2"), .literal("10s") });
+    defer _ = second.cancel(io) catch "";
+    const a = arenas[2].allocator();
+    try testing.expectEqualStrings(longRequest("1"), try nextLine(&wiring.to_server, a));
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}", try nextLine(&wiring.to_server, a));
+    try testing.expectEqualStrings(longRequest("2"), try nextLine(&wiring.to_server, a));
+    const answer = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}";
+    try wiring.from_server.write(answer ++ "\n");
+    try testing.expectEqualStrings(answer, try second.await(io));
+}
 
 /// A session server as the ones that predate 2026-07-28 are: it knows no
 /// `server/discover`, and serves after `initialize`.

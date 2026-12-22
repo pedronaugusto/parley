@@ -92,6 +92,9 @@ pub const Out = struct {
     pub const Lines = struct {
         end: WriteEnd,
         out: Out = .{ .beginFn = lineBegin, .endFn = lineEnd },
+        /// Private: the message's line break is written, and not flushed:
+        /// a `lineEnd` made again only flushes.
+        broken: bool = false,
 
         fn lineBegin(o: *Out) Error!WriteEnd {
             const l: *Lines = @alignCast(@fieldParentPtr("out", o));
@@ -100,10 +103,88 @@ pub const Out = struct {
 
         fn lineEnd(o: *Out) Error!void {
             const l: *Lines = @alignCast(@fieldParentPtr("out", o));
-            l.end.writer().writeByte('\n') catch |err| return l.end.settle(err);
+            if (!l.broken) l.end.writer().writeByte('\n') catch |err| return l.end.settle(err);
+            l.broken = true;
             l.end.writer().flush() catch |err| return l.end.settle(err);
+            l.broken = false;
         }
     };
+};
+
+/// The messages written to an `Out`, one after the other: the next begins
+/// only where the last one ends. A write stopped partway, its task canceled,
+/// leaves the rest of its message here, and whoever writes next writes that
+/// first. One task at a time.
+const Outgoing = struct {
+    /// Where the message stopped partway goes on.
+    cut: ?WriteEnd = null,
+    /// What is still to be written of it, `sent` bytes of it already.
+    rest: std.ArrayList(u8) = .empty,
+    sent: usize = 0,
+    /// The message to write once it is whole.
+    after: std.ArrayList(u8) = .empty,
+    /// The rest could not be kept: nothing can be written after it.
+    torn: bool = false,
+
+    fn deinit(o: *Outgoing, gpa: Allocator) void {
+        o.rest.deinit(gpa);
+        o.after.deinit(gpa);
+    }
+
+    /// Writes `message`, whole. Where it is stopped partway, `after` is
+    /// written once the rest of it is.
+    fn send(o: *Outgoing, gpa: Allocator, out: *Out, message: []const u8, after: []const u8) Out.Error!void {
+        try o.finish(gpa, out);
+        return o.write(gpa, out, message, after);
+    }
+
+    /// Writes what is left of a message stopped partway: `out` is between
+    /// two messages then.
+    fn finish(o: *Outgoing, gpa: Allocator, out: *Out) Out.Error!void {
+        if (o.torn) return error.WriteFailed;
+        if (o.cut) |end| {
+            try put(end, o.rest.items, &o.sent);
+            try out.endFn(out);
+            o.cut = null;
+            o.rest.clearAndFree(gpa);
+            o.sent = 0;
+        }
+        if (o.after.items.len == 0) return;
+        var after = o.after;
+        defer after.deinit(gpa);
+        o.after = .empty;
+        return o.write(gpa, out, after.items, "");
+    }
+
+    fn write(o: *Outgoing, gpa: Allocator, out: *Out, message: []const u8, after: []const u8) Out.Error!void {
+        const end = try out.beginFn(out);
+        var sent: usize = 0;
+        put(end, message, &sent) catch |err| {
+            o.keep(gpa, end, message[sent..], after);
+            return err;
+        };
+        out.endFn(out) catch |err| {
+            o.keep(gpa, end, "", after);
+            return err;
+        };
+    }
+
+    /// Writes `bytes` from `sent` on, which counts what `end` has taken,
+    /// whatever is returned.
+    fn put(end: WriteEnd, bytes: []const u8, sent: *usize) Out.Error!void {
+        while (sent.* < bytes.len) sent.* += end.writer().write(bytes[sent.*..]) catch |err| return end.settle(err);
+    }
+
+    /// Keeps the rest of the message stopped partway, and what follows it.
+    fn keep(o: *Outgoing, gpa: Allocator, end: WriteEnd, rest: []const u8, after: []const u8) void {
+        o.rest.appendSlice(gpa, rest) catch {
+            o.torn = true;
+            return;
+        };
+        o.cut = end;
+        // Only a cancel notice follows one: its request ends without it.
+        o.after.appendSlice(gpa, after) catch return;
+    }
 };
 
 /// One client's messages, as they come, answered to `Out`: what `serve`
@@ -113,7 +194,7 @@ pub const Connection = struct {
     gpa: Allocator,
     server: *Server,
     /// Private: where messages go, one at a time.
-    out: aegis.BlockingGuarded(*Out),
+    out: aegis.BlockingGuarded(Writing),
     options: Options,
     /// Private: one message taken at a time, in the order they come; once
     /// ended, no more are.
@@ -134,8 +215,13 @@ pub const Connection = struct {
 
     const Taking = enum { open, ended };
 
+    const Writing = struct {
+        out: *Out,
+        messages: Outgoing = .{},
+    };
+
     pub fn init(gpa: Allocator, server: *Server, out: *Out, options: Options) Connection {
-        return .{ .gpa = gpa, .server = server, .out = .init(out), .options = options };
+        return .{ .gpa = gpa, .server = server, .out = .init(.{ .out = out }), .options = options };
     }
 
     /// Takes no more messages; stops what is still answering, its streams
@@ -150,6 +236,7 @@ pub const Connection = struct {
             c.gpa.destroy(session);
         }
         c.jobs.teardown().deinit(c.gpa);
+        c.out.teardown().messages.deinit(c.gpa);
     }
 
     /// The client is done sending: the requests taken are answered, and the
@@ -197,9 +284,10 @@ pub const Connection = struct {
     pub fn keepAlive(c: *Connection, io: Io) error{ WriteFailed, Canceled }!void {
         var held = try c.out.acquire(io);
         defer held.deinit(io);
-        const out = held.value().*;
-        const keep = out.keepAliveFn orelse return;
-        try keep(out);
+        const writing = held.value();
+        const keep = writing.out.keepAliveFn orelse return;
+        try writing.messages.finish(c.gpa, writing.out);
+        try keep(writing.out);
     }
 
     const Read = enum { line, empty, too_long, end };
@@ -454,24 +542,31 @@ pub const Connection = struct {
         for (held.value().items) |j| if (j.request.id.eql(id)) j.stop(io);
     }
 
-    /// Writes `message`, whole.
+    /// Writes `message`, whole: one its task is canceled in is finished by
+    /// the next to write.
     fn send(c: *Connection, io: Io, message: []const u8) error{ WriteFailed, Canceled }!void {
         var held = try c.out.acquire(io);
         defer held.deinit(io);
-        const out = held.value().*;
-        const end = try out.beginFn(out);
-        end.writer().writeAll(message) catch |err| return end.settle(err);
-        try out.endFn(out);
+        const writing = held.value();
+        return writing.messages.send(c.gpa, writing.out, message, "");
     }
 
-    /// Writes a request's answer, whole.
+    /// Writes a request's answer, whole. Its request's cancel does not reach
+    /// it; the connection's end does, and nothing is written after.
     fn sendAnswer(c: *Connection, io: Io, id: wire.Id, answer: Answer) error{ WriteFailed, Canceled }!void {
         var held = try c.out.acquire(io);
         defer held.deinit(io);
-        const out = held.value().*;
-        const end = try out.beginFn(out);
-        answer.write(end.writer(), id) catch |err| return end.settle(err);
-        try out.endFn(out);
+        const writing = held.value();
+        try writing.messages.finish(c.gpa, writing.out);
+        const end = try writing.out.beginFn(writing.out);
+        answer.write(end.writer(), id) catch |err| {
+            writing.messages.torn = true;
+            return end.settle(err);
+        };
+        writing.out.endFn(writing.out) catch |err| {
+            writing.messages.keep(c.gpa, end, "", "");
+            return err;
+        };
     }
 
     fn writeFailure(c: *Connection, io: Io, id: ?wire.Id, code: wire.Code, message: []const u8) error{ WriteFailed, Canceled }!void {
@@ -742,8 +837,14 @@ const Job = struct {
 pub const Channel = struct {
     gpa: Allocator,
     in: ReadEnd,
-    /// Private: where messages go, one at a time.
-    writing: aegis.BlockingGuarded(Writing),
+    /// Private: where messages go, a line each.
+    lines: Out.Lines,
+    /// Private: the turn to write, which `lines` and `messages` belong to:
+    /// one message at a time.
+    turn: Io.Semaphore = .{ .permits = 1 },
+    messages: Outgoing = .{},
+    /// Private: set by `end`: no message is begun after.
+    ended: aegis.Signal(void) = .{},
     /// Private: the requests waiting for their answers.
     waiting: aegis.BlockingGuarded(Waiting) = .init(.{}),
     /// Private: the task reading the server's output.
@@ -752,11 +853,9 @@ pub const Channel = struct {
     /// Private: the channel as a client's transport (`transport`).
     transporting: Client.Transport = .{ .vtable = &.{ .request = request, .notify = notify, .opened = opened } },
 
-    const Writing = struct {
-        out: WriteEnd,
-        /// Set by `end`: nothing more is written.
-        ended: bool = false,
-    };
+    /// How long a server has to take the notice that a request is given up,
+    /// before the request ends without it.
+    const notice_wait: Client.Duration = .literal("1s");
 
     const Waiting = struct {
         list: std.ArrayList(*Waiter) = .empty,
@@ -780,7 +879,7 @@ pub const Channel = struct {
     };
 
     pub fn init(gpa: Allocator, in: ReadEnd, out: WriteEnd) Channel {
-        return .{ .gpa = gpa, .in = in, .writing = .init(.{ .out = out }) };
+        return .{ .gpa = gpa, .in = in, .lines = .{ .end = out } };
     }
 
     /// Starts reading the server's output, for `client`'s requests, each
@@ -794,16 +893,31 @@ pub const Channel = struct {
     pub fn deinit(ch: *Channel, io: Io) void {
         ch.reading.cancel(io);
         ch.waiting.teardown().list.deinit(ch.gpa);
+        ch.messages.deinit(ch.gpa);
     }
 
     /// Writes nothing more: what is sent from now on fails `Closed`, so the
     /// caller may close what `out` writes to (the server's input, which is
     /// how a stdio server is told to end) while the answers already asked
-    /// for are still read.
+    /// for are still read. It waits for the message being written: for one
+    /// that may never be, `endWithin`.
     pub fn end(ch: *Channel, io: Io) void {
-        var held = ch.writing.acquireUncancelable(io);
-        defer held.deinit(io);
-        held.value().ended = true;
+        _ = ch.ended.set(io, {});
+        ch.turn.waitUncancelable(io);
+        ch.turn.post(io);
+    }
+
+    /// As `end`, waiting until `timeout` at most. False: a message is still
+    /// being written, to a server that does not read it, and what `out`
+    /// writes to is not the caller's to close yet; no other is begun. Not a
+    /// cancelation point.
+    pub fn endWithin(ch: *Channel, io: Io, timeout: Io.Timeout) bool {
+        _ = ch.ended.set(io, {});
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
+        ch.turn.waitTimeout(io, timeout) catch return false;
+        ch.turn.post(io);
+        return true;
     }
 
     /// The channel as a client's transport, for as long as the channel
@@ -814,6 +928,10 @@ pub const Channel = struct {
 
     fn request(t: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Exchange) Client.RequestError![]const u8 {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
+        // The request's time covers its sending, its wait for its turn
+        // included.
+        const timeout: Io.Timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } };
+        const deadline = timeout.toDeadline(io);
         var waiter: Waiter = .{ .id = exchange.id };
         {
             var held = try ch.waiting.acquire(io);
@@ -831,16 +949,17 @@ pub const Channel = struct {
                 .closed, .out_of_memory => {},
             };
         }
-        try ch.write(io, exchange.message);
-        const got = waiter.answer.waitTimeout(io, .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } }) catch |err| {
-            // Canceled or out of time: the server is told, and stops. A
-            // cancel of this task while it is told is the request's end.
-            ch.writeLine(io, exchange.id, writeCancelled) catch |write_err| switch (write_err) {
-                error.Canceled => return error.Canceled,
-                // The server's input is gone: it is told nothing, and the
-                // request ends either way.
-                error.Closed => {},
-            };
+        var notice_buffer: [256]u8 = undefined;
+        const notice = cancelNotice(&notice_buffer, exchange.id);
+        var sending = try io.concurrent(sendRequest, .{ ch, io, &waiter, exchange.message, notice });
+        // Answered before it was read whole: the rest is written with the
+        // next message.
+        defer sending.cancel(io) catch {};
+        const got = waiter.answer.waitTimeout(io, deadline) catch |err| {
+            // Canceled or out of time: the server is told, and stops. One it
+            // has not read whole is stopped partway, and the notice goes
+            // after the rest of it.
+            if (sending.cancel(io)) |_| try ch.tell(io, notice) else |_| {}
             return switch (err) {
                 error.Canceled => error.Canceled,
                 error.Timeout => error.TimedOut,
@@ -854,33 +973,61 @@ pub const Channel = struct {
         };
     }
 
-    /// `notifications/cancelled` for the request `id`.
+    /// Writes a request, on a task of its own: the task that waits for its
+    /// answer gives up on a server that does not read it.
+    fn sendRequest(ch: *Channel, io: Io, waiter: *Waiter, message: []const u8, notice: []const u8) error{ Closed, Canceled }!void {
+        ch.write(io, message, notice) catch |err| {
+            // Nothing answers what the server cannot read.
+            if (err == error.Closed) ch.settle(io, waiter, .closed);
+            return err;
+        };
+    }
+
+    /// Sends `notice`, waiting `notice_wait` at most. `Canceled`: the
+    /// request's task was, which is the request's end.
+    fn tell(ch: *Channel, io: Io, notice: []const u8) Io.Cancelable!void {
+        if (notice.len == 0) return;
+        var told: aegis.Signal(void) = .{};
+        // With no task for it the server is told nothing, and the request
+        // ends either way.
+        var telling = io.concurrent(sendNotice, .{ ch, io, notice, &told }) catch return;
+        defer telling.cancel(io);
+        _ = told.waitTimeout(io, .{ .duration = .{ .raw = notice_wait.toIoDuration(), .clock = .awake } }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Timeout => {},
+        };
+    }
+
+    fn sendNotice(ch: *Channel, io: Io, notice: []const u8, told: *aegis.Signal(void)) void {
+        // The server's input is gone, or it takes too long to read: the
+        // request ends either way.
+        ch.write(io, notice, "") catch {};
+        aegis.assert.invariant(told.set(io, {}), "one task sends the notice");
+    }
+
+    /// `notifications/cancelled` for the request `id`; empty for an id too
+    /// long for `buffer`, which the client gives none.
+    fn cancelNotice(buffer: []u8, id: wire.Id) []const u8 {
+        var w: Io.Writer = .fixed(buffer);
+        writeCancelled(&w, id) catch return "";
+        return w.buffered();
+    }
+
     fn writeCancelled(w: *Io.Writer, id: wire.Id) Io.Writer.Error!void {
         try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":");
         try id.write(w);
         try w.writeAll("}}");
     }
 
-    /// `Closed`: the channel was ended, or the server's input broke.
-    /// `Canceled`: the writing task was.
-    fn write(ch: *Channel, io: Io, message: []const u8) error{ Closed, Canceled }!void {
-        return ch.writeLine(io, message, Io.Writer.writeAll);
-    }
-
-    /// A line `body` writes from `content`, whole: as `write`.
-    fn writeLine(ch: *Channel, io: Io, content: anytype, comptime body: fn (*Io.Writer, @TypeOf(content)) Io.Writer.Error!void) error{ Closed, Canceled }!void {
-        var held = ch.writing.acquireUncancelable(io);
-        defer held.deinit(io);
-        const w = held.value();
-        if (w.ended) return error.Closed;
-        const out = w.out.writer();
-        body(out, content) catch return closed(w.out);
-        out.writeByte('\n') catch return closed(w.out);
-        out.flush() catch return closed(w.out);
-    }
-
-    fn closed(out: WriteEnd) error{ Closed, Canceled } {
-        return switch (out.settle(error.WriteFailed)) {
+    /// Writes `message`, a line, whole: one its task is canceled in is
+    /// finished by the next to write, and `after` follows it. `Closed`: the
+    /// channel was ended, or the server's input broke. `Canceled`: the
+    /// writing task was.
+    fn write(ch: *Channel, io: Io, message: []const u8, after: []const u8) error{ Closed, Canceled }!void {
+        try ch.turn.wait(io);
+        defer ch.turn.post(io);
+        if (ch.ended.get() != null) return error.Closed;
+        ch.messages.send(ch.gpa, &ch.lines.out, message, after) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
             error.WriteFailed => error.Closed,
         };
@@ -888,10 +1035,19 @@ pub const Channel = struct {
 
     fn notify(t: *Client.Transport, io: Io, message: []const u8) Client.RequestError!void {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
-        return ch.write(io, message);
+        return ch.write(io, message, "");
     }
 
     fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}
+
+    /// Ends the wait of `waiter` with `how`, unless its answer came first.
+    fn settle(ch: *Channel, io: Io, waiter: *Waiter, how: Answered) void {
+        var held = ch.waiting.acquireUncancelable(io);
+        defer held.deinit(io);
+        if (waiter.answer.get() == null) {
+            aegis.assert.invariant(waiter.answer.set(io, how), "an answer is set under the waiting list's lock, checked unset here");
+        }
+    }
 
     fn retire(ch: *Channel, io: Io, waiter: *Waiter) void {
         var held = ch.waiting.acquireUncancelable(io);
@@ -981,7 +1137,7 @@ pub const Channel = struct {
             },
         };
         const answer = (try replies.message()) orelse return;
-        ch.write(io, answer) catch |err| switch (err) {
+        ch.write(io, answer, "") catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             // The server's input broke: its output's end is read next.
             error.Closed => {},

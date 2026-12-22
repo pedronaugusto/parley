@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Over stdio a request's `timeout` covers its sending: a server that reads nothing times it out, and any behind it. A message is always written whole: one stopped partway by a cancel, a client's request or a server's log line, is finished by the next to write, and a request's cancel notice follows it.
 - A URL elicitation asked on a session carries the `elicitationId` 2025-11-25 requires, one of its own for each.
 - A session keeps nothing of an `initialize` it refuses.
 - A session is the principal's who opened it (HTTP with an `Access`): its handlers and the server's filter see them in `Call.context.principal`, on Streamable HTTP and on HTTP+SSE. A request on the session from anyone else, its stream and its DELETE among them, is answered as one naming no session (404).

@@ -44,14 +44,17 @@ fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!u
 
 fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
     const p: *Pipe = @alignCast(@fieldParentPtr("writer", w));
-    p.queue.putAll(p.io, w.buffered()) catch return error.WriteFailed;
-    w.end = 0;
-    var n: usize = 0;
-    for (data[0 .. data.len - 1]) |d| {
-        p.queue.putAll(p.io, d) catch return error.WriteFailed;
-        n += d.len;
-    }
-    const last = data[data.len - 1];
-    for (0..splat) |_| p.queue.putAll(p.io, last) catch return error.WriteFailed;
-    return n + last.len * splat;
+    return p.fill(w, data, splat);
+}
+
+/// A writer's drain into the pipe: as much as there is room for of the first
+/// bytes `w` has to write, waiting for room for one. As a file's, it counts
+/// what it took, so a write stopped by a cancel can go on.
+pub fn fill(p: *Pipe, w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+    const next: []const u8 = if (w.end != 0) w.buffered() else for (data[0 .. data.len - 1]) |d| {
+        if (d.len != 0) break d;
+    } else if (splat != 0) data[data.len - 1] else "";
+    if (next.len == 0) return 0;
+    const n = p.queue.put(p.io, next, 1) catch return error.WriteFailed;
+    return w.consume(n);
 }

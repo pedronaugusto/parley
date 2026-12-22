@@ -417,6 +417,59 @@ fn reporting(call: *Call) Call.Error!parley.ToolResult {
     return .ofText("reported");
 }
 
+/// Logs a message longer than the pipe it goes to, and says when it is done.
+const Wordy = struct {
+    var left: std.atomic.Value(bool) = .init(false);
+    const text: [4096]u8 = @splat('w');
+
+    fn handle(call: *Call) Call.Error!parley.ToolResult {
+        defer left.store(true, .release);
+        try call.log(.info, null, @as([]const u8, &text));
+        return .ofText("logged");
+    }
+};
+
+/// The next line in the pipe, however long, on `arena`.
+fn nextLine(pipe: *Pipe, arena: std.mem.Allocator) ![]const u8 {
+    var line: std.Io.Writer.Allocating = .init(arena);
+    _ = try pipe.reader.streamDelimiter(&line.writer, '\n');
+    pipe.reader.toss(1);
+    return line.written();
+}
+
+fn serveOver(io: std.Io, server: *parley.Server, in: *Pipe, out: *Pipe) stdio.ServeError!void {
+    defer out.close();
+    return serveOn(io, server, &in.reader, &out.writer);
+}
+
+test "a request canceled partway through its message: the client reads the message whole, and the next answer after it" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "wordy" }, Wordy.handle);
+    Wordy.left.store(false, .release);
+    var storage: [2][1024]u8 = undefined;
+    var buffers: [3][1024]u8 = undefined;
+    var in: Pipe = .init(io, &storage[0], &buffers[0], &.{});
+    var out: Pipe = .init(io, storage[1][0..64], buffers[1][0..64], buffers[2][0..64]);
+    var serving = try io.concurrent(serveOver, .{ io, &server, &in, &out });
+    defer if (serving.cancel(io)) |_| {} else |_| {};
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"wordy\",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/logLevel\":\"info\"}}}\n");
+    // The message is partway out, the pipe full.
+    _ = try out.reader.peekByte();
+    try in.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n");
+    try until(&Wordy.left);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{" ++ meta ++ "}}\n");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const logged = try nextLine(&out, arena.allocator());
+    try testing.expect(std.mem.startsWith(u8, logged, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\""));
+    try testing.expect(std.mem.endsWith(u8, logged, "ww\"}}"));
+    try testing.expect(std.mem.startsWith(u8, try nextLine(&out, arena.allocator()), "{\"jsonrpc\":\"2.0\",\"id\":2,"));
+    in.close();
+    try serving.await(io);
+}
+
 /// Says it ran.
 const Ran = struct {
     var ran: std.atomic.Value(bool) = .init(false);

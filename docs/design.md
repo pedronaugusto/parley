@@ -115,7 +115,10 @@ past it is answered as an internal error instead).
 
 **stdio.** One message a line. Each request is a task of its own: a long tool
 holds up nothing behind it, and `notifications/cancelled` cancels its task,
-after which nothing more is written for it. A line past the message limit
+after which nothing more is written for it. A message stopped partway, its
+task canceled, is finished by the next to write, so a line is always whole. A
+client's request sends on a task of its own: its time covers the sending, and
+a server that reads nothing holds up no caller past it. A line past the message limit
 is refused and the next one read. At the end of input the requests read are
 answered and the streams ended.
 
