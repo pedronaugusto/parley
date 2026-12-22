@@ -334,7 +334,8 @@ pub const Connection = struct {
         if (wire.isBatch(job.line)) if (c.session) |session| if (session.revision(io).batches()) return c.dispatchBatch(io, job, session);
         var fault: wire.Fault = .{};
         const message = wire.decode(job.arena.allocator(), job.line, .{ .fault = &fault, .limits = c.server.jsonLimits() }) catch |err| {
-            job.destroy();
+            // The id the refusal names is the job's.
+            defer job.destroy();
             return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.Malformed, error.Invalid => c.writeFailure(io, fault.id, fault.code, fault.reason),
@@ -352,7 +353,8 @@ pub const Connection = struct {
                 // Which era answers it is decided here, in reading order.
                 job.session = if (c.session) |session| (if (sessionEra(job)) session else null) else null;
                 if (!try c.admit(io, job)) {
-                    job.destroy();
+                    // The id the refusal names is the job's.
+                    defer job.destroy();
                     return c.writeFailure(io, request.id, .internal_error, "the server is answering as many requests as it takes at once");
                 }
                 // What sets the session's state (the handshake, the log
@@ -397,7 +399,7 @@ pub const Connection = struct {
     fn dispatchBatch(c: *Connection, io: Io, job: *Job, session: *compat.Session) ServeError!void {
         var fault: wire.Fault = .{};
         const elements = wire.decodeBatch(job.arena.allocator(), job.line, .{ .fault = &fault, .limits = c.server.jsonLimits() }) catch |err| {
-            job.destroy();
+            defer job.destroy();
             return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.Malformed, error.Invalid => c.writeFailure(io, fault.id, fault.code, fault.reason),

@@ -93,6 +93,24 @@ test "a line past the limit is refused and the next one read" {
     try testing.expect(std.mem.find(u8, answerTo(lines, "\"id\":2,").?, "\"tools\":[") != null);
 }
 
+test "a refusal names the request's own id, a string as a number" {
+    var server = try newServer(testing.io);
+    defer server.deinit(testing.io);
+    const input =
+        \\{"jsonrpc":"1.0","id":"the first request","method":"ping"}
+        \\{"jsonrpc":"2.0","id":"the second request","method":"ping"}
+        \\
+    ;
+    var in: std.Io.Reader = .fixed(input);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    // No request is admitted: the second is refused as busy.
+    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{ .max_in_flight = 0 });
+    var lines = std.mem.splitScalar(u8, out.written(), '\n');
+    try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":\"the first request\",\"error\":{\"code\":-32600,");
+    try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":\"the second request\",\"error\":{\"code\":-32603,");
+}
+
 test "an answer past the limit is refused, not written" {
     var server = try newServer(testing.io);
     defer server.deinit(testing.io);
