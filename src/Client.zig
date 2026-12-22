@@ -696,7 +696,8 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
     var counted = false;
     while (each.next() catch return error.Protocol) |m| {
         if (given) |g| {
-            const key = strand.json.parseLeaky([]const u8, arena, object[m.start .. m.value_start - 1], .{}, .{ .limits = c.jsonLimits() }) catch return error.Protocol;
+            // Unescaped, a name is no longer than as written.
+            const key = m.nameInto(try arena.alloc(u8, m.name.len)) catch aegis.assert.never("a buffer as long as a name holds it unescaped");
             if (g.has(key)) continue;
             if (!counted) {
                 counted = true;

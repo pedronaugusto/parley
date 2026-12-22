@@ -108,6 +108,13 @@ pub const Task = struct {
         aegis.assert.invariant(t.cancel.set(io, {}), "a task's cancel is set by its first stop alone, under the table's lock");
     }
 
+    /// The task changed at `at`. Two changes are never at one time, however
+    /// close they come: a client tells a round of input from the one before
+    /// by it.
+    fn touch(t: *Task, at: Instant) void {
+        t.updated = if (at.compare(t.updated) == .gt) at else t.updated.saturatingAdd(.fromRaw(1));
+    }
+
     /// Whether the task was asked to stop.
     pub fn stopping(t: *const Task) bool {
         return t.cancel.get() != null;
@@ -257,7 +264,7 @@ pub const Table = struct {
         }
         try t.keepState(h, task, state);
         _ = task.lifecycle.step(.ask) catch aegis.assert.never("a round runs only while its task is working");
-        task.updated = at;
+        task.touch(at);
     }
 
     /// Keeps `state` for the next round, replacing the one before.
@@ -299,14 +306,14 @@ pub const Table = struct {
         w.writeByte('}') catch return error.OutOfMemory;
         task.clearAnswers(t.gpa);
         _ = task.lifecycle.step(.@"resume") catch aegis.assert.never("the task's input was required, checked above under the table's lock");
-        task.updated = at;
+        task.touch(at);
         return out.written();
     }
 
     pub fn complete(t: *Table, _: *Held, task: *Task, at: Instant, result: []const u8) Allocator.Error!void {
         task.outcome = try t.gpa.dupe(u8, result);
         _ = task.lifecycle.step(.complete) catch aegis.assert.never("a round runs only while its task is working");
-        task.updated = at;
+        task.touch(at);
     }
 
     /// Fails with `failure`, a JSON-RPC error object, and its message.
@@ -319,7 +326,7 @@ pub const Table = struct {
         task.message = text;
         task.outcome = owned;
         _ = task.lifecycle.step(.fail) catch aegis.assert.never("a task not ended fails, checked above under the table's lock");
-        task.updated = at;
+        task.touch(at);
     }
 
     /// Fails for want of memory, as a JSON-RPC internal error: nothing is
@@ -333,7 +340,7 @@ pub const Table = struct {
         task.outcome = "{\"code\":-32603,\"message\":\"out of memory\"}";
         task.failed_for_memory = true;
         _ = task.lifecycle.step(.fail) catch aegis.assert.never("a task not ended fails, checked above under the table's lock");
-        task.updated = at;
+        task.touch(at);
     }
 
     pub fn cancelled(t: *Table, _: *Held, task: *Task, at: Instant, message: []const u8) Allocator.Error!void {
@@ -342,7 +349,7 @@ pub const Table = struct {
         if (task.message) |old| t.gpa.free(old);
         task.message = owned;
         _ = task.lifecycle.step(.cancel) catch aegis.assert.never("a task not ended is cancelled, checked above under the table's lock");
-        task.updated = at;
+        task.touch(at);
     }
 };
 
