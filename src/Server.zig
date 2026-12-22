@@ -934,6 +934,18 @@ pub fn mayRead(s: *Server, io: Io, context: *const Context, uri: []const u8) Io.
     return s.admitted(context, .resources, uri);
 }
 
+/// Whether the filter lets the request complete a resource's `reference`: a
+/// template, named as it was added, or a URI.
+fn mayComplete(s: *Server, io: Io, context: *const Context, reference: []const u8) Io.Cancelable!bool {
+    if (s.options.filter == null) return true;
+    {
+        var held = try s.lists.acquire(io);
+        defer held.deinit(io);
+        for (held.value().templates.items) |t| if (std.mem.eql(u8, t.uri_template, reference)) return s.admitted(context, .templates, reference);
+    }
+    return s.mayRead(io, context, reference);
+}
+
 fn parseParams(s: *const Server, comptime T: type, arena: Allocator, params: ?[]const u8) Allocator.Error!?T {
     return strand.json.parseLeaky(T, arena, params orelse "{}", types.accept, types.readOptions(s.jsonLimits())) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
@@ -1828,7 +1840,7 @@ fn complete(s: *Server, io: Io, arena: Allocator, request: wire.Request, context
     const p = try s.parseParams(types.CompleteParams, arena, request.params) orelse return failure(.invalid_params, "params are not what the schema says");
     const admits = switch (p.ref) {
         .prompt => |prompt| s.admitted(context, .prompts, prompt.name),
-        .resource => |resource| try s.mayRead(io, context, resource.uri),
+        .resource => |resource| try s.mayComplete(io, context, resource.uri),
     };
     if (!admits) return failure(.invalid_params, "nothing to complete there");
     var call = s.newCall(io, arena, request, context, sink, .{ .responses = null, .state = null });

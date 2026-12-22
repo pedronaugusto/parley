@@ -328,6 +328,9 @@ test "what the filter hides is not watched and completes nothing, over a session
     var completer: parley.Server.Completer = .{ .completeFn = completeAny };
     server.setCompleter(&completer);
     var reader: parley.ReadHandler = .{ .readFn = readNothing };
+    // Describes the text of the template after it, which is asked about by its own.
+    try server.addTemplate(io, .{ .uri_template = "{+book}/page", .name = "pages" }, &reader);
+    try server.addTemplate(io, .{ .uri_template = "secret/{name}/page", .name = "secret pages" }, &reader);
     try server.addTemplate(io, .{ .uri_template = "secret-{id}://plan", .name = "plans" }, &reader);
     const input =
         \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}
@@ -337,6 +340,8 @@ test "what the filter hides is not watched and completes nothing, over a session
         \\{"jsonrpc":"2.0","id":5,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"secret"},"argument":{"name":"a","value":""}}}
         \\{"jsonrpc":"2.0","id":6,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"secret-{id}://plan"},"argument":{"name":"id","value":""}}}
         \\{"jsonrpc":"2.0","id":7,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"open"},"argument":{"name":"a","value":""}}}
+        \\{"jsonrpc":"2.0","id":8,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"secret/{name}/page"},"argument":{"name":"name","value":""}}}
+        \\{"jsonrpc":"2.0","id":9,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"{+book}/page"},"argument":{"name":"book","value":""}}}
         \\
     ;
     var in: std.Io.Reader = .fixed(input);
@@ -347,6 +352,7 @@ test "what the filter hides is not watched and completes nothing, over a session
     for ([_][2][]const u8{
         .{ "\"id\":2,", "\"code\":-32002" }, .{ "\"id\":3,", "\"code\":-32002" }, .{ "\"id\":4,", "\"result\":{}" },
         .{ "\"id\":5,", "\"code\":-32602" }, .{ "\"id\":6,", "\"code\":-32602" }, .{ "\"id\":7,", "\"found\"" },
+        .{ "\"id\":8,", "\"code\":-32602" }, .{ "\"id\":9,", "\"found\"" },
     }) |case| try expectContains(answerTo(lines, case[0]).?, case[1]);
 }
 
