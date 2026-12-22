@@ -221,6 +221,44 @@ test "arguments a tool cannot take, and a tool's own error, are errors the model
     try expectContains(unknown, "\"error\":{\"code\":-32602,\"message\":\"Unknown tool: nope\"}");
 }
 
+/// What a handler gives that no JSON message can hold.
+const not_utf8 = "caf\xe9";
+
+fn latin(call: *Call, args: struct { as: enum { text, log, progress, question } }) Call.Error!parley.ToolResult {
+    switch (args.as) {
+        .text => return .ofText(not_utf8),
+        .log => try call.log(.@"error", null, @as([]const u8, not_utf8)),
+        .progress => try call.progress(1, null, not_utf8),
+        .question => {
+            _ = try call.elicit("q", .{ .form = .{ .message = not_utf8, .requested_schema = .{ .bytes = "{\"type\":\"object\"}" } } });
+            return error.InputRequired;
+        },
+    }
+    return .ofText("sent");
+}
+
+test "what a handler gives that is not JSON is an internal error of its own, not a want of memory" {
+    const io = testing.io;
+    var s = try newServer(io);
+    defer s.deinit(io);
+    try s.addTool(io, .{ .name = "latin" }, latin);
+    var recorder: Recorder = .{ .gpa = testing.allocator };
+    defer recorder.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const asked =
+        \\"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}},"io.modelcontextprotocol/logLevel":"debug","progressToken":1}
+    ;
+    for ([_][]const u8{ "text", "log", "progress", "question" }) |as| {
+        const params = try a.print("{{\"name\":\"latin\",\"arguments\":{{\"as\":\"{s}\"}},{s}}}", .{ as, asked });
+        const reply = try s.serve(io, a, .{ .id = .{ .integer = 1 }, .method = "tools/call", .params = params }, null, recorder.sink());
+        try expect.equal(parley.wire.Code.internal_error, reply.failure.code);
+        try testing.expect(std.mem.find(u8, reply.failure.message, "memory") == null);
+    }
+    try expect.equal(@as(usize, 0), recorder.messages.items.len);
+}
+
 test "input across rounds: asked, retried with the answer and the sealed state, completed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

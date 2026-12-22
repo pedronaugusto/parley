@@ -66,6 +66,37 @@ fn protocolError(call: *Call) Call.Error!parley.ToolResult {
     return error.HandlerFailed;
 }
 
+/// Answers a task with text no JSON message can hold.
+fn notUtf8(call: *Call) Call.Error!parley.ToolResult {
+    _ = try call.runAsTask();
+    return .ofText("caf\xe9");
+}
+
+/// Answers a task with more than the server's message limit.
+fn tooLong(call: *Call) Call.Error!parley.ToolResult {
+    _ = try call.runAsTask();
+    const text = try call.arena.alloc(u8, 8192);
+    @memset(text, 'x');
+    return .ofText(text);
+}
+
+test "a task whose answer cannot be written fails, saying why" {
+    var s = try newServer(testing.io);
+    defer s.deinit(testing.io);
+    s.options.limits.message = .literal("4KiB");
+    try s.addTool(testing.io, .{ .name = "not_utf8", .task = .optional }, notUtf8);
+    try s.addTool(testing.io, .{ .name = "too_long", .task = .optional }, tooLong);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{ .{ "not_utf8", "not UTF-8" }, .{ "too_long", "message limit" } }) |case| {
+        const created = try ask(&s, a, "tools/call", try a.print("\"name\":\"{s}\"", .{case[0]}), true);
+        const ended = try poll(&s, a, try field(a, created, "taskId"), "failed");
+        try testing.expectEqualStrings("failed", try field(a, ended, "status"));
+        try testing.expect(std.mem.find(u8, ended, case[1]) != null);
+    }
+}
+
 fn newServer(io: Io) !Server {
     var s = try Server.init(testing.allocator, io, .{ .info = .{ .name = "tasks", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .literal("10ms") } });
     errdefer s.deinit(io);

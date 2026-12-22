@@ -81,7 +81,9 @@ pub const Error = error{
     /// What the request names does not exist (a resource's URI).
     NotFound,
     /// A prompt's or a resource's handler failed with an error of its own,
-    /// answered as an internal error that does not name it.
+    /// or a handler's notification is not JSON a message can hold (text that
+    /// is not UTF-8, or past the message limit): answered as an internal
+    /// error that does not name it.
     HandlerFailed,
 };
 
@@ -178,7 +180,7 @@ pub fn progress(call: *Call, done: f64, total: ?f64, message: ?[]const u8) Error
     call.progress_sent = done;
     var out: std.Io.Writer.Allocating = .init(call.arena);
     const Params = struct { progressToken: types.Token, progress: f64, total: ?f64, message: ?[]const u8 };
-    writeNotification(&out.writer, call.limits, "notifications/progress", Params{ .progressToken = token, .progress = done, .total = total, .message = message }) catch return error.OutOfMemory;
+    writeNotification(&out.writer, call.limits, "notifications/progress", Params{ .progressToken = token, .progress = done, .total = total, .message = message }) catch |err| return unwritten(err);
     try call.sink.send(call.io, out.written());
 }
 
@@ -189,8 +191,15 @@ pub fn log(call: *Call, level: types.LoggingLevel, logger: ?[]const u8, data: an
     if (!level.reaches(minimum)) return;
     var out: std.Io.Writer.Allocating = .init(call.arena);
     const Params = struct { level: types.LoggingLevel, logger: ?[]const u8, data: @TypeOf(data) };
-    writeNotification(&out.writer, call.limits, "notifications/message", Params{ .level = level, .logger = logger, .data = data }) catch return error.OutOfMemory;
+    writeNotification(&out.writer, call.limits, "notifications/message", Params{ .level = level, .logger = logger, .data = data }) catch |err| return unwritten(err);
     try call.sink.send(call.io, out.written());
+}
+
+fn unwritten(err: anytype) Error {
+    return switch (err) {
+        error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
+        else => error.HandlerFailed,
+    };
 }
 
 fn writeNotification(w: *std.Io.Writer, limits: strand.core.Limits, method: []const u8, params: anytype) !void {

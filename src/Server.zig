@@ -636,11 +636,24 @@ pub const Failure = struct {
 /// ended by its client.
 pub const HandleError = error{ Canceled, Closed, OutOfMemory };
 
-/// Building an answer: `TooLong` when it is past the message limit, which
-/// `handle` answers as an internal error rather than write it.
-const BuildError = HandleError || error{TooLong};
+/// Building an answer: `TooLong` when it is past the message limit,
+/// `NotJson` when what the application gave cannot be written as JSON; both
+/// `handle` answers as an internal error that says so.
+const BuildError = HandleError || error{ TooLong, NotJson };
 
 const too_long = "the answer is longer than the server's message limit";
+const not_json = "the answer is not JSON: text in it is not UTF-8, or a raw value does not read";
+
+/// Why strand refused to write a value of the application's.
+fn unwritten(err: anytype) BuildError {
+    return switch (err) {
+        error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
+        // strand's limits are the message limit's (`wire.limitsFor`): a
+        // value past one is an answer past it.
+        error.InputLimit, error.OutputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => error.TooLong,
+        else => error.NotJson,
+    };
+}
 
 /// Answers a 2026-07-28 request: its context is read from its `_meta`, and
 /// one that lacks what every request must carry, or names a version this
@@ -695,6 +708,7 @@ fn failure(code: wire.Code, message: []const u8) Reply {
 pub fn handle(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) HandleError!Reply {
     return s.route(io, arena, request, context, sink) catch |err| switch (err) {
         error.TooLong => failure(.internal_error, too_long),
+        error.NotJson => failure(.internal_error, not_json),
         error.Canceled, error.Closed, error.OutOfMemory => |e| e,
     };
 }
@@ -787,15 +801,7 @@ const Result = struct {
     }
 
     fn value(r: *Result, v: anytype) BuildError!void {
-        strand.json.write(r.w(), v, types.writeOptions(r.limits)) catch |err| return switch (err) {
-            error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
-            // strand's limits are the message limit's (`wire.limitsFor`): a
-            // value past one is an answer past it.
-            error.InputLimit, error.OutputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => error.TooLong,
-            // A value a handler built that is not JSON (text that is not
-            // UTF-8): the result cannot be written.
-            else => error.OutOfMemory,
-        };
+        strand.json.write(r.w(), v, types.writeOptions(r.limits)) catch |err| return unwritten(err);
     }
 
     /// Before a member: the object's brace (and `resultType`), or a comma.
@@ -1003,6 +1009,11 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, method: []co
     if (call.pending.items.len == 0 and call.state_out == null)
         return failure(.internal_error, "the handler asked for input without asking for any");
     if (call.pending.items.len > s.options.limits.input_requests) return failure(.internal_error, "the handler asked for more input than the server allows at once");
+    // Written once here, where one that cannot be is refused: the transport
+    // writes them in its own form.
+    var buffer: [256]u8 = undefined;
+    var tried: Writer.Discarding = .init(&buffer);
+    for (call.pending.items) |p| strand.json.write(&tried.writer, p.request, types.writeOptions(s.jsonLimits())) catch |err| return unwritten(err);
     var sealed: ?[]const u8 = null;
     if (call.state_out) |payload| {
         const size: aegis.units.Bytes(u32) = .fromRaw(std.math.cast(u32, payload.len) orelse std.math.maxInt(u32));
@@ -1450,7 +1461,10 @@ fn recordOutcome(s: *Server, table: *tasks.Table, h: *tasks.Table.Held, run: *Ru
             const asked = try a.alloc(tasks.Asked, call.pending.items.len);
             for (asked, call.pending.items) |*x, pending| {
                 var out: Writer.Allocating = .init(a);
-                strand.json.write(&out.writer, pending.request, types.writeOptions(s.jsonLimits())) catch return error.OutOfMemory;
+                strand.json.write(&out.writer, pending.request, types.writeOptions(s.jsonLimits())) catch |failed| {
+                    try failUnwritten(table, h, task, at, unwritten(failed));
+                    return false;
+                };
                 x.* = .{ .key = pending.key, .request = out.written() };
             }
             try table.ask(h, task, at, asked, call.state_out);
@@ -1460,6 +1474,7 @@ fn recordOutcome(s: *Server, table: *tasks.Table, h: *tasks.Table.Held, run: *Ru
             const reply = s.outcome(io, a, &run.call, e, "tools/call", "") catch |failed| switch (failed) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.TooLong => failure(.internal_error, too_long),
+                error.NotJson => failure(.internal_error, not_json),
                 error.Canceled => unreachable, // unreachable: only `error.InputRequired` waits, handled above
                 error.Closed => unreachable, // unreachable: `error.Closed` is handled above
             };
@@ -1474,9 +1489,23 @@ fn recordOutcome(s: *Server, table: *tasks.Table, h: *tasks.Table.Held, run: *Ru
             return false;
         },
     };
-    const body = Content.body(s, a, .@"2026-07-28", .{ .tool = .{ .result = result, .identify = false } }) catch return error.OutOfMemory;
+    const body = Content.body(s, a, .@"2026-07-28", .{ .tool = .{ .result = result, .identify = false } }) catch |err| {
+        try failUnwritten(table, h, task, at, err);
+        return false;
+    };
     try table.complete(h, task, at, try body.whole(a));
     return false;
+}
+
+/// Ends `task` failed, what its handler gave having not been written for
+/// `err`; `OutOfMemory` is the caller's.
+fn failUnwritten(table: *tasks.Table, h: *tasks.Table.Held, task: *tasks.Task, at: tasks.Instant, err: BuildError) Allocator.Error!void {
+    switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooLong => try table.fail(h, task, at, "{\"code\":-32603,\"message\":\"" ++ too_long ++ "\"}", too_long),
+        error.NotJson => try table.fail(h, task, at, "{\"code\":-32603,\"message\":\"" ++ not_json ++ "\"}", not_json),
+        error.Canceled, error.Closed => unreachable, // unreachable: writing a value waits on nothing and has no stream
+    }
 }
 
 /// Starts a round of `task`'s handler with `responses` (its `inputResponses`)
