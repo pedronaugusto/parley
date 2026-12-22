@@ -1214,7 +1214,7 @@ pub const Channel = struct {
         var replies: Client.Replies = .init(arena, bytes);
         for (elements) |element| if (element.read == .message and element.read.message == .request) switch (by) {
             .client => {
-                var exchange: Client.Exchange = .{ .id = .{ .integer = 0 }, .method = "", .message = "", .revision = client.revision, .timeout = .fromRaw(0), .client = client };
+                var exchange: Client.Exchange = .{ .id = .{ .integer = 0 }, .method = "", .message = "", .revision = client.revision, .timeout = .zero, .client = client };
                 try replies.add(try exchange.inbound(io, arena, element.read.message));
             },
             .busy => {
