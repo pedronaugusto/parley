@@ -59,7 +59,7 @@ test "Codex 0.160.0's session, as it sent it: initialize 2025-06-18, list, call"
     var in: std.Io.Reader = .fixed(@embedFile("testing/captures/codex-0.160.0.jsonl"));
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     const init = answerTo(lines, "\"id\":0,").?;
     try expectContains(init, "\"protocolVersion\":\"2025-06-18\",\"capabilities\":{");
@@ -95,7 +95,7 @@ test "Claude Code 2.1.302's probe is answered modern, and it stays modern" {
     var in: std.Io.Reader = .fixed(modern.items);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const discovered = answerTo(out.written(), "server-discover-probe-1").?;
     try expectContains(discovered, "\"supportedVersions\":[\"2026-07-28\"");
 }
@@ -118,7 +118,7 @@ test "the session's own methods: ping, the log level, subscriptions; requests be
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     try expectContains(answerTo(lines, "\"id\":1,").?, "-32602");
     try expectContains(answerTo(lines, "\"id\":3,").?, "\"result\":{}");
@@ -162,7 +162,7 @@ test "2025-03-26 and 2024-11-05 are answered as asked, and a later session's han
         var in: std.Io.Reader = .fixed(input.items);
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
-        try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+        try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
         const lines = out.written();
         var want: [64]u8 = undefined;
         try expectContains(answerTo(lines, "\"id\":1,").?, try std.mem.print(&want, "\"protocolVersion\":\"{s}\"", .{version}));
@@ -184,7 +184,7 @@ test "a 2025-03-26 session takes a batch: one array of its requests' answers, it
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     var lines: std.ArrayList([]const u8) = .empty;
     defer lines.deinit(testing.allocator);
     var it = std.mem.splitScalar(u8, out.written(), '\n');
@@ -231,7 +231,7 @@ test "a batch is refused whole on a session whose revision removed them, and bef
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     try expect.equal(@as(usize, 3), std.mem.count(u8, lines, "\n"));
     try expect.equal(@as(usize, 2), std.mem.count(u8, lines, "a batch, where one message was asked for"));
@@ -265,14 +265,14 @@ test "a session whose list changes have no task to go out on is refused, where i
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try expect.failure(error.ConcurrencyUnavailable, stdio.serve(serial.io(), testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{}));
+    try expect.failure(error.ConcurrencyUnavailable, stdio.serve(testing.allocator, serial.io(), &server, .causeless(&in), .causeless(&out.writer), .{}));
     // The handshake itself was answered, inline: requests need no task.
     try expectContains(answerTo(out.written(), "\"id\":1,").?, "\"protocolVersion\":\"2025-11-25\"");
 }
 
 fn serveTask(io: std.Io, server: *parley.Server, in: *Pipe, out: *Pipe) void {
     // the test reads what was written; how the serving ended is not what it checks
-    stdio.serve(io, testing.allocator, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
+    stdio.serve(testing.allocator, io, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
     out.close();
 }
 
@@ -300,7 +300,7 @@ test "a server that does no logging sends no log line, and has no level to set" 
         var in: std.Io.Reader = .fixed(input);
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
-        try stdio.serve(io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+        try stdio.serve(testing.allocator, io, &server, .causeless(&in), .causeless(&out.writer), .{});
         const lines = out.written();
         try expectContains(answerTo(lines, "\"id\":3,").?, "\"text\":\"done\"");
         try testing.expect(std.mem.find(u8, lines, "notifications/message") == null);
@@ -353,7 +353,7 @@ test "what the filter hides is not watched and completes nothing, over a session
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     for ([_][2][]const u8{
         .{ "\"id\":2,", "\"code\":-32002" }, .{ "\"id\":3,", "\"code\":-32002" }, .{ "\"id\":4,", "\"result\":{}" },
@@ -401,6 +401,38 @@ test "a URL the user is asked to open is named by an elicitationId of its own" {
     try testing.expectEqualStrings("https://example.com/b", asked[1].params.url);
     try testing.expect(!std.mem.eql(u8, asked[0].params.elicitationId, asked[1].params.elicitationId));
     for (asked) |one| try in.write(try arena.allocator().print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"action\":\"accept\"}}}}\n", .{one.id}));
+    try expectContains(try readLine(&out), "\"text\":\"signed in\"");
+    in.close();
+}
+
+test "an oversized answer to the server's own request is refused under no id, and the request waits on" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    server.options.limits.message = .literal("2KiB");
+    try server.addTool(io, .{ .name = "authorize" }, authorize);
+    var in_storage: [4096]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [4096]u8 = undefined;
+    var out_read: [4096]u8 = undefined;
+    var out_write: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_read, &out_write);
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{\"url\":{}}}}}\n");
+    _ = try readLine(&out);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"authorize\"}}\n");
+    // The server's requests are 1 and 2, which the client may name its own too.
+    for ([_][]const u8{ "\"id\":1,", "\"id\":2," }) |id| try expectContains(try readLine(&out), id);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"action\":\"accept\",\"padding\":\"" ++ @as([3000]u8, @splat('x')) ++ "\"}}\n");
+    try testing.expectStringStartsWith(try readLine(&out), "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,");
+    for ([_][]const u8{ "1", "2" }) |id| {
+        try in.write("{\"jsonrpc\":\"2.0\",\"id\":");
+        try in.write(id);
+        try in.write(",\"result\":{\"action\":\"accept\"}}\n");
+    }
     try expectContains(try readLine(&out), "\"text\":\"signed in\"");
     in.close();
 }

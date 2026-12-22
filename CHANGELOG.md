@@ -16,6 +16,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A span is a `std.Io.Duration` wherever one is given: `Server.Duration`, `Client.Duration`, `process.Duration`, `state.Duration` and `tasks.Duration` are gone, and `.literal("60s")` is `.fromSeconds(60)`. Any span is taken: a negative one is zero, and one past the clock's range the longest there is. What parley writes in milliseconds (`ttlMs`, `pollIntervalMs`) is the largest number there is for a longer span.
 - `Server.removeResource` takes the call it is made from, or null, and waits as `Server.removeTool` does: `removeResource(io, uri, null)` returns once no read runs the resource's handler.
 - `Client.Transport.VTable.established` takes a `std.Io.Timeout`.
+- `stdio.serve` takes the allocator before the `Io`: `serve(gpa, io, &server, in, out, .{})`.
+- `stdio.Channel.start` and the field `client` are gone: the first request starts the reading of the server's output for the client that makes it, and is `ConcurrencyUnavailable` where the `Io` has no task to read on. A notification sent first starts none.
+- `stdio.Channel.end` takes how long it waits for a message being written, and returns false where one still is; `endWithin` is gone.
 
 ### Added
 
@@ -26,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The last page of a list a `Server.Filter` shapes has no `nextCursor`, where what is left of the list is hidden.
+- `stdio.serve` refuses a message longer than it reads under the request's own id, where it is a string or an integer of at most 128 bytes, and under null otherwise.
 - A batch where one message is taken is refused with `a batch, where one message was asked for`.
 
 ### Fixed

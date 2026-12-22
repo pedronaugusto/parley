@@ -123,8 +123,9 @@ task canceled, is finished by the next to write, so a line is always whole. A
 client's request sends on a task of its own: its time covers the sending, and
 a server that reads nothing holds up no caller past it. What a session server
 asks the client is answered on tasks of their own too, 64 at once (one past them
-is refused as busy), so the answers behind it are read meanwhile. A line past the message limit
-is refused and the next one read. At the end of input the requests read are
+is refused as busy), so the answers behind it are read meanwhile. The client's
+first request starts the one task that reads the server. A line past the message limit
+is refused under its request's id, where that is short enough to keep, and the next one read. At the end of input the requests read are
 answered (one that waits for its client's input as refused it) and the streams
 ended.
 

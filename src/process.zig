@@ -81,8 +81,9 @@ pub const Child = struct {
 
     pub const SpawnError = conduit.Child.SpawnError || Io.ConcurrentError;
 
-    /// Starts the server, and the client's reading of its output. The
-    /// client is not connected: `client.connect` learns the server's era.
+    /// Starts the server. The client is not connected: `client.connect`
+    /// learns the server's era, and its first request starts the reading of
+    /// the server's output.
     pub fn spawn(gpa: Allocator, io: Io, options: Options) SpawnError!*Child {
         const c = try gpa.create(Child);
         errdefer gpa.destroy(c);
@@ -128,8 +129,6 @@ pub const Child = struct {
             else => null,
         };
         errdefer if (c.kept) |*k| k.deinit(gpa);
-        try c.channel.start(io, &c.client);
-        errdefer c.channel.deinit(io);
         if (c.kept) |*k| k.task = try io.concurrent(drain, .{ c, io });
         return c;
     }
@@ -151,7 +150,7 @@ pub const Child = struct {
         defer _ = io.swapCancelProtection(protection);
         const grace: Io.Timeout = .{ .duration = .{ .raw = c.grace, .clock = .awake } };
         const deadline = grace.toDeadline(io);
-        const read = c.channel.endWithin(io, deadline);
+        const read = c.channel.end(io, deadline);
         if (read) c.process.closeStdin(io);
         const exited = if (read) try c.process.waitTimeout(io, deadline) else null;
         const term = exited orelse try c.process.killWait(io, c.grace);
@@ -159,7 +158,7 @@ pub const Child = struct {
         // The server gone, a message written to it fails. Only one whose
         // pipe something that outlived the server holds does not: `deinit`
         // closes the input then.
-        if (!read and c.channel.endWithin(io, grace)) c.process.closeStdin(io);
+        if (!read and c.channel.end(io, grace)) c.process.closeStdin(io);
         // What it started ended with it: its standard error is at its end,
         // and what it wrote last is all kept.
         if (c.kept) |*k| if (c.descendants == .contain) if (k.task) |*task| {

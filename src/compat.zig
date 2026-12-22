@@ -269,6 +269,19 @@ pub const Session = struct {
         };
     }
 
+    /// Whether `id` is one of the server's requests, not answered yet.
+    pub fn awaits(s: *Session, io: Io, id: wire.Id) bool {
+        const n = switch (id) {
+            .integer => |n| n,
+            .string => return false,
+        };
+        var guard = s.held.acquireUncancelable(io);
+        defer guard.deinit(io);
+        return for (guard.value().outgoing.items) |o| {
+            if (o.id == n and o.answer.get() == null) break true;
+        } else false;
+    }
+
     /// Ends the session, whose client is heard no more: `stream` returns at
     /// its next wait, now or as it starts, and a request waiting for the
     /// client's input fails, as if it had refused, now or as it asks.

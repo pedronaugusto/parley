@@ -131,13 +131,13 @@ test "a program that is not there is not spawned" {
     }));
 }
 
-/// Set once a group's `concurrent` of `refusing` waits for the task's cancel.
+/// Set once the `concurrent` of `refusing` waits for the task's cancel.
 var refusing_waits: std.atomic.Value(bool) = .init(false);
 
-/// A group's `concurrent` for `refusing`: waits until the calling task is
+/// A `concurrent` for `refusing`: waits until the calling task is
 /// canceled, then refuses, the cancel held for the task's next cancelation
 /// point.
-fn refuseOnceCanceled(_: ?*anyopaque, _: *std.Io.Group, _: []const u8, _: std.mem.Alignment, _: *const fn (*const anyopaque) void) std.Io.ConcurrentError!void {
+fn refuseOnceCanceled(_: ?*anyopaque, _: usize, _: std.mem.Alignment, _: []const u8, _: std.mem.Alignment, _: *const fn (*const anyopaque, *anyopaque) void) std.Io.ConcurrentError!*std.Io.AnyFuture {
     refusing_waits.store(true, .release);
     testing.io.sleep(.fromSeconds(60), .awake) catch |err| switch (err) {
         error.Canceled => testing.io.recancel(),
@@ -153,9 +153,9 @@ fn spawnRefused(io: std.Io) !void {
     try expect.failure(error.ConcurrencyUnavailable, process.Child.spawn(testing.allocator, io, .{
         .argv = &.{server},
         .client = client_options,
-        .stderr = .ignore,
-        // No task of conduit's own: the first `concurrent` is the client's
-        // channel's reading, in its group.
+        // No task of conduit's own: the first `concurrent` is the reading
+        // of the standard error kept.
+        .stderr = .{ .kept = .literal("4KiB") },
         .descendants = .survive,
     }));
     return io.checkCancel();
@@ -163,7 +163,7 @@ fn spawnRefused(io: std.Io) !void {
 
 test "a cancel that lands while a failed spawn reaps its child is the caller's after it" {
     var vtable = testing.io.vtable.*;
-    vtable.groupConcurrent = refuseOnceCanceled;
+    vtable.concurrent = refuseOnceCanceled;
     const refusing: std.Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
     refusing_waits.store(false, .release);
     var spawning = try testing.io.concurrent(spawnRefused, .{refusing});

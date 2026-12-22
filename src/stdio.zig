@@ -14,6 +14,7 @@
 //! (`parley.http.SseEndpoint`).
 const std = @import("std");
 const aegis = @import("aegis");
+const strand = @import("strand");
 const wire = @import("wire.zig");
 const Server = @import("Server.zig");
 const compat = @import("compat.zig");
@@ -45,29 +46,12 @@ pub const ServeError = error{ ReadFailed, WriteFailed, Canceled, OutOfMemory, Co
 /// it: the server's cue to exit) or the task is canceled. Requests still
 /// running then are canceled. A read or write on either end that failed
 /// because the task was canceled is `Canceled`, as the end says.
-pub fn serve(io: Io, gpa: Allocator, server: *Server, in: ReadEnd, out: WriteEnd, options: Options) ServeError!void {
-    var lines: Out.Lines = .{ .end = out };
-    var conn: Connection = .init(gpa, server, &lines.out, options);
+pub fn serve(gpa: Allocator, io: Io, server: *Server, in: ReadEnd, out: WriteEnd, options: Options) ServeError!void {
+    var written: Out.Lines = .{ .end = out };
+    var conn: Connection = .init(gpa, server, &written.out, options);
     defer conn.deinit(io);
-    while (true) {
-        const job = try Job.create(&conn);
-        const read = conn.readLine(in, job) catch |err| {
-            job.destroy();
-            return err;
-        };
-        switch (read) {
-            .end => {
-                job.destroy();
-                return conn.finish(io);
-            },
-            .empty => job.destroy(),
-            .too_long => {
-                job.destroy();
-                try conn.writeFailure(io, null, .invalid_request, "the message is longer than the server reads");
-            },
-            .line => try conn.dispatch(io, job),
-        }
-    }
+    while (try conn.readLine(io, in)) |job| try conn.dispatch(io, job);
+    return conn.finish(io);
 }
 
 /// Where a connection's messages go, one whole message at a time: a line
@@ -264,12 +248,7 @@ pub const Connection = struct {
     /// here, whatever is returned. Messages are taken one at a time, in
     /// the order the calls come.
     pub fn take(c: *Connection, io: Io, bytes: []u8) TakeError!void {
-        const job = Job.create(c) catch |err| {
-            c.gpa.free(bytes);
-            return err;
-        };
-        job.bytes = .fromOwnedSlice(bytes);
-        job.line = bytes;
+        const job = try Job.create(c, bytes);
         var held = c.taking.acquireUncancelable(io);
         defer held.deinit(io);
         if (held.value().* == .ended) {
@@ -289,44 +268,59 @@ pub const Connection = struct {
         try keep(writing.out);
     }
 
-    const Read = enum { line, empty, too_long, end };
-
-    /// The next line into `job`'s buffer, without its line break. The
-    /// buffer is the job's own on `gpa`, not its arena: growing it frees what
-    /// it outgrew, where an arena would keep every size it passed through.
-    fn readLine(c: *Connection, end: ReadEnd, job: *Job) ServeError!Read {
-        const in = end.reader();
-        var line: Io.Writer.Allocating = .fromArrayList(c.gpa, &job.bytes);
-        defer job.bytes = line.toArrayList();
-        // A longer line is refused and passed over; the line break is
-        // looked for one byte past it.
-        const limit = @as(usize, c.server.options.limits.message.raw()) + 1;
-        const n = in.streamDelimiterLimit(&line.writer, '\n', .limited(limit)) catch |err| switch (err) {
-            error.ReadFailed => return end.settle(error.ReadFailed),
-            error.WriteFailed => return error.OutOfMemory,
-            error.StreamTooLong => {
-                _ = in.discardDelimiterInclusive('\n') catch |e| switch (e) {
-                    error.ReadFailed => return end.settle(error.ReadFailed),
-                    error.EndOfStream => {},
-                };
-                return .too_long;
-            },
-        };
-        const at_end = blk: {
-            const next = in.peekByte() catch |err| switch (err) {
-                error.ReadFailed => return end.settle(error.ReadFailed),
-                error.EndOfStream => break :blk true,
+    /// The next line, as the job it is; null at the end of input. A line
+    /// longer than the server reads is refused, and the one after it read.
+    fn readLine(c: *Connection, io: Io, in: ReadEnd) ServeError!?*Job {
+        while (true) {
+            // One reader a line: a job keeps the buffer its line was read
+            // into, and a long line is held once.
+            var lines: strand.jsonl.LineReader = .init(c.gpa, in.reader(), .{
+                .max_line_bytes = .fromRaw(c.server.options.limits.message.raw()),
+                // Refused where the line is decoded, which says what is
+                // wrong with it.
+                .reject_control_bytes = false,
+                .skip_bom = false,
+                .oversized_member = "id",
+            });
+            var kept = false;
+            defer if (!kept) lines.deinit();
+            const read = lines.next() catch |err| switch (err) {
+                error.LineTooLong => {
+                    try c.refuseLong(io, lines.oversizedMember());
+                    continue;
+                },
+                error.ReadFailed => return in.settle(error.ReadFailed),
+                error.OutOfMemory => return error.OutOfMemory,
+                error.ControlByte, error.MissingSeparator => aegis.assert.never("neither is looked for"),
             };
-            aegis.assert.invariant(next == '\n', "a line stops at its break");
-            in.toss(1);
-            break :blk false;
+            const line = (read orelse return null).line;
+            // A line whole in the stream's own buffer is a slice of it,
+            // which the next line is read over.
+            const buffer = in.reader().buffer;
+            if (@intFromPtr(line.ptr) -% @intFromPtr(buffer.ptr) < buffer.len) return try Job.create(c, try c.gpa.dupe(u8, line));
+            const job = try Job.create(c, "");
+            job.lines = lines;
+            job.line = line;
+            kept = true;
+            return job;
+        }
+    }
+
+    /// Refuses a message longer than the server reads, under the id it has
+    /// (`id`, its member's JSON) where that is one a request may have; under
+    /// null where it is none, or was not kept, or is that of a request of the
+    /// session's own, whose answer the message may be.
+    fn refuseLong(c: *Connection, io: Io, id: ?strand.json.Raw) ServeError!void {
+        var arena: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena.deinit();
+        var named: ?wire.Id = if (id) |raw| wire.idFrom(arena.allocator(), raw.bytes, c.server.jsonLimits()) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid => null,
+        } else null;
+        if (named) |n| if (c.session) |session| if (session.awaits(io, n)) {
+            named = null;
         };
-        var bytes = line.written();
-        if (bytes.len != 0 and bytes[bytes.len - 1] == '\r') bytes = bytes[0 .. bytes.len - 1];
-        if (n == 0 and at_end) return .end;
-        if (std.mem.trim(u8, bytes, " \t").len == 0) return .empty;
-        job.line = bytes;
-        return .line;
+        return c.writeFailure(io, named, .invalid_request, "the message is longer than the server reads");
     }
 
     fn dispatch(c: *Connection, io: Io, job: *Job) ServeError!void {
@@ -444,7 +438,7 @@ pub const Connection = struct {
                         try batch.addFailure(io, request.id, .invalid_request, "initialize is not sent in a batch");
                         continue;
                     }
-                    const member = try Job.create(c);
+                    const member = try Job.create(c, "");
                     member.request = request;
                     member.session = session;
                     member.batch = batch;
@@ -689,9 +683,11 @@ fn wentOut(written: error{ WriteFailed, Canceled }!void) Io.Cancelable!void {
 const Job = struct {
     conn: *Connection,
     arena: std.heap.ArenaAllocator,
-    /// The line read, which the request's strings point into.
-    bytes: std.ArrayList(u8) = .empty,
-    line: []const u8 = "",
+    /// The message, which the request's strings point into; empty for one a
+    /// batch's line holds. In the buffer of `lines` where there is one, else
+    /// on the connection's allocator.
+    line: []const u8,
+    lines: ?strand.jsonl.LineReader = null,
     request: wire.Request = undefined,
     /// Set by `notifications/cancelled`; the request's task waits on it.
     cancel: aegis.Signal(void) = .{},
@@ -707,9 +703,12 @@ const Job = struct {
 
     const Canceled = enum(u8) { running, canceled };
 
-    fn create(conn: *Connection) Allocator.Error!*Job {
+    /// `line`, on the connection's allocator, is the job's from here,
+    /// whatever is returned.
+    fn create(conn: *Connection, line: []const u8) Allocator.Error!*Job {
+        errdefer conn.gpa.free(line);
         const job = try conn.gpa.create(Job);
-        job.* = .{ .conn = conn, .arena = .init(conn.gpa) };
+        job.* = .{ .conn = conn, .arena = .init(conn.gpa), .line = line };
         return job;
     }
 
@@ -730,7 +729,7 @@ const Job = struct {
     fn destroy(job: *Job) void {
         const gpa = job.conn.gpa;
         job.arena.deinit();
-        job.bytes.deinit(gpa);
+        if (job.lines) |*lines| lines.deinit() else gpa.free(job.line);
         gpa.destroy(job);
     }
 
@@ -842,6 +841,12 @@ const Job = struct {
 /// The client's side of stdio: requests written a line each, answers read
 /// by a task of the channel's own and handed to the request that waits for
 /// each, the server's own requests (a session's) answered by the client.
+///
+/// Every request on a channel is one client's. The first starts the reading
+/// of the server's output, each message within that client's message limit:
+/// the client stays in place from there until the channel's `deinit`. A
+/// first request the `Io` has no task to read for is
+/// `ConcurrencyUnavailable`, and nothing is sent.
 pub const Channel = struct {
     gpa: Allocator,
     in: ReadEnd,
@@ -861,7 +866,6 @@ pub const Channel = struct {
     /// frames of them are being answered.
     answering: Io.Group = .init,
     asked: aegis.Atomic(Frames) = .init(.fromRaw(0)),
-    client: ?*Client = null,
     /// Private: the channel as a client's transport (`transport`).
     transporting: Client.Transport = .{ .vtable = &.{ .request = request, .notify = notify, .opened = opened } },
 
@@ -877,6 +881,8 @@ pub const Channel = struct {
 
     const Waiting = struct {
         list: std.ArrayList(*Waiter) = .empty,
+        /// Set once the server's output is being read: by the first request.
+        reading: bool = false,
         /// Set once the server's output ended: every wait fails at once.
         closed: bool = false,
     };
@@ -900,13 +906,6 @@ pub const Channel = struct {
         return .{ .gpa = gpa, .in = in, .lines = .{ .end = out } };
     }
 
-    /// Starts reading the server's output, for `client`'s requests, each
-    /// message within the client's message limit.
-    pub fn start(ch: *Channel, io: Io, client: *Client) Io.ConcurrentError!void {
-        ch.client = client;
-        try ch.reading.concurrent(io, readLoop, .{ ch, io });
-    }
-
     /// Stops reading, and answering the server's requests; the requests
     /// still waiting fail.
     pub fn deinit(ch: *Channel, io: Io) void {
@@ -919,23 +918,15 @@ pub const Channel = struct {
     /// Writes nothing more: what is sent from now on fails `Closed`, so the
     /// caller may close what `out` writes to (the server's input, which is
     /// how a stdio server is told to end) while the answers already asked
-    /// for are still read. It waits for the message being written: for one
-    /// that may never be, `endWithin`.
-    pub fn end(ch: *Channel, io: Io) void {
-        _ = ch.ended.set(io, {});
-        ch.turn.waitUncancelable(io);
-        ch.turn.post(io);
-    }
-
-    /// As `end`, waiting until `timeout` at most. False: a message is still
-    /// being written, to a server that does not read it, and what `out`
-    /// writes to is not the caller's to close yet; no other is begun. Not a
-    /// cancelation point.
-    pub fn endWithin(ch: *Channel, io: Io, timeout: Io.Timeout) bool {
+    /// for are still read. It waits for the message being written, `timeout`
+    /// at most. False: it still is, to a server that does not read it, and
+    /// what `out` writes to is not the caller's to close yet; no other is
+    /// begun. Not a cancelation point.
+    pub fn end(ch: *Channel, io: Io, timeout: Io.Timeout) bool {
         _ = ch.ended.set(io, {});
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
-        ch.turn.waitTimeout(io, timeout) catch return false;
+        ch.turn.waitTimeout(io, aegis.units.clampTimeout(timeout)) catch return false;
         ch.turn.post(io);
         return true;
     }
@@ -959,7 +950,12 @@ pub const Channel = struct {
             const waiting = held.value();
             // Checked where the reader sets it, so no waiter comes after
             // the last are woken.
-            if (waiting.closed) return error.Closed;
+            if (waiting.closed or ch.ended.get() != null) return error.Closed;
+            // Under the lock, so two first requests start one reader.
+            if (!waiting.reading) {
+                try ch.reading.concurrent(io, readLoop, .{ ch, io, exchange.client });
+                waiting.reading = true;
+            }
             try waiting.list.append(ch.gpa, &waiter);
         }
         defer {
@@ -1081,7 +1077,7 @@ pub const Channel = struct {
     }
 
     /// `Canceled`: `deinit` stopped the reading.
-    fn readLoop(ch: *Channel, io: Io) Io.Cancelable!void {
+    fn readLoop(ch: *Channel, io: Io, client: *Client) Io.Cancelable!void {
         defer {
             var held = ch.waiting.acquireUncancelable(io);
             defer held.deinit(io);
@@ -1096,7 +1092,7 @@ pub const Channel = struct {
         defer line_buffer.deinit();
         while (true) {
             line_buffer.clearRetainingCapacity();
-            _ = ch.in.reader().streamDelimiterLimit(&line_buffer.writer, '\n', .limited(@as(usize, ch.client.?.options.limits.message.raw()) + 1)) catch |err| switch (err) {
+            _ = ch.in.reader().streamDelimiterLimit(&line_buffer.writer, '\n', .limited(@as(usize, client.options.limits.message.raw()) + 1)) catch |err| switch (err) {
                 error.StreamTooLong => {
                     _ = ch.in.reader().discardDelimiterInclusive('\n') catch |discard_err| switch (discard_err) {
                         // The server's output ended within the overlong line,
@@ -1116,7 +1112,7 @@ pub const Channel = struct {
                 break :blk false;
             } else |_| true;
             const bytes = std.mem.trimEnd(u8, line_buffer.written(), "\r");
-            if (bytes.len != 0) ch.handle(io, bytes) catch |err| switch (err) {
+            if (bytes.len != 0) ch.handle(io, client, bytes) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 // The line's requests go unanswered, and time out at the
                 // server; the reading goes on.
@@ -1132,8 +1128,7 @@ pub const Channel = struct {
     /// own, as the application may take its time over them, and the next
     /// frame is read meanwhile. `Canceled`: the reading was. `OutOfMemory`:
     /// the frame, or its answers, could not be held.
-    fn handle(ch: *Channel, io: Io, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
-        const client = ch.client.?;
+    fn handle(ch: *Channel, io: Io, client: *Client, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
         var arena: std.heap.ArenaAllocator = .init(ch.gpa);
         defer arena.deinit();
         const elements = try frame(client, arena.allocator(), bytes);
@@ -1149,10 +1144,10 @@ pub const Channel = struct {
             },
         };
         if (!asks) return;
-        const asked = try Asked.create(ch, bytes);
+        const asked = try Asked.create(ch, client, bytes);
         if (asked.before >= max_asked) {
             defer asked.destroy();
-            return ch.answerAll(io, arena.allocator(), bytes, elements, .busy);
+            return ch.answerAll(io, client, arena.allocator(), bytes, elements, .busy);
         }
         ch.answering.concurrent(io, Asked.run, .{ asked, io }) catch
             // No task to spare: answered here, before the next line is read.
@@ -1172,14 +1167,15 @@ pub const Channel = struct {
     /// are its own, as the next frame is read over the reader's.
     const Asked = struct {
         ch: *Channel,
+        client: *Client,
         bytes: []u8,
         /// How many were being answered when it came.
         before: u32,
 
-        fn create(ch: *Channel, bytes: []const u8) Allocator.Error!*Asked {
+        fn create(ch: *Channel, client: *Client, bytes: []const u8) Allocator.Error!*Asked {
             const asked = try ch.gpa.create(Asked);
             errdefer ch.gpa.destroy(asked);
-            asked.* = .{ .ch = ch, .bytes = try ch.gpa.dupe(u8, bytes), .before = undefined };
+            asked.* = .{ .ch = ch, .client = client, .bytes = try ch.gpa.dupe(u8, bytes), .before = undefined };
             asked.before = ch.asked.fetchAddWrapping(.fromRaw(1), .acq_rel).raw();
             return asked;
         }
@@ -1199,23 +1195,22 @@ pub const Channel = struct {
             var arena: std.heap.ArenaAllocator = .init(ch.gpa);
             defer arena.deinit();
             const a = arena.allocator();
-            ch.answerFrame(io, a, asked.bytes) catch |err| switch (err) {
+            ch.answerFrame(io, asked.client, a, asked.bytes) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 error.OutOfMemory => log.warn("a request of the server's goes unanswered: out of memory", .{}),
             };
         }
     };
 
-    fn answerFrame(ch: *Channel, io: Io, arena: Allocator, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
-        return ch.answerAll(io, arena, bytes, try frame(ch.client.?, arena, bytes), .client);
+    fn answerFrame(ch: *Channel, io: Io, client: *Client, arena: Allocator, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
+        return ch.answerAll(io, client, arena, bytes, try frame(client, arena, bytes), .client);
     }
 
     /// Answers the requests of the frame `bytes`, together, as
     /// `Client.Replies` has them: by the client, or as one too busy to.
     /// `Canceled`: the task answering was, while the application did, or
     /// while the answers were written.
-    fn answerAll(ch: *Channel, io: Io, arena: Allocator, bytes: []const u8, elements: []const wire.Element, by: enum { client, busy }) (Io.Cancelable || Allocator.Error)!void {
-        const client = ch.client.?;
+    fn answerAll(ch: *Channel, io: Io, client: *Client, arena: Allocator, bytes: []const u8, elements: []const wire.Element, by: enum { client, busy }) (Io.Cancelable || Allocator.Error)!void {
         var replies: Client.Replies = .init(arena, bytes);
         for (elements) |element| if (element.read == .message and element.read.message == .request) switch (by) {
             .client => {

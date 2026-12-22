@@ -67,7 +67,7 @@ test "a line a message: answers, refusals naming their request, blank lines pass
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     try expect.equal(@as(usize, 6), std.mem.count(u8, lines, "\n"));
     try testing.expect(std.mem.find(u8, answerTo(lines, "\"id\":1,").?, "\"text\":\"one\"") != null);
@@ -87,10 +87,45 @@ test "a line past the limit is refused and the next one read" {
     var in: std.Io.Reader = .fixed(input);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     try testing.expect(std.mem.find(u8, lines, "longer than the server reads") != null);
     try testing.expect(std.mem.find(u8, answerTo(lines, "\"id\":2,").?, "\"tools\":[") != null);
+}
+
+test "an oversized request is answered under its id" {
+    var server = try newServer(testing.io);
+    defer server.deinit(testing.io);
+    server.options.limits.message = .literal("1KiB");
+    const padding = "\"params\":{\"id\":99,\"padding\":\"" ++ @as([1100]u8, @splat('x')) ++ "\"}";
+    // Before its params or after them, a number or a string; an id no
+    // request has, one longer than is kept, and none at all.
+    const cases = [_]struct { sent: []const u8, id: []const u8 }{
+        .{ .sent = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"," ++ padding ++ "}", .id = "7" },
+        .{ .sent = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"," ++ padding ++ ",\"id\":\"the \\\"long\\\" one\"}", .id = "\"the \\\"long\\\" one\"" },
+        .{ .sent = "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"tools/list\"," ++ padding ++ "}", .id = "null" },
+        .{ .sent = "{\"jsonrpc\":\"2.0\",\"id\":\"" ++ @as([200]u8, @splat('i')) ++ "\",\"method\":\"tools/list\"," ++ padding ++ "}", .id = "null" },
+        .{ .sent = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"," ++ padding ++ "}", .id = "null" },
+    };
+    for (cases) |case| {
+        const input = try std.mem.concat(testing.allocator, u8, &.{ case.sent, "\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{" ++ meta ++ "}}\n" });
+        defer testing.allocator.free(input);
+        // A stream that holds less than the line, and one that holds it all.
+        for ([_]usize{ 64, 4096 }) |held| {
+            const buffer = try testing.allocator.alloc(u8, held);
+            defer testing.allocator.free(buffer);
+            var whole: std.Io.Reader = .fixed(input);
+            var in = whole.limited(.unlimited, buffer);
+            var out: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer out.deinit();
+            try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in.interface), .causeless(&out.writer), .{});
+            var expected: [256]u8 = undefined;
+            const refusal = try std.mem.print(&expected, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32600,", .{case.id});
+            var lines = std.mem.splitScalar(u8, out.written(), '\n');
+            try testing.expectStringStartsWith(lines.next().?, refusal);
+            try testing.expect(answerTo(out.written(), "\"id\":2,") != null);
+        }
+    }
 }
 
 test "a refusal names the request's own id, a string as a number" {
@@ -105,7 +140,7 @@ test "a refusal names the request's own id, a string as a number" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     // No request is admitted: the second is refused as busy.
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{ .max_in_flight = 0 });
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{ .max_in_flight = 0 });
     var lines = std.mem.splitScalar(u8, out.written(), '\n');
     try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":\"the first request\",\"error\":{\"code\":-32600,");
     try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":\"the second request\",\"error\":{\"code\":-32603,");
@@ -119,7 +154,7 @@ test "an answer past the limit is refused, not written" {
     var in: std.Io.Reader = .fixed(request ++ "\n");
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const answer = answerTo(out.written(), "\"id\":1,").?;
     try testing.expect(std.mem.find(u8, answer, "-32603") != null);
     try testing.expect(std.mem.find(u8, answer, "message limit") != null);
@@ -134,7 +169,7 @@ test "a tool's answer past the limit is refused, and nothing of it is written" {
     var in: std.Io.Reader = .fixed(request ++ "\n");
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const answer = answerTo(out.written(), "\"id\":1,").?;
     try testing.expect(std.mem.find(u8, answer, "message limit") != null);
     try testing.expect(std.mem.find(u8, out.written(), "xxxx") == null);
@@ -155,7 +190,7 @@ test "structured content laid out over lines is one line of the answer" {
     var in: std.Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"pretty\"," ++ meta ++ "}}\n");
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, io, &server, .causeless(&in), .causeless(&out.writer), .{});
     try expect.equal(@as(usize, 1), std.mem.count(u8, out.written(), "\n"));
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -165,7 +200,7 @@ test "structured content laid out over lines is one line of the answer" {
 
 fn serveTask(io: std.Io, server: *parley.Server, in: *Pipe, out: *Pipe) void {
     // the test reads what was written; how the serving ended is not what it checks
-    stdio.serve(io, testing.allocator, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
+    stdio.serve(testing.allocator, io, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
     out.close();
 }
 
@@ -287,7 +322,7 @@ test "a message past strand's defaults, within the message limit, is read and an
     var in: std.Io.Reader = .fixed(input.written());
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
     const answer = answerTo(out.written(), "\"id\":1,").?;
     try testing.expect(std.mem.find(u8, answer, "\"isError\"") == null);
     try testing.expect(std.mem.find(u8, answer, text) != null);
@@ -327,7 +362,7 @@ fn until(flag: *std.atomic.Value(bool)) !void {
 }
 
 fn serveOn(io: std.Io, server: *parley.Server, in: *std.Io.Reader, out: *std.Io.Writer) stdio.ServeError!void {
-    return stdio.serve(io, testing.allocator, server, .causeless(in), .causeless(out), .{});
+    return stdio.serve(testing.allocator, io, server, .causeless(in), .causeless(out), .{});
 }
 
 test "a message there is no memory to take is freed: a request, a session's first and a batch" {
@@ -347,7 +382,7 @@ test "a message there is no memory to take is freed: a request, a session's firs
         var in: std.Io.Reader = .fixed(input);
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
-        stdio.serve(serial.io(), failing.allocator(), &server, .causeless(&in), .causeless(&out.writer), .{}) catch |err| try expect.equal(error.OutOfMemory, err);
+        stdio.serve(failing.allocator(), serial.io(), &server, .causeless(&in), .causeless(&out.writer), .{}) catch |err| try expect.equal(error.OutOfMemory, err);
         try expect.equal(failing.allocated_bytes, failing.freed_bytes);
         if (!failing.has_induced_failure) break;
     }
@@ -466,7 +501,7 @@ test "an answer on serve's own task whose flush is canceled ends serve Canceled"
     var out = file.writerStreaming(fio.io(), &buffer);
     // Where the end could not say why the write failed, the stream was
     // taken for broken, the cancel spent, and serve read on to its end.
-    try expect.failure(error.Canceled, stdio.serve(fio.io(), testing.allocator, &server, .causeless(&in), .fromFile(&out), .{}));
+    try expect.failure(error.Canceled, stdio.serve(testing.allocator, fio.io(), &server, .causeless(&in), .fromFile(&out), .{}));
     try expect.equal(@as(usize, 1), fio.fired().len);
 }
 
@@ -576,6 +611,6 @@ test "a handler with nothing to answer, its stream gone, does not end serve" {
     var out: std.Io.Writer = .failing;
     // Where the handler said its stream was gone with `Canceled`, serve
     // took it for its own task's cancel and returned at the first request.
-    try stdio.serve(serial.io(), testing.allocator, &server, .causeless(&in), .causeless(&out), .{});
+    try stdio.serve(testing.allocator, serial.io(), &server, .causeless(&in), .causeless(&out), .{});
     try testing.expect(Ran.ran.load(.acquire));
 }

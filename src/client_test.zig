@@ -49,7 +49,7 @@ const Wiring = struct {
 
 fn serveTask(io: Io, server: *parley.Server, in: *Pipe, out: *Pipe) void {
     // the test reads what the client got; how the serving ended is not what it checks
-    stdio.serve(io, testing.allocator, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
+    stdio.serve(testing.allocator, io, server, .causeless(&in.reader), .causeless(&out.writer), .{}) catch {};
     out.close();
 }
 
@@ -75,7 +75,6 @@ test "a 2026-07-28 server: discovered, listed, called, input given across rounds
         .handlers = &answers,
     });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
 
     try client.connect(io);
@@ -139,7 +138,6 @@ test "a call canceled while the application answers the server's input comes bac
         .max_rounds = 1,
     });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     try client.connect(io);
 
@@ -176,7 +174,6 @@ test "a Raw's arguments: laid out over lines they are one message, and ones that
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema, .timeout = .fromSeconds(10) });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     try client.connect(io);
 
@@ -232,7 +229,6 @@ test "a call the server runs as a task: polled, its input given, answered as if 
         .handlers = &answers,
     });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     try client.connect(io);
 
@@ -321,7 +317,6 @@ test "a task's input: a key asked again in a later round is answered again, and 
         .handlers = &application.handlers,
     });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     try client.connect(io);
 
@@ -391,7 +386,6 @@ test "following a task: its rounds of input are counted, polls are apart, and a 
         var application: Counting = .{};
         var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema, .handlers = &application.handlers });
         defer client.deinit();
-        try channel.start(io, &client);
         defer channel.deinit(io);
         try client.connect(io);
 
@@ -449,7 +443,6 @@ test "an input request's method is written back as JSON, its quotes and backslas
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     try client.connect(io);
 
@@ -527,10 +520,9 @@ test "a tools/list that runs out of memory anywhere leaves the client whole" {
     }
 }
 
-/// Sends `message` as the request `id` over `channel`, answered within
-/// `timeout`.
-fn exchangeOver(channel: *stdio.Channel, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Io.Duration) Client.RequestError![]const u8 {
-    const client = channel.client.?;
+/// Sends `message` as `client`'s request `id` over `channel`, answered
+/// within `timeout`.
+fn exchangeOver(channel: *stdio.Channel, client: *Client, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Io.Duration) Client.RequestError![]const u8 {
     var exchange: Client.Exchange = .{ .id = .{ .integer = id }, .method = "tools/call", .message = message, .revision = client.revision, .timeout = timeout, .client = client };
     return channel.transport().request(io, arena, &exchange);
 }
@@ -558,23 +550,22 @@ test "a request to a server that reads nothing times out, and so does one waitin
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     // The pipe closed, a write that waits for ever fails instead.
     var watching = try io.concurrent(closeLate, .{ io, &wiring.to_server });
     defer watching.cancel(io);
-    var first = try io.concurrent(exchangeOver, .{ &channel, io, arena.allocator(), 1, longRequest("1"), .fromMilliseconds(200) });
+    var first = try io.concurrent(exchangeOver, .{ &channel, &client, io, arena.allocator(), 1, longRequest("1"), .fromMilliseconds(200) });
     defer _ = first.cancel(io) catch "";
     // The first is partway out: the second waits for its turn.
     _ = try wiring.to_server.reader.peekByte();
     var other: std.heap.ArenaAllocator = .init(testing.allocator);
     defer other.deinit();
-    try expect.failure(error.TimedOut, exchangeOver(&channel, io, other.allocator(), 2, longRequest("2"), .fromMilliseconds(50)));
+    try expect.failure(error.TimedOut, exchangeOver(&channel, &client, io, other.allocator(), 2, longRequest("2"), .fromMilliseconds(50)));
     try expect.failure(error.TimedOut, first.await(io));
     // Ending it waits for no reader either.
-    try testing.expect(channel.endWithin(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
+    try testing.expect(channel.end(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
 }
 
 /// Closes `pipe` after ten seconds.
@@ -593,18 +584,17 @@ test "a request canceled partway out: the server reads it whole, then its cancel
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     var arenas: [3]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
     defer for (&arenas) |*arena| arena.deinit();
-    var first = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, longRequest("1"), .fromSeconds(60) });
+    var first = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, longRequest("1"), .fromSeconds(60) });
     _ = wiring.to_server.reader.peekByte() catch |err| {
         _ = first.cancel(io) catch "";
         return err;
     };
     try expect.failure(error.Canceled, first.cancel(io));
 
-    var second = try io.concurrent(exchangeOver, .{ &channel, io, arenas[1].allocator(), 2, longRequest("2"), .fromSeconds(10) });
+    var second = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[1].allocator(), 2, longRequest("2"), .fromSeconds(10) });
     defer _ = second.cancel(io) catch "";
     const a = arenas[2].allocator();
     try testing.expectEqualStrings(longRequest("1"), try nextLine(&wiring.to_server, a));
@@ -643,19 +633,18 @@ test "the server's answers are read while the application answers a request of t
     var user: Patient = .{};
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .handlers = &user.handlers });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
     defer for (&arenas) |*arena| arena.deinit();
     const a = arenas[1].allocator();
 
-    // The user is asked something, and takes their time.
-    try wiring.from_server.write(elicitation("7"));
-    try user.asked.wait(io);
     const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"other\"}}";
-    var calling = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, request, .fromSeconds(5) });
+    var calling = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, request, .fromSeconds(5) });
     defer _ = calling.cancel(io) catch "";
     try testing.expectEqualStrings(request, try nextLine(&wiring.to_server, a));
+    // The user is asked something before the answer, and takes their time.
+    try wiring.from_server.write(elicitation("7"));
+    try user.asked.wait(io);
     const answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
     try wiring.from_server.write(answer ++ "\n");
     try testing.expectEqualStrings(answer, try calling.await(io));
@@ -675,16 +664,116 @@ test "a server that asks more at once than the client answers is told so for wha
     var user: Patient = .{};
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .handlers = &user.handlers });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    // The first request starts the reading of what the server sends.
+    var first: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer first.deinit();
+    var calling = try io.concurrent(exchangeOver, .{ &channel, &client, io, first.allocator(), 1, "{\"id\":1}", .fromSeconds(5) });
+    defer _ = calling.cancel(io) catch "";
+    try testing.expectEqualStrings("{\"id\":1}", try nextLine(&wiring.to_server, a));
+    try wiring.from_server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
+    _ = try calling.await(io);
     for (0..64) |_| try wiring.from_server.write(elicitation("7"));
     try wiring.from_server.write(elicitation("8"));
     try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32603"));
     user.let.set(io);
     for (0..64) |_| try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{"));
+}
+
+/// Tasks started in a group: on a channel nothing asks the client of, its
+/// reader alone.
+var readers: std.atomic.Value(u32) = .init(0);
+
+/// A group's `concurrent`, counted, and slow enough that a second reader
+/// would be started beside the first.
+fn countReader(userdata: ?*anyopaque, group: *Io.Group, context: []const u8, alignment: std.mem.Alignment, start: *const fn (*const anyopaque) void) Io.ConcurrentError!void {
+    _ = readers.fetchAdd(1, .monotonic);
+    testing.io.sleep(.fromMilliseconds(50), .awake) catch |err| switch (err) {
+        error.Canceled => testing.io.recancel(),
+    };
+    return testing.io.vtable.groupConcurrent(userdata, group, context, alignment, start);
+}
+
+test "two first requests at once start one reader" {
+    var vtable = testing.io.vtable.*;
+    vtable.groupConcurrent = countReader;
+    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    readers.store(0, .monotonic);
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    defer channel.deinit(io);
+    var arenas: [3]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    var first = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"id\":1}", .fromSeconds(5) });
+    defer _ = first.cancel(io) catch "";
+    var second = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[1].allocator(), 2, "{\"id\":2}", .fromSeconds(5) });
+    defer _ = second.cancel(io) catch "";
+    for (0..2) |_| _ = try nextLine(&wiring.to_server, arenas[2].allocator());
+    const answers = [_][]const u8{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}", "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}" };
+    for (answers) |answer| {
+        try wiring.from_server.write(answer);
+        try wiring.from_server.write("\n");
+    }
+    try testing.expectEqualStrings(answers[0], try first.await(io));
+    try testing.expectEqualStrings(answers[1], try second.await(io));
+    try expect.equal(1, readers.load(.monotonic));
+}
+
+test "a notification first starts none, and the request after it does" {
+    var vtable = testing.io.vtable.*;
+    vtable.groupConcurrent = countReader;
+    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    readers.store(0, .monotonic);
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    defer channel.deinit(io);
+    var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    const notice = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}";
+    try channel.transport().notify(io, notice);
+    try testing.expectEqualStrings(notice, try nextLine(&wiring.to_server, arenas[1].allocator()));
+    try expect.equal(0, readers.load(.monotonic));
+
+    var calling = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"id\":1}", .fromSeconds(5) });
+    defer _ = calling.cancel(io) catch "";
+    _ = try nextLine(&wiring.to_server, arenas[1].allocator());
+    const answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+    try wiring.from_server.write(answer ++ "\n");
+    try testing.expectEqualStrings(answer, try calling.await(io));
+    try expect.equal(1, readers.load(.monotonic));
+}
+
+/// A group's `concurrent` with no task to spare.
+fn refuseReader(_: ?*anyopaque, _: *Io.Group, _: []const u8, _: std.mem.Alignment, _: *const fn (*const anyopaque) void) Io.ConcurrentError!void {
+    return error.ConcurrencyUnavailable;
+}
+
+test "a first request with no task to read its answer is refused, and nothing is sent" {
+    var vtable = testing.io.vtable.*;
+    vtable.groupConcurrent = refuseReader;
+    const refusing: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    var in: Io.Reader = .fixed("");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&in), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    defer channel.deinit(testing.io);
+    try expect.failure(error.ConcurrencyUnavailable, exchangeOver(&channel, &client, refusing, testing.allocator, 1, "{\"id\":1}", .fromSeconds(5)));
+    try testing.expectEqualStrings("", out.written());
 }
 
 /// A session server as the ones that predate 2026-07-28 are: it knows no
@@ -723,7 +812,6 @@ test "a session server: discover not understood, so initialize, then requests wi
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
 
     try client.connect(io);
@@ -783,7 +871,6 @@ test "a 2024-11-05 server: its revision taken, a batch from it taken, its reques
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
 
     try client.connect(io);
@@ -830,7 +917,6 @@ test "a tool's structured content is checked against the output schema tools/lis
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
     defer client.deinit();
-    try channel.start(io, &client);
     defer channel.deinit(io);
     try client.connect(io);
 
