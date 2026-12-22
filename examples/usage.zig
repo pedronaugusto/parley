@@ -3,7 +3,6 @@ const std = @import("std");
 const parley = @import("parley");
 const validation = @import("parley.validation");
 const http = @import("parley.http");
-const uplink = @import("uplink");
 const process = @import("parley.process");
 
 const Io = std.Io;
@@ -106,6 +105,8 @@ fn overStdio(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {
 
 fn overHttp(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {
     // --- README:http ---
+    const uplink = http.uplink; // the HTTP library parley is on
+
     // Streamable HTTP: the endpoint is an uplink handler, mounted at a path.
     var endpoint: http.Endpoint = .init(gpa, server, .{});
     defer endpoint.deinit();
@@ -130,6 +131,8 @@ fn askOverHttp(io: Io, gpa: std.mem.Allocator, port: u16) !void {
     var url_buffer: [64]u8 = undefined;
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{port});
     // --- README:client ---
+    const uplink = http.uplink;
+
     // A client: the transport reaches the server (here over HTTP), and
     // `connect` learns which revision it speaks.
     var web: uplink.Client = .init(gpa, .{});

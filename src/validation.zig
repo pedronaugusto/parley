@@ -1,8 +1,8 @@
 //! `parley.validation`: JSON Schema validation through strand_schema, the
 //! validator an application gives a client or a server
 //! (`.validator = &parley.validation.json_schema`). A module of its own over
-//! a lazy dependency: strand_schema is fetched with parley and compiled only
-//! in a program that imports this module.
+//! a lazy dependency: strand_schema is fetched for a build that asks for this
+//! module, and for no other.
 const std = @import("std");
 const parley = @import("parley");
 const strand_schema = @import("strand_schema");

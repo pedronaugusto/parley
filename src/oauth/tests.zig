@@ -783,3 +783,33 @@ test "a workload's token as the grant: no client, no sign-in" {
     try expect.equal(@as(u32, 0), provider.sign_ins);
     try expect.equal(@as(u32, 1), provider.grants);
 }
+
+test "an authorizer is made for each grant, with what each needs" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var workload: Workload = .{ .token = "" };
+    const grants = [_]Authorizer.Grant{
+        .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
+        .client_credentials,
+        .{ .enterprise = .{
+            .issuer = "https://idp.example",
+            .client = .{ .issuer = null, .client_id = "parley-test", .authentication = .{ .secret = "kept" } },
+            .subject = &workload.source,
+        } },
+        .{ .jwt_bearer = &workload.source },
+    };
+    var made: std.EnumSet(std.meta.Tag(Authorizer.Grant)) = .empty;
+    for (grants) |grant| {
+        var authorizer: Authorizer = .init(gpa, &web, "https://mcp.example/mcp", .{ .grant = grant });
+        defer authorizer.deinit();
+        try testing.expect(authorizer.failure(io) == null);
+        made.insert(grant);
+    }
+    try testing.expect(made.eql(.full));
+    // None is made without naming its grant.
+    const options = @typeInfo(Authorizer.Options).@"struct";
+    const named = std.meta.fieldIndex(Authorizer.Options, "grant").?;
+    try testing.expect(comptime (options.field_attrs[named].default_value_ptr == null));
+}

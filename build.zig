@@ -1,86 +1,132 @@
 const std = @import("std");
 
-/// What a project that depends on parley builds, every module always
-/// declared and none compiled unless a program imports it: `parley`, on std,
-/// aegis, strand and almanac; `parley.http`, Streamable HTTP on uplink;
-/// `parley.process`, a server launched as a child process, on conduit;
-/// `parley.oauth`, MCP's authorization on clearance's OAuth 2.1; and
-/// `parley.validation`, JSON Schema validation through strand_schema, the
-/// validator a client or a server is given. uplink, conduit, clearance and
-/// strand_schema are lazy dependencies, fetched with parley. No build
-/// options: a library takes every dependency with its default options, so
-/// every project reaching parley builds the same one.
-pub fn build(b: *std.Build) error{LazyDependencyNeeded}!void {
+/// What a project that depends on parley builds: `parley`, on std, aegis,
+/// strand and almanac alone, which is all a server or a client over stdio
+/// needs. The modules over it are made when a build asks for them, each by a
+/// function named for it: `http`, `process`, `oauth` and `validation`. uplink,
+/// conduit, clearance and strand_schema are lazy dependencies those functions
+/// ask for, so a program fetches what the modules it takes need and no more.
+/// No build options: a library takes every dependency with its default
+/// options, so every project reaching parley builds the same one.
+pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const aegis = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
-    const strand = b.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
-    // almanac writes a task's times.
-    const almanac = b.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
-    const parley = b.addModule("parley", .{
+    _ = b.addModule("parley", .{
         .root_source_file = b.path("src/parley.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "aegis", .module = aegis },
-            .{ .name = "strand", .module = strand },
-            .{ .name = "almanac", .module = almanac },
+            .{ .name = "aegis", .module = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+            .{ .name = "strand", .module = b.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand") },
+            // almanac writes a task's times.
+            .{ .name = "almanac", .module = b.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac") },
         },
     });
-    // Each module is declared before what it needs is fetched: a consumer's
-    // first pass must find the module it asks for, and only learns here
-    // what to fetch.
-    const process = b.addModule("parley.process", .{
-        .root_source_file = b.path("src/process.zig"),
+}
+
+/// `parley.http`, Streamable HTTP on uplink, of the parley instance `dep`: on
+/// that instance's `parley`, for its target and in its mode. Made on the first
+/// ask and kept with the instance, so whatever asks one instance gets one
+/// module. Null until uplink is fetched: return from `build`, and Zig fetches
+/// it and runs the build again.
+///
+///     const parley = b.dependency("parley", .{ .target = target, .optimize = optimize });
+///     const http = @import("parley").http(parley) orelse return;
+///     program.root_module.addImport("parley.http", http);
+pub fn http(dep: *std.Build.Dependency) ?*std.Build.Module {
+    const d = dep.builder;
+    if (d.modules.get("parley.http")) |made| return made;
+    const core = dep.module("parley");
+    const target = core.resolved_target.?;
+    const optimize = core.optimize.?;
+    const uplink = d.dependencyLazy("uplink", .{ .target = target, .optimize = optimize }) catch return null;
+    return d.addModule("parley.http", .{
+        .root_source_file = d.path("src/http.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "aegis", .module = aegis },
-            .{ .name = "parley", .module = parley },
+            .{ .name = "aegis", .module = d.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+            .{ .name = "strand", .module = d.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand") },
+            .{ .name = "parley", .module = core },
+            .{ .name = "uplink", .module = uplink.module("uplink") },
         },
     });
-    const http = b.addModule("parley.http", .{
-        .root_source_file = b.path("src/http.zig"),
+}
+
+/// `parley.process`, a server launched as a child process, on conduit: made
+/// and kept as `http` is, and null until conduit is fetched.
+pub fn process(dep: *std.Build.Dependency) ?*std.Build.Module {
+    const d = dep.builder;
+    if (d.modules.get("parley.process")) |made| return made;
+    const core = dep.module("parley");
+    const target = core.resolved_target.?;
+    const optimize = core.optimize.?;
+    const conduit = d.dependencyLazy("conduit", .{ .target = target, .optimize = optimize }) catch return null;
+    return d.addModule("parley.process", .{
+        .root_source_file = d.path("src/process.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "aegis", .module = aegis },
-            .{ .name = "strand", .module = strand },
-            .{ .name = "parley", .module = parley },
+            .{ .name = "aegis", .module = d.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+            .{ .name = "parley", .module = core },
+            .{ .name = "conduit", .module = conduit.module("conduit") },
         },
     });
-    const oauth = b.addModule("parley.oauth", .{
-        .root_source_file = b.path("src/oauth.zig"),
+}
+
+/// `parley.oauth`, MCP's authorization on clearance's OAuth 2.1 and on this
+/// instance's `parley.http`: made and kept as `http` is, and null until
+/// clearance and uplink are fetched.
+pub fn oauth(dep: *std.Build.Dependency) ?*std.Build.Module {
+    // std's lazyImport compares every package of the tree at comptime: a tree
+    // of a few dozen passes the default branch quota.
+    @setEvalBranchQuota(10_000);
+    const d = dep.builder;
+    if (d.modules.get("parley.oauth")) |made| return made;
+    const core = dep.module("parley");
+    const target = core.resolved_target.?;
+    const optimize = core.optimize.?;
+    // `http` asks for uplink before clearance is asked for, and what it made is
+    // looked at after: one pass marks both.
+    const asked = http(dep);
+    const clearance_build = d.lazyImport(@This(), "clearance") orelse return null;
+    const clearance = d.dependencyLazy("clearance", .{ .target = target, .optimize = optimize }) catch return null;
+    const flows = clearance_build.oauth(clearance) orelse return null;
+    const over_http = asked orelse return null;
+    const uplink = d.dependencyLazy("uplink", .{ .target = target, .optimize = optimize }) catch return null;
+    return d.addModule("parley.oauth", .{
+        .root_source_file = d.path("src/oauth.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "aegis", .module = aegis },
-            .{ .name = "parley", .module = parley },
-            .{ .name = "parley.http", .module = http },
+            .{ .name = "aegis", .module = d.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+            .{ .name = "parley", .module = core },
+            .{ .name = "parley.http", .module = over_http },
+            .{ .name = "uplink", .module = uplink.module("uplink") },
+            .{ .name = "clearance.oauth", .module = flows },
         },
     });
-    const validation = b.addModule("parley.validation", .{
-        .root_source_file = b.path("src/validation.zig"),
+}
+
+/// `parley.validation`, JSON Schema validation through strand_schema, the
+/// validator a client or a server is given: made and kept as `http` is, and
+/// null until strand_schema is fetched.
+pub fn validation(dep: *std.Build.Dependency) ?*std.Build.Module {
+    const d = dep.builder;
+    if (d.modules.get("parley.validation")) |made| return made;
+    const core = dep.module("parley");
+    const target = core.resolved_target.?;
+    const optimize = core.optimize.?;
+    const strand_schema = d.dependencyLazy("strand_schema", .{ .target = target, .optimize = optimize }) catch return null;
+    return d.addModule("parley.validation", .{
+        .root_source_file = d.path("src/validation.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "parley", .module = parley }},
+        .imports = &.{
+            .{ .name = "parley", .module = core },
+            .{ .name = "strand_schema", .module = strand_schema.module("strand_schema") },
+        },
     });
-    // Every lazy dependency the modules need is asked for before any is
-    // used, so one pass marks each one not fetched yet; the build then
-    // returns `error.LazyDependencyNeeded`, and Zig fetches them and
-    // configures again (std.Build.dependencyLazy).
-    const conduit = b.dependencyLazy("conduit", .{ .target = target, .optimize = optimize });
-    const uplink = b.dependencyLazy("uplink", .{ .target = target, .optimize = optimize });
-    const clearance = b.dependencyLazy("clearance", .{ .target = target, .optimize = optimize });
-    const strand_schema = b.dependencyLazy("strand_schema", .{ .target = target, .optimize = optimize });
-    process.addImport("conduit", (try conduit).module("conduit"));
-    const u = (try uplink).module("uplink");
-    http.addImport("uplink", u);
-    oauth.addImport("uplink", u);
-    const c = try clearance;
-    oauth.addImport("clearance", c.module("clearance"));
-    oauth.addImport("clearance.oauth", c.module("clearance.oauth"));
-    validation.addImport("strand_schema", (try strand_schema).module("strand_schema"));
 }
 
 /// parley's development: its tests, its properties, the example and the
@@ -92,6 +138,11 @@ pub fn dev(b: *std.Build, tools: type) void {
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
     const p = package.builder;
     const module = package.module("parley");
+    // The modules over it are made before any is taken, so one pass marks every
+    // package they need. Where one is not fetched yet the build ends at the
+    // first `module` or `dependency` below that lacks it, before Zig checks the
+    // options it was given: `addCi` declares the gate's at the end.
+    _ = .{ http(package), process(package), oauth(package), validation(package) };
     const strand = p.dependency("strand", .{ .target = target, .optimize = optimize });
     const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
 
@@ -104,8 +155,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     // parley's own tests run in its module; those of the modules beside it
     // are one more program, as each in its own compiled uplink and cloak again.
     const tests = suite(b, "parley-tests", target, optimize, filters);
-    // Each lazy dependency below is needed here: one not fetched yet ends
-    // this configure pass, and the build fetches it and configures again.
     const uplink_package = p.dependency("uplink", .{ .target = target, .optimize = optimize });
     const unit = b.step("unit", "Run the test suite alone");
     const tests_run = b.addRunArtifact(tests);
@@ -175,7 +224,6 @@ pub fn dev(b: *std.Build, tools: type) void {
                 .{ .name = "parley.http", .module = package.module("parley.http") },
                 .{ .name = "parley.process", .module = package.module("parley.process") },
                 .{ .name = "parley.validation", .module = package.module("parley.validation") },
-                .{ .name = "uplink", .module = uplink_package.module("uplink") },
             },
         }),
     });
@@ -263,20 +311,22 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    // A project that depends on parley by path, with only the packages
-    // parley needs: the build a consumer gets.
-    tools.preflight.addConsumerCheck(b, p, .{ .package = "parley", .program = p.path("ci/consumer.zig"), .modules = &.{ "parley", "parley.http", "parley.process", "parley.oauth", "parley.validation" } });
+    // A project that depends on parley by path for `parley` alone, with
+    // nothing to fetch from: it asks for no lazy dependency, since its build
+    // calls none of the functions above.
+    tools.preflight.addConsumerCheck(b, p, .{ .package = "parley", .program = p.path("ci/consumer.zig"), .modules = &.{"parley"} });
 }
 
 /// The tests run in the `parley` module itself, which gets shakedown for
 /// them, so a test binary holds one parley.
 fn suite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, filters: []const []const u8) *std.Build.Step.Compile {
-    const module = b.dependency("parley", .{ .target = target, .optimize = optimize }).module("parley");
+    const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
+    const module = package.module("parley");
     if (module.import_table.get("shakedown") == null) {
         module.addImport("shakedown", b.dependency("shakedown", .{ .target = target, .optimize = optimize }).module("shakedown"));
         // The validation tests give their clients and servers strand_schema's
         // validator: the one place parley's own module meets the module above it.
-        module.addImport("parley.validation", b.dependency("parley", .{ .target = target, .optimize = optimize }).module("parley.validation"));
+        module.addImport("parley.validation", package.module("parley.validation")); // made by `dev`
     }
     return b.addTest(.{ .name = name, .filters = filters, .root_module = module });
 }
@@ -292,6 +342,7 @@ fn fixtureServer(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
 /// benchmark holds it, to launch itself as the server it drives.
 fn fixtureModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Module {
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
+    const over_http = http(package) orelse return null;
     const uplink = package.builder.dependencyLazy("uplink", .{ .target = target, .optimize = optimize }) catch return null;
     const reactor = uplink.builder.dependencyLazy("reactor", .{ .target = target, .optimize = optimize }) catch return null;
     return b.createModule(.{
@@ -300,7 +351,7 @@ fn fixtureModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         .optimize = optimize,
         .imports = &.{
             .{ .name = "parley", .module = package.module("parley") },
-            .{ .name = "parley.http", .module = package.module("parley.http") },
+            .{ .name = "parley.http", .module = over_http },
             .{ .name = "uplink", .module = uplink.module("uplink") },
             .{ .name = "reactor", .module = reactor.module("reactor") },
         },

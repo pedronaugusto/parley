@@ -14,17 +14,37 @@ extension and authorization are built.
 ## Install
 
 Requires Zig 0.17.1. Fetch with `zig fetch --save
-git+https://github.com/pedronaugusto/parley`, then take the modules you use
-through `b.dependency` and add them to your executable's imports: `parley`, on
-std, strand (JSON), almanac (a task's times) and aegis (a std-only library of
-checked types); `parley.http` for Streamable HTTP, on uplink; `parley.process`,
-a client launching a server as a child process, on
-[conduit](https://github.com/pedronaugusto/conduit); `parley.oauth`,
-authorization over HTTP, on [clearance](https://github.com/pedronaugusto/clearance);
-and `parley.validation`, JSON Schema validation through
-[strand_schema](https://github.com/pedronaugusto/strand-schema). parley has no
-build options: uplink, conduit, clearance and strand_schema are fetched with
-it, and each compiles only in a program that imports the module over it.
+git+https://github.com/pedronaugusto/parley`, and take `parley` in your
+`build.zig`: servers and clients, stdio, on std, strand (JSON), almanac (a
+task's times) and aegis (a std-only library of checked types).
+
+```zig
+const parley = b.dependency("parley", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("parley", parley.module("parley"));
+```
+
+The modules over it are made when a build asks for them, each by a function of
+parley's `build.zig`, and what one needs is fetched on the first ask:
+
+| Module | Made by | For | Fetches |
+|---|---|---|---|
+| `parley.http` | `http` | Streamable HTTP | [uplink](https://github.com/pedronaugusto/uplink) |
+| `parley.process` | `process` | a client launching a server as a child process | [conduit](https://github.com/pedronaugusto/conduit) |
+| `parley.oauth` | `oauth` | authorization over HTTP | [clearance](https://github.com/pedronaugusto/clearance) and uplink |
+| `parley.validation` | `validation` | JSON Schema validation | [strand_schema](https://github.com/pedronaugusto/strand-schema) |
+
+```zig
+const http = @import("parley").http(parley) orelse return;
+exe.root_module.addImport("parley.http", http);
+```
+
+A function returns null while a package it needs is not fetched yet: return
+from `build`, and Zig fetches it and runs the build again. The uplink whose
+client, router and server the signatures of `parley.http` and `parley.oauth`
+take is `http.uplink`, so a program needs none of its own. What `parley.oauth`
+takes of OAuth's own, a token verifier or a store, is `clearance.oauth`'s: a
+program that makes one depends on the clearance parley pins. parley has no
+build options.
 
 Every client and server states whether it validates against JSON Schema:
 `.validator = &validation.json_schema` (with
@@ -117,7 +137,8 @@ Over Streamable HTTP, mounted on an uplink router:
 <!-- BEGIN GENERATED zig build docs -- http -->
 ```zig
 const http = @import("parley.http");
-const uplink = @import("uplink");
+
+const uplink = http.uplink; // the HTTP library parley is on
 
 // Streamable HTTP: the endpoint is an uplink handler, mounted at a path.
 var endpoint: http.Endpoint = .init(gpa, server, .{});
@@ -138,6 +159,13 @@ try serving.await(io);
 ```
 <!-- END GENERATED -->
 
+An endpoint serves requests that name this machine (`127.0.0.1`, `localhost`,
+`[::1]`) as their host, so a web page cannot reach it through a name of its
+own. `.hosts` names others: `.{ .named = &.{"mcp.example"} }`,
+`.{ .loopback_and = &.{"mcp.example"} }`, or `.any`. `.access` says who may
+send a request, asked before its body is read: an `http.Access` of your own, or
+an `oauth.Guard`, which takes a token its verifier accepts.
+
 A client, over HTTP here (`stdio.Channel` is the same over any pair of
 streams):
 
@@ -145,7 +173,8 @@ streams):
 ```zig
 const parley = @import("parley");
 const http = @import("parley.http");
-const uplink = @import("uplink");
+
+const uplink = http.uplink;
 
 // A client: the transport reaches the server (here over HTTP), and
 // `connect` learns which revision it speaks.
@@ -216,6 +245,8 @@ at each revision, batches on each transport, and the TypeScript SDK's
 - [uplink](https://github.com/pedronaugusto/uplink) (`parley.http`): HTTP.
 - [clearance](https://github.com/pedronaugusto/clearance) (`parley.oauth`):
   OAuth 2.1 and JOSE.
+- [conduit](https://github.com/pedronaugusto/conduit) (`parley.process`):
+  child processes.
 - [shakedown](https://github.com/pedronaugusto/shakedown) (tests only):
   properties, fuzzing and benchmarks.
 - [preflight](https://github.com/pedronaugusto/preflight) (development only):

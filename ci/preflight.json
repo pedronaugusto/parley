@@ -39,8 +39,7 @@
       "region": "client",
       "imports": [
         "parley",
-        "http",
-        "uplink"
+        "http"
       ]
     },
     "zig build docs -- process": {
@@ -54,8 +53,7 @@
       "source": "examples/usage.zig",
       "region": "http",
       "imports": [
-        "http",
-        "uplink"
+        "http"
       ]
     }
   },

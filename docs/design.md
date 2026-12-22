@@ -27,9 +27,12 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   correct, not a protocol error. Validation against a schema is a `Validator` the caller gives
   (`parley.validation` has strand_schema's); a remote `$ref` is never followed.
 - **Modules over lazy dependencies.** `parley` needs std, aegis, strand and almanac; `parley.http` adds uplink,
-  `parley.process` conduit, `parley.oauth` clearance, `parley.validation` strand_schema. Every module is always
-  declared and every lazy dependency asked for, so a stdio server compiles none of uplink, cloak, warp or
-  reactor. A choice is the program's imports, never a build option.
+  `parley.process` conduit, `parley.oauth` clearance and uplink, `parley.validation` strand_schema. `parley` is
+  always declared; each module over it is made by a function of parley's `build.zig` (`http`, `process`, `oauth`,
+  `validation`) on the first ask, and kept with the instance. Those functions alone ask for the lazy dependencies,
+  so a stdio server fetches none of uplink, cloak, warp or reactor. A choice is the program's asks, never a build
+  option: every project reaching parley builds the same one. `parley.http` exports the uplink its signatures use,
+  so a program names that one without pinning it.
 - **Io is the caller's.** Every blocking call takes `io`; parley stores none and runs no loop of its own. A
   request runs as a task in its connection's group (`io.concurrent`), so a long tool never blocks a
   cancellation, a ping or another request; one writer lock per connection writes a message whole. No `io.async`.

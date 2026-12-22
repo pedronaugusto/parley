@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `oauth.Authorizer.Options.grant` has no default and is a union: `.{ .authorization_code = .{ .sign_in = &sign_in, .client_name = "..." } }`, `.client_credentials`, `.{ .enterprise = ... }` or `.{ .jwt_bearer = &source }`. The options `sign_in`, `client_name`, `redirect_uri`, `application_type`, `metadata_url` and `offline` are fields of `Authorizer.AuthorizationCode`; `enterprise` and `assertion` are what their grants hold. A program that only refreshes gives a `SignIn` that answers `Declined`.
 - `oauth.Authorizer.Credentials` has `authentication`, `.none`, `.{ .secret = ... }` or `.{ .private_key_jwt = ... }`, in place of `secret` and `private_key_jwt`.
 - An `oauth.TokenStore` of a program's own keeps a set's `client_id`, and its `loadFn` takes the allocator before the `Io`. Kept tokens that name no client are not refreshed: the user signs in.
+- The modules `parley.http`, `parley.process`, `parley.oauth` and `parley.validation` are made when a build asks for them: `@import("parley").http(dependency) orelse return` in `build.zig`, and `process`, `oauth` and `validation` as well, in place of `dependency.module("parley.http")`. Each fetches what it needs on the first ask, and a program that uses `parley` alone fetches no uplink, conduit, clearance or strand_schema. The names a program imports are the same.
+- `build.zig.build` returns `void`: it asks for no lazy dependency.
 
 ### Added
 
