@@ -125,6 +125,10 @@ pub const Connection = struct {
     group: Io.Group = .init,
     /// The process's session, once a client opens one with `initialize`.
     session: ?*compat.Session = null,
+    /// Who the messages are from, as the transport authenticated them; null
+    /// where it did not (stdio). Set before a message is taken, its bytes
+    /// kept for the connection's life.
+    principal: ?[]const u8 = null,
     /// Private: where lines that belong to no request go.
     target: Sink.Target = .{ .sendFn = sendLine },
 
@@ -256,6 +260,7 @@ pub const Connection = struct {
                 if (std.mem.eql(u8, request.method, "initialize") and c.session == null and sessionEra(job)) {
                     const session = try c.gpa.create(compat.Session);
                     session.* = .init(c.gpa, c.server, c.options.session);
+                    session.principal = c.principal;
                     c.session = session;
                 }
                 // Which era answers it is decided here, in reading order.
@@ -672,7 +677,7 @@ const Job = struct {
     fn answer(job: *Job, io: Io) Server.HandleError!Server.Reply {
         const c = job.conn;
         if (job.session) |session| return session.handle(io, job.arena.allocator(), job.request, job.sink());
-        return c.server.serve(io, job.arena.allocator(), job.request, null, job.sink());
+        return c.server.serve(io, job.arena.allocator(), job.request, c.principal, job.sink());
     }
 
     fn waitCancel(cancel: *const aegis.Signal(void), io: Io) Io.Cancelable!void {

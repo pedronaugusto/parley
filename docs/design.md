@@ -86,6 +86,8 @@ client that did not declare the extension gets the call answered as asked, or
 session (`compat.Session`): the process on stdio, an `Mcp-Session-Id` over
 HTTP. The session holds what a modern request would carry, and answers what
 only those revisions have: `ping`, `logging/setLevel`, `resources/subscribe`.
+It is the principal's who opened it: its requests are theirs, and over HTTP a
+request on it from anyone else finds no session.
 Input a handler asks for goes to the client as the server's own requests
 (`elicitation/create`, `sampling/createMessage`, `roots/list`), and the
 handler is called again with the answers. A handler is the same in both eras.

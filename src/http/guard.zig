@@ -87,6 +87,12 @@ fn loopbackHost(authority: []const u8) bool {
 
 pub const Admitted = struct { principal: ?[]const u8 };
 
+/// Whether `a` and `b` are one principal, or nobody told apart either time.
+pub fn samePrincipal(a: ?[]const u8, b: ?[]const u8) bool {
+    const one = a orelse return b == null;
+    return if (b) |other| std.mem.eql(u8, one, other) else false;
+}
+
 /// Holds `request` to `access`: who sent it, or null when it is refused
 /// (the refusal written).
 pub fn checkAccess(access_: ?*Access, io: Io, arena: Allocator, request: *const Request, response: *Response, message: ?wire.Message) anyerror!?Admitted {

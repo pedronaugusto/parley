@@ -59,6 +59,11 @@ pub const Session = struct {
     listener: subscriptions.Listener,
     /// Private: the server's requests sent, which number the next.
     next_id: aegis.Atomic(Asked) = .init(.fromRaw(1)),
+    /// Who opened the session, as the transport authenticated them; null
+    /// where it did not (stdio). Every request on it is theirs: the
+    /// transport sets it before the session is given a request, takes none
+    /// on it from another, and keeps its bytes for the session's life.
+    principal: ?[]const u8 = null,
 
     const Held = struct {
         /// What the handshake gave, kept for the session's life.
@@ -143,6 +148,7 @@ pub const Session = struct {
                 .log_level = h.log_level,
                 .progress_token = m.progress_token,
                 .meta = m.raw,
+                .principal = s.principal,
             };
         };
         var current = request;

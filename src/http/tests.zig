@@ -689,6 +689,89 @@ test "a batch over HTTP is refused whole on a 2025-11-25 session and without one
     try expectContains(later.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
 }
 
+/// Admits everyone, as the principal their `X-Name` names.
+const ByName = struct {
+    access: Endpoint.Access = .{ .checkFn = check },
+
+    fn check(_: *Endpoint.Access, _: Io, arena: std.mem.Allocator, request: *const uplink.server.Request, _: ?parley.wire.Message) Endpoint.Access.Error!Endpoint.Verdict {
+        return .{ .admitted = if (request.headers.get("X-Name")) |name| try arena.dupe(u8, name) else null };
+    }
+};
+
+fn whoami(call: *Call) Call.Error!parley.ToolResult {
+    return .ofText(call.context.principal orelse "nobody");
+}
+
+test "a session is its opener's: its handlers see who opened it, and nobody else is answered on it" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try h.core.addTool(io, .{ .name = "whoami" }, whoami);
+    var by_name: ByName = .{};
+    h.endpoint.options.access = &by_name.access;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    var opened = try h.client.send(io, .{ .method = .post, .url = url, .headers = &.{
+        .{ .name = "Content-Type", .value = "application/json" },
+        .{ .name = "Accept", .value = "application/json, text/event-stream" },
+        .{ .name = "X-Name", .value = "ada" },
+    }, .body = .{ .bytes = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}" } });
+    const session = try a.dupe(u8, opened.headers.get("Mcp-Session-Id") orelse return error.TestNoSession);
+    _ = try opened.collect(a, io, .limited(1 << 16));
+    opened.deinit(io);
+
+    const call = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"whoami\"}}";
+    const named: uplink.Header = .{ .name = "Mcp-Session-Id", .value = session };
+    const ada: uplink.Header = .{ .name = "X-Name", .value = "ada" };
+    const bob: uplink.Header = .{ .name = "X-Name", .value = "bob" };
+    for ([_][]const u8{ call, "[" ++ call ++ "]" }) |body| {
+        const hers = try h.post(io, a, body, &.{ named, ada });
+        try expect.equal(std.http.Status.ok, hers.status);
+        try expectContains(hers.body, "\"text\":\"ada\"");
+        try expect.equal(std.http.Status.not_found, (try h.post(io, a, body, &.{ named, bob })).status);
+        try expect.equal(std.http.Status.not_found, (try h.post(io, a, body, &.{named})).status);
+    }
+    // Neither his stream nor his end of it: it is still hers after.
+    for ([_]uplink.Method{ .get, .delete }) |method| {
+        var refused = try h.client.send(io, .{ .method = method, .url = url, .headers = &.{ named, bob, .{ .name = "Accept", .value = "text/event-stream" } } });
+        defer refused.deinit(io);
+        try expect.equal(std.http.Status.not_found, refused.status);
+    }
+    try expect.equal(std.http.Status.ok, (try h.post(io, a, call, &.{ named, ada })).status);
+}
+
+test "HTTP+SSE: a session is its opener's: its handlers see who opened it, and nobody else's POST is taken" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try h.core.addTool(io, .{ .name = "whoami" }, whoami);
+    var by_name: ByName = .{};
+    h.sse.options.access = &by_name.access;
+    var c: SseClient = undefined;
+    try c.openAs(&h, io, "ada");
+    defer c.close(io);
+    const call = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"whoami\"}}";
+    try expect.equal(std.http.Status.accepted, try c.post(io, initialize_2024));
+    _ = try c.next();
+    try expect.equal(std.http.Status.accepted, try c.post(io, call));
+    try expectContains(try c.next(), "\"text\":\"ada\"");
+    c.name = "bob";
+    for ([_][]const u8{ call, "[" ++ call ++ "]", "{not json" }) |body| {
+        try expect.equal(std.http.Status.not_found, try c.post(io, body));
+    }
+    // A 2026-07-28 request on the stream is hers too.
+    c.name = "ada";
+    try expect.equal(std.http.Status.accepted, try c.post(io, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"whoami\"," ++ meta ++ "}}"));
+    const modern = try c.next();
+    try expectContains(modern, "\"id\":3");
+    try expectContains(modern, "\"text\":\"ada\"");
+}
+
 /// A 2024-11-05 client's stream on the HTTP+SSE endpoint, and where it
 /// POSTs.
 const SseClient = struct {
@@ -698,9 +781,16 @@ const SseClient = struct {
     data: [1 << 16]u8,
     url_buffer: [256]u8,
     url: []const u8,
+    /// Who it says it is, in `X-Name`.
+    name: []const u8,
 
     fn open(c: *SseClient, h: *Harness, io: Io) !void {
+        return c.openAs(h, io, "anyone");
+    }
+
+    fn openAs(c: *SseClient, h: *Harness, io: Io, name: []const u8) !void {
         c.h = h;
+        c.name = name;
         var url_buffer: [64]u8 = undefined;
         const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/sse", .{h.port});
         // The stream is left open, never read to an end: its connection is
@@ -708,6 +798,7 @@ const SseClient = struct {
         c.stream = try h.client.send(io, .{ .method = .get, .url = url, .headers = &.{
             .{ .name = "Accept", .value = "text/event-stream" },
             .{ .name = "Connection", .value = "close" },
+            .{ .name = "X-Name", .value = name },
         } });
         errdefer c.stream.deinit(io);
         try expect.equal(std.http.Status.ok, c.stream.status);
@@ -723,7 +814,10 @@ const SseClient = struct {
     }
 
     fn post(c: *SseClient, io: Io, body: []const u8) !std.http.Status {
-        var response = try c.h.client.send(io, .{ .method = .post, .url = c.url, .headers = &.{.{ .name = "Content-Type", .value = "application/json" }}, .body = .{ .bytes = body } });
+        var response = try c.h.client.send(io, .{ .method = .post, .url = c.url, .headers = &.{
+            .{ .name = "Content-Type", .value = "application/json" },
+            .{ .name = "X-Name", .value = c.name },
+        }, .body = .{ .bytes = body } });
         defer response.deinit(io);
         return response.status;
     }

@@ -44,6 +44,9 @@ sessions: aegis.BlockingGuarded(std.ArrayList(*Entry)) = .init(.empty),
 const Entry = struct {
     id: [32]u8,
     session: parley.compat.Session,
+    /// Who opened it, on the endpoint's allocator: the session's principal,
+    /// and the only one it answers.
+    principal: ?[]const u8 = null,
     refs: aegis.Atomic(Holders) = .init(.fromRaw(1)),
     /// Whether its GET stream is open (one at a time).
     streaming: aegis.Atomic(Streaming) = .init(.closed),
@@ -53,7 +56,12 @@ const Entry = struct {
     fn release(entry: *Entry, gpa: Allocator) void {
         if (!entry.refs.fetchSubWrapping(.fromRaw(1), .acq_rel).eql(.fromRaw(1))) return;
         entry.session.deinit();
+        if (entry.principal) |p| gpa.free(p);
         gpa.destroy(entry);
+    }
+
+    fn belongsTo(entry: *const Entry, principal: ?[]const u8) bool {
+        return guard.samePrincipal(entry.principal, principal);
     }
 };
 
@@ -129,12 +137,12 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
         return refuse(io, response, .forbidden, null, .invalid_request, guard.not_served);
     const session_id = request.headers.get(headers.session_id);
     if (std.mem.eql(u8, request.method.name, "GET")) {
-        _ = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
-        return e.openStream(io, response, session_id, request.headers.get("Accept"));
+        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
+        return e.openStream(io, response, session_id, request.headers.get("Accept"), admitted.principal);
     }
     if (std.mem.eql(u8, request.method.name, "DELETE")) {
-        _ = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
-        return e.endSession(io, response, session_id);
+        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
+        return e.endSession(io, response, session_id, admitted.principal);
     }
     if (!std.mem.eql(u8, request.method.name, "POST")) {
         try response.header("Allow", "GET, POST, DELETE");
@@ -170,7 +178,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
 
     // The session era: a request naming a session, or one opening it.
     if (session_id) |id| {
-        const entry = e.lookup(io, id) orelse return refuse(io, response, .not_found, idOf(message), .invalid_request, "Session not found: initialize again");
+        const entry = e.lookupFor(io, id, admitted.principal) orelse return refuse(io, response, .not_found, idOf(message), .invalid_request, no_session);
         defer entry.release(e.gpa);
         return e.serveSession(io, arena, request, response, entry, message);
     }
@@ -178,7 +186,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     // a modern request is served statelessly, and that revision has no
     // `initialize`.
     if (message == .request and std.mem.eql(u8, message.request.method, "initialize") and !try modern(arena, message.request, e.server.jsonLimits()))
-        return e.openSession(io, arena, response, message.request);
+        return e.openSession(io, arena, response, message.request, admitted.principal);
 
     const req = switch (message) {
         .request => |r| r,
@@ -297,13 +305,16 @@ fn idOf(message: wire.Message) ?wire.Id {
     };
 }
 
-/// `initialize`: a new session, named in the answer's `Mcp-Session-Id`.
-fn openSession(e: *Endpoint, io: Io, arena: Allocator, response: *Response, req: wire.Request) anyerror!void {
+/// `initialize`: a new session of `principal`'s, named in the answer's
+/// `Mcp-Session-Id`.
+fn openSession(e: *Endpoint, io: Io, arena: Allocator, response: *Response, req: wire.Request, principal: ?[]const u8) anyerror!void {
     const entry = try e.gpa.create(Entry);
     errdefer e.gpa.destroy(entry);
     var random: [16]u8 = undefined;
     try io.randomSecure(&random);
     entry.* = .{ .id = std.fmt.bytesToHex(random, .lower), .session = .init(e.gpa, e.server, e.options.session), .used = .init(now(io)) };
+    if (principal) |p| entry.principal = try e.gpa.dupe(u8, p);
+    entry.session.principal = entry.principal;
     var stream: Stream = .init(io, response);
     const reply = try entry.session.handle(io, arena, req, stream.sink(e));
     if (reply == .result) {
@@ -342,7 +353,19 @@ fn admit(e: *Endpoint, io: Io, entry: *Entry) Io.Cancelable!void {
     };
 }
 
-/// The session named `id`, held until `release`.
+/// Why a request on a session is refused where there is none by its name, or
+/// it is another principal's, which is not told apart.
+const no_session = "Session not found: initialize again";
+
+/// The session named `id`, held until `release`, where `principal` opened it.
+fn lookupFor(e: *Endpoint, io: Io, id: []const u8, principal: ?[]const u8) ?*Entry {
+    const entry = e.lookup(io, id) orelse return null;
+    if (entry.belongsTo(principal)) return entry;
+    entry.release(e.gpa);
+    return null;
+}
+
+/// The session named `id`, whoever opened it, held until `release`.
 fn lookup(e: *Endpoint, io: Io, id: []const u8) ?*Entry {
     var held = e.sessions.acquireUncancelable(io);
     defer held.deinit(io);
@@ -397,9 +420,15 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
         error.OutOfMemory => return err,
         error.Malformed, error.Invalid => return refuse(io, response, .bad_request, fault.id, fault.code, fault.reason),
     };
-    for (elements) |element| if (element.read == .message) {
-        _ = try guard.checkAccess(e.options.access, io, arena, request, response, element.read.message) orelse return;
-    };
+    var checked = false;
+    for (elements) |element| {
+        // One refused by its bytes is held to the access as a request
+        // without a message, unless another in the batch was.
+        const message: ?wire.Message = if (element.read == .message) element.read.message else if (checked) continue else null;
+        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, message) orelse return;
+        if (!entry.belongsTo(admitted.principal)) return refuse(io, response, .not_found, null, .invalid_request, no_session);
+        checked = true;
+    }
     if (request.headers.get(headers.protocol_version)) |version| {
         if (!std.mem.eql(u8, version, session.revision(io).text()))
             return refuse(io, response, .bad_request, null, .invalid_request, "MCP-Protocol-Version is not the session's version");
@@ -511,14 +540,14 @@ fn writeReply(e: *Endpoint, arena: Allocator, w: *Io.Writer, id: wire.Id, reply:
 
 /// GET: the session's own stream, where its list changes and resource
 /// updates go; one at a time.
-fn openStream(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8, accept: ?[]const u8) anyerror!void {
+fn openStream(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8, accept: ?[]const u8, principal: ?[]const u8) anyerror!void {
     const id = session_id orelse {
         try response.header("Allow", "POST, DELETE");
         return refuse(io, response, .method_not_allowed, null, .invalid_request, "GET opens a session's stream: there is no stream without a session");
     };
     if (accept == null or std.mem.find(u8, accept.?, "text/event-stream") == null)
         return refuse(io, response, .not_acceptable, null, .invalid_request, "Accept must list text/event-stream");
-    const entry = e.lookup(io, id) orelse return refuse(io, response, .not_found, null, .invalid_request, "Session not found: initialize again");
+    const entry = e.lookupFor(io, id, principal) orelse return refuse(io, response, .not_found, null, .invalid_request, no_session);
     defer entry.release(e.gpa);
     if (entry.streaming.swap(.open, .acq_rel) == .open) return refuse(io, response, .conflict, null, .invalid_request, "The session's stream is open already");
     defer entry.streaming.store(.closed, .release);
@@ -540,14 +569,14 @@ fn openStream(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8
     return ended;
 }
 
-/// DELETE: the session ends.
-fn endSession(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8) anyerror!void {
+/// DELETE: the session ends, where `principal` opened it.
+fn endSession(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8, principal: ?[]const u8) anyerror!void {
     const id = session_id orelse return refuse(io, response, .bad_request, null, .invalid_request, "DELETE ends a session: name it in Mcp-Session-Id");
     const gone = found: {
         var held = e.sessions.acquireUncancelable(io);
         defer held.deinit(io);
         const sessions = held.value();
-        for (sessions.items, 0..) |entry, i| if (std.mem.eql(u8, &entry.id, id)) break :found sessions.swapRemove(i);
+        for (sessions.items, 0..) |entry, i| if (std.mem.eql(u8, &entry.id, id) and entry.belongsTo(principal)) break :found sessions.swapRemove(i);
         break :found null;
     } orelse return refuse(io, response, .not_found, null, .invalid_request, "Session not found");
     // Its stream, if one is open, ends with it.

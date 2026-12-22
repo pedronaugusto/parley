@@ -93,6 +93,9 @@ const Session = struct {
     io: Io,
     response: *Response,
     connection: parley.stdio.Connection,
+    /// Who opened it, on the endpoint's allocator: the connection's
+    /// principal, and the only one whose POSTs it takes.
+    principal: ?[]const u8 = null,
     /// Private: who holds it: its stream, and each POST finding it.
     refs: aegis.Atomic(Holders) = .init(.fromRaw(1)),
     /// Set once the stream's first event, which names the session, is
@@ -155,19 +158,20 @@ fn handle(e: *SseEndpoint, io: Io, request: *Request, response: *Response) anyer
     if (!guard.served(e.served(), request))
         return refuse(io, response, .forbidden, null, .invalid_request, guard.not_served);
     if (std.mem.eql(u8, request.method.name, "GET")) {
-        _ = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
+        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
         const accept = request.headers.get("Accept") orelse "";
         if (std.mem.find(u8, accept, "text/event-stream") == null and std.mem.find(u8, accept, "*/*") == null)
             return refuse(io, response, .not_acceptable, null, .invalid_request, "Accept must list text/event-stream");
-        return e.open(io, request, response);
+        return e.open(io, request, response, admitted.principal);
     }
     if (std.mem.eql(u8, request.method.name, "POST")) return e.post(io, arena, request, response);
     try response.header("Allow", "GET, POST");
     return refuse(io, response, .method_not_allowed, null, .invalid_request, "The HTTP+SSE endpoint takes GET for a session's stream and POST for its messages");
 }
 
-/// GET: a session, whose stream this response is until the client leaves.
-fn open(e: *SseEndpoint, io: Io, request: *Request, response: *Response) anyerror!void {
+/// GET: a session of `principal`'s, whose stream this response is until the
+/// client leaves.
+fn open(e: *SseEndpoint, io: Io, request: *Request, response: *Response, principal: ?[]const u8) anyerror!void {
     const session = try e.gpa.create(Session);
     var random: [16]u8 = undefined;
     io.randomSecure(&random) catch |err| {
@@ -176,8 +180,13 @@ fn open(e: *SseEndpoint, io: Io, request: *Request, response: *Response) anyerro
     };
     session.* = .{ .id = std.fmt.bytesToHex(random, .lower), .io = io, .response = response, .connection = undefined };
     session.connection = .init(e.gpa, e.server, &session.out, e.options.connection);
+    if (principal) |p| session.principal = e.gpa.dupe(u8, p) catch |err| {
+        e.destroy(session);
+        return err;
+    };
+    session.connection.principal = session.principal;
     if (!try e.admit(io, session)) {
-        e.gpa.destroy(session);
+        e.destroy(session);
         return refuse(io, response, .service_unavailable, null, .internal_error, "The server holds as many sessions as it takes");
     }
     // Last, the response ends: the connection, which writes to it, has
@@ -236,6 +245,9 @@ fn announce(io: Io, request: *Request, response: *Response, session: *Session) a
     return true;
 }
 
+/// Why a POST naming no session of its sender's is refused.
+const no_session = "Session not found: open a stream again";
+
 /// POST: a message for the session it names, answered on its stream.
 fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: *Response) anyerror!void {
     const id = sessionOf(request.query) orelse
@@ -243,7 +255,7 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
     if (!guard.isJson(request.headers.get("Content-Type")))
         return refuse(io, response, .unsupported_media_type, null, .invalid_request, "The body is application/json");
     const session = e.lookup(io, id) orelse
-        return refuse(io, response, .not_found, null, .invalid_request, "Session not found: open a stream again");
+        return refuse(io, response, .not_found, null, .invalid_request, no_session);
     defer e.release(session);
     // The server's message limit bounds the body, read onto `gpa`: the
     // connection keeps it while it is answered.
@@ -252,7 +264,7 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
         else => return err,
     };
     if (e.options.access != null) {
-        if (!try e.admitted(io, arena, request, response, body)) {
+        if (!try e.admitsBody(io, arena, request, response, session, body)) {
             e.gpa.free(body);
             return;
         }
@@ -271,27 +283,39 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
     return response.end(io);
 }
 
-/// Whether each message `body` holds passes the endpoint's access; a
-/// refusal is written. A body that does not decode is the connection's to
-/// refuse, on the stream, as any other.
-fn admitted(e: *SseEndpoint, io: Io, arena: Allocator, request: *const Request, response: *Response, body: []const u8) anyerror!bool {
+/// Whether each message `body` holds passes the endpoint's access, from the
+/// principal who opened `session`; a refusal is written. A body that does
+/// not decode is held to the access as a request without a message, and is
+/// then the connection's to refuse, on the stream, as any other.
+fn admitsBody(e: *SseEndpoint, io: Io, arena: Allocator, request: *const Request, response: *Response, session: *const Session, body: []const u8) anyerror!bool {
     const limits = e.server.jsonLimits();
     if (wire.isBatch(body)) {
         const elements = wire.decodeBatch(arena, body, .{ .limits = limits }) catch |err| switch (err) {
             error.OutOfMemory => return err,
-            error.Malformed, error.Invalid => return true,
+            error.Malformed, error.Invalid => return e.admits(io, arena, request, response, session, null),
         };
+        var checked = false;
         for (elements) |element| if (element.read == .message) {
-            _ = try guard.checkAccess(e.options.access, io, arena, request, response, element.read.message) orelse return false;
+            if (!try e.admits(io, arena, request, response, session, element.read.message)) return false;
+            checked = true;
         };
-        return true;
+        return checked or try e.admits(io, arena, request, response, session, null);
     }
     const message = wire.decode(arena, body, .{ .limits = limits }) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        error.Malformed, error.Invalid => return true,
+        error.Malformed, error.Invalid => return e.admits(io, arena, request, response, session, null),
     };
-    _ = try guard.checkAccess(e.options.access, io, arena, request, response, message) orelse return false;
-    return true;
+    return e.admits(io, arena, request, response, session, message);
+}
+
+/// Whether `request`, holding `message`, passes the endpoint's access, from
+/// the principal who opened `session`; a refusal is written.
+fn admits(e: *SseEndpoint, io: Io, arena: Allocator, request: *const Request, response: *Response, session: *const Session, message: ?wire.Message) anyerror!bool {
+    const sender = try guard.checkAccess(e.options.access, io, arena, request, response, message) orelse return false;
+    if (guard.samePrincipal(session.principal, sender.principal)) return true;
+    // Another's session is not told apart from none.
+    try refuse(io, response, .not_found, null, .invalid_request, no_session);
+    return false;
 }
 
 /// The session a query names.
@@ -334,5 +358,11 @@ fn lookup(e: *SseEndpoint, io: Io, id: []const u8) ?*Session {
 }
 
 fn release(e: *SseEndpoint, session: *Session) void {
-    if (session.refs.fetchSubWrapping(.fromRaw(1), .acq_rel).eql(.fromRaw(1))) e.gpa.destroy(session);
+    if (session.refs.fetchSubWrapping(.fromRaw(1), .acq_rel).eql(.fromRaw(1))) e.destroy(session);
+}
+
+/// Frees a session no one holds, its connection stopped or never used.
+fn destroy(e: *SseEndpoint, session: *Session) void {
+    if (session.principal) |p| e.gpa.free(p);
+    e.gpa.destroy(session);
 }
