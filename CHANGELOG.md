@@ -27,6 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task's `lastUpdatedAt` is later at every change, two within one millisecond among them.
 - `http.Endpoint` holds a session until its `initialize` is answered, and fails the request where it has no memory to keep the session.
 - A tool call that runs as a task counts its rounds of input against `Client.Options.max_rounds`, leaves at least 10 ms between two polls whatever interval the server names, and cancels the task when the call is canceled or fails before the task has ended.
+- A session's call whose answer's event stream was reopened, and closes before the answer again, frees the closed stream once, whatever becomes of the next.
 
 ## [0.9.1] - 2026-12-22
 

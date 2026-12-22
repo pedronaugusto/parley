@@ -461,6 +461,8 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         });
         if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
         if (reopened) |*r| r.deinit(io);
+        // Freed already, should the next not be answered.
+        reopened = null;
         reopened = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } } }) catch |err| return sendError(err);
         response = &reopened.?;
     }

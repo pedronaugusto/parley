@@ -284,6 +284,127 @@ test "the client over HTTP: modern, and a session whose input comes as the serve
     try clientRound(io, &h, &.{.@"2025-11-25"}, .session);
 }
 
+/// A session server whose answer to a call is its script's, in place of
+/// parley's own: what the client must take from any server.
+const Scripted = struct {
+    handler: uplink.server.Handler = .{ .handleFn = handle },
+    script: Script,
+    /// The call's id, and how often its stream was reopened.
+    called: std.atomic.Value(i64) = .init(0),
+    reopened: std.atomic.Value(u32) = .init(0),
+    http: uplink.Server,
+    listener: Io.net.Server,
+    serving: Io.Future(uplink.Server.ServeError!void),
+    web: uplink.Client,
+    url_buffer: [64]u8,
+    remote: Transport,
+    client: parley.Client,
+
+    const Script = enum {
+        /// The call's stream, and the first that reopens it, close before
+        /// the answer; the next is never answered.
+        closes_twice,
+    };
+
+    /// Serves `script`, and a client of 2025-11-25 whose requests take
+    /// `timeout` at most.
+    fn start(s: *Scripted, io: Io, script: Script, timeout: parley.Client.Duration) !void {
+        s.handler = .{ .handleFn = handle };
+        s.script = script;
+        s.called = .init(0);
+        s.reopened = .init(0);
+        s.http = .init(testing.allocator, .{}, &s.handler);
+        s.listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+        s.serving = try io.concurrent(uplink.Server.serve, .{ &s.http, io, &s.listener });
+        s.web = .init(testing.allocator, .{});
+        const url = try std.mem.print(&s.url_buffer, "http://127.0.0.1:{d}/mcp", .{s.listener.socket.address.getPort()});
+        s.remote = .init(testing.allocator, &s.web, url, .{});
+        s.client = .init(testing.allocator, s.remote.transport(), .{
+            .info = .{ .name = "c", .version = "1" },
+            .validator = null,
+            .revisions = &.{.@"2025-11-25"},
+            .timeout = timeout,
+        });
+    }
+
+    fn stop(s: *Scripted, io: Io) void {
+        s.remote.close(io);
+        s.client.deinit();
+        s.remote.deinit();
+        s.web.deinit(io);
+        s.http.shutdown(io);
+        // serve ends with the shutdown; its result is not what the test checks
+        s.serving.await(io) catch {};
+        s.http.deinit(io);
+        s.listener.deinit(io);
+    }
+
+    /// Connects, and calls a tool.
+    fn call(s: *Scripted, io: Io, arena: std.mem.Allocator) !parley.Client.ToolOutcome {
+        try s.client.connect(io);
+        return s.client.callTool(io, arena, "any", .{}, null);
+    }
+
+    fn handle(h: *uplink.server.Handler, io: Io, request: *uplink.server.Request, response: *uplink.server.Response) anyerror!void {
+        const s: *Scripted = @alignCast(@fieldParentPtr("handler", h));
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        if (request.method.eql(.get)) {
+            // The session's own stream: there is none.
+            if (request.headers.get("Last-Event-ID") == null) {
+                response.status = .method_not_allowed;
+                return response.end(io);
+            }
+            return s.reopen(io, request, response, s.reopened.fetchAdd(1, .acq_rel));
+        }
+        const body = try request.collect(arena, io, .limited(1 << 16));
+        const message = try parley.wire.decode(arena, body, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+        if (message != .request) {
+            response.status = .accepted;
+            return response.end(io);
+        }
+        const id = message.request.id;
+        if (std.mem.eql(u8, message.request.method, "initialize")) {
+            try response.header("Content-Type", "application/json");
+            try response.header("Mcp-Session-Id", "scripted");
+            var out: Io.Writer.Allocating = .init(arena);
+            try parley.wire.writeResult(&out.writer, id, "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"s\",\"version\":\"0\"}}");
+            return response.send(io, out.written());
+        }
+        s.called.store(id.integer, .release);
+        switch (s.script) {
+            .closes_twice => return closed(io, response, "id: 1\nretry: 10\ndata:\n\n"),
+        }
+    }
+
+    fn reopen(s: *Scripted, io: Io, request: *uplink.server.Request, response: *uplink.server.Response, nth: u32) anyerror!void {
+        switch (s.script) {
+            .closes_twice => {
+                if (nth == 0) return closed(io, response, "id: 2\nretry: 10\ndata:\n\n");
+                _ = try request.gone(io, .none);
+            },
+        }
+    }
+
+    /// An event stream of `events`, closed after them.
+    fn closed(io: Io, response: *uplink.server.Response, events: []const u8) !void {
+        try response.header("Content-Type", "text/event-stream");
+        return response.send(io, events);
+    }
+};
+
+test "a call whose reopened stream closes too, and is then never answered, times out" {
+    const io = testing.io;
+    var s: Scripted = undefined;
+    try s.start(io, .closes_twice, .literal("1s"));
+    defer s.stop(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
+    try testing.expect(s.reopened.load(.acquire) >= 2);
+}
+
 /// An `Io` with no task to spare.
 const Serial = shakedown.Layer(u8, .{
     .concurrent = struct {
