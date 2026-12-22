@@ -427,6 +427,9 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
     return body;
 }
 
+/// std's durations, compared.
+const Nanoseconds = aegis.units.Duration(.nanosecond, i96);
+
 /// The answer from an event stream, handing what comes before it to the
 /// exchange; a stream closed before it is reopened with `Last-Event-ID`, all
 /// of it within the request's time, which ends at `until`.
@@ -483,7 +486,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         const wait = (retry orelse aegis.units.Duration(.millisecond, u64).fromRaw(1000)).toIoDuration();
         // What the server would answer after the request's time is not
         // waited for.
-        if (until.toDurationFromNow(io)) |left| if (left.raw.nanoseconds <= wait.nanoseconds) return error.TimedOut;
+        if (until.toDurationFromNow(io)) |left| if (Nanoseconds.fromIoDuration(left.raw, .exact).compare(.fromIoDuration(wait, .exact)) != .gt) return error.TimedOut;
         io.sleep(wait, .awake) catch return error.Canceled;
         var fields: std.ArrayList(std.http.Header) = .empty;
         try fields.appendSlice(arena, &.{

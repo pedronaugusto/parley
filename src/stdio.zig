@@ -113,7 +113,7 @@ pub const Out = struct {
 /// only where the last one ends. A write stopped partway, its task canceled,
 /// leaves the rest of its message here, and whoever writes next writes that
 /// first. One task at a time.
-const Outgoing = struct {
+pub const Outgoing = struct {
     /// Where the message stopped partway goes on.
     cut: ?WriteEnd = null,
     /// What is still to be written of it, `sent` bytes of it already.
@@ -180,8 +180,9 @@ const Outgoing = struct {
             return;
         };
         o.cut = end;
-        // Only a cancel notice follows one: its request ends without it.
-        o.after.appendSlice(gpa, after) catch return;
+        // Kept whole, or not at all: only a cancel notice follows one, and
+        // its request ends without it.
+        o.after.appendSlice(gpa, after) catch o.after.clearAndFree(gpa);
     }
 };
 
@@ -973,12 +974,12 @@ pub const Channel = struct {
         var sending = try io.concurrent(sendRequest, .{ ch, io, &waiter, exchange.message, notice });
         // Answered before it was read whole: the rest is written with the
         // next message.
-        defer sending.cancel(io) catch {};
+        defer _ = sending.cancel(io);
         const got = waiter.answer.waitTimeout(io, deadline) catch |err| {
             // Canceled or out of time: the server is told, and stops. One it
             // has not read whole is stopped partway, and the notice goes
             // after the rest of it.
-            if (sending.cancel(io)) |_| try ch.tell(io, notice) else |_| {}
+            if (sending.cancel(io)) _ = try ch.tell(io, notice);
             return switch (err) {
                 error.Canceled => error.Canceled,
                 error.Timeout => error.TimedOut,
@@ -993,35 +994,36 @@ pub const Channel = struct {
     }
 
     /// Writes a request, on a task of its own: the task that waits for its
-    /// answer gives up on a server that does not read it.
-    fn sendRequest(ch: *Channel, io: Io, waiter: *Waiter, message: []const u8, notice: []const u8) error{ Closed, Canceled }!void {
+    /// answer gives up on a server that does not read it. Whether the server
+    /// was sent it whole.
+    fn sendRequest(ch: *Channel, io: Io, waiter: *Waiter, message: []const u8, notice: []const u8) bool {
         ch.write(io, message, notice) catch |err| {
             // Nothing answers what the server cannot read.
             if (err == error.Closed) ch.settle(io, waiter, .closed);
-            return err;
+            return false;
         };
+        return true;
     }
 
-    /// Sends `notice`, waiting `notice_wait` at most. `Canceled`: the
-    /// request's task was, which is the request's end.
-    fn tell(ch: *Channel, io: Io, notice: []const u8) Io.Cancelable!void {
-        if (notice.len == 0) return;
-        var told: aegis.Signal(void) = .{};
-        // With no task for it the server is told nothing, and the request
-        // ends either way.
-        var telling = io.concurrent(sendNotice, .{ ch, io, notice, &told }) catch return;
+    /// Sends `notice`, waiting `notice_wait` at most: whether the server was
+    /// sent it, and the request ends either way. `Canceled`: the request's
+    /// task was, which is the request's end.
+    fn tell(ch: *Channel, io: Io, notice: []const u8) Io.Cancelable!bool {
+        if (notice.len == 0) return false;
+        var told: aegis.Signal(bool) = .{};
+        var telling = io.concurrent(sendNotice, .{ ch, io, notice, &told }) catch return false;
         defer telling.cancel(io);
-        _ = told.waitTimeout(io, .{ .duration = .{ .raw = notice_wait.toIoDuration(), .clock = .awake } }) catch |err| switch (err) {
+        const sent = told.waitTimeout(io, .{ .duration = .{ .raw = notice_wait.toIoDuration(), .clock = .awake } }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
-            error.Timeout => {},
+            error.Timeout => return false,
         };
+        return sent.*;
     }
 
-    fn sendNotice(ch: *Channel, io: Io, notice: []const u8, told: *aegis.Signal(void)) void {
-        // The server's input is gone, or it takes too long to read: the
-        // request ends either way.
-        ch.write(io, notice, "") catch {};
-        aegis.assert.invariant(told.set(io, {}), "one task sends the notice");
+    fn sendNotice(ch: *Channel, io: Io, notice: []const u8, told: *aegis.Signal(bool)) void {
+        // Not where the server's input is gone, or it takes too long to read.
+        const sent = if (ch.write(io, notice, "")) |_| true else |_| false;
+        aegis.assert.invariant(told.set(io, sent), "one task sends the notice");
     }
 
     /// `notifications/cancelled` for the request `id`; empty for an id too

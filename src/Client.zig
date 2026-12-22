@@ -779,21 +779,23 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, rounds:
         .interval = if (named.pollIntervalMs) |ms| .fromRaw(ms) else .literal("1s"),
     };
     return c.pollTask(io, arena, &task, rounds, diagnostics) catch |err| {
-        if (!task.ended) c.stopTask(io, &task);
+        if (!task.ended) _ = c.stopTask(io, &task);
         return err;
     };
 }
 
 /// Asks the server to cancel `task`, with a short wait of its own: the
 /// call's outcome is known, and a cancel of the call does not stop this.
-fn stopTask(c: *Client, io: Io, task: *const Followed) void {
+/// Whether it answered: one that did not lets the task go when its time is
+/// up.
+fn stopTask(c: *Client, io: Io, task: *const Followed) bool {
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
     var scratch: std.heap.ArenaAllocator = .init(c.gpa);
     defer scratch.deinit();
     const wait = if (c.options.timeout.compare(stop_wait) == .lt) c.options.timeout else stop_wait;
-    // A server that cannot be told lets the task go when its time is up.
-    _ = c.send(io, scratch.allocator(), "tasks/cancel", task.params, task.id, null, c.era, wait) catch return;
+    _ = c.send(io, scratch.allocator(), "tasks/cancel", task.params, task.id, null, c.era, wait) catch return false;
+    return true;
 }
 
 /// Polls `task` until it ends, giving the input it asks for along the way:
