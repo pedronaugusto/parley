@@ -441,7 +441,7 @@ const Bench = struct {
     fn writeResult(b: *Bench, units: u64) WorkloadError!void {
         for (0..units) |_| {
             var w: Io.Writer = .fixed(&b.out);
-            try parley.wire.writeResult(&w, .{ .integer = 1 }, "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}");
+            try parley.wire.writeResult(&w, .{ .id = .{ .integer = 1 }, .result = "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}" }, .{});
             b.sink +%= w.end;
         }
     }

@@ -18,8 +18,6 @@ const log = std.log.scoped(.parley);
 
 /// How a server process ended.
 pub const Term = conduit.Term;
-/// A span given to a server process: conduit's, written `.literal("2s")`.
-pub const Duration = conduit.Duration;
 /// Whether a server ended as one that did its job does: exited, status 0.
 pub const succeeded = conduit.succeeded;
 /// The status a server exited with, or `null` if a signal ended it.
@@ -56,7 +54,7 @@ pub const Options = struct {
     client: parley.Client.Options,
     /// How long the server has to exit once its input is closed, and again
     /// once it is asked to stop, before it is killed.
-    grace: Duration = .literal("2s"),
+    grace: Io.Duration = .fromSeconds(2),
     /// `.contain`: what the server started ends with it (a server run by a
     /// launcher, `npx` or `uvx`, is the launcher's child).
     descendants: Descendants = .contain,
@@ -74,7 +72,8 @@ pub const Child = struct {
     writer: Io.File.Writer,
     read_buffer: [64 * 1024]u8,
     write_buffer: [64 * 1024]u8,
-    grace: Duration,
+    /// Private: `Options.grace`, clamped: added to a clock it does not overflow.
+    grace: Io.Duration,
     descendants: Descendants,
     closed: bool = false,
     /// Private: the server's standard error, when kept.
@@ -111,11 +110,11 @@ pub const Child = struct {
             defer _ = io.swapCancelProtection(protection);
             // The spawn's own error is the one returned: one ending the
             // child is told here, where nothing else would say it.
-            if (c.process.killWait(io, .fromRaw(0))) |_| {} else |err| log.warn("a server that could not be given its client was not ended: {t}", .{err});
+            if (c.process.killWait(io, .zero)) |_| {} else |err| log.warn("a server that could not be given its client was not ended: {t}", .{err});
             c.process.deinit(io);
         }
         c.gpa = gpa;
-        c.grace = options.grace;
+        c.grace = aegis.units.clampSpan(options.grace);
         c.descendants = options.descendants;
         c.closed = false;
         // unreachable: both pipes were asked for, and spawn made them
@@ -150,7 +149,7 @@ pub const Child = struct {
         c.closed = true;
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
-        const grace: Io.Timeout = .{ .duration = .{ .raw = c.grace.toIoDuration(), .clock = .awake } };
+        const grace: Io.Timeout = .{ .duration = .{ .raw = c.grace, .clock = .awake } };
         const deadline = grace.toDeadline(io);
         const read = c.channel.endWithin(io, deadline);
         if (read) c.process.closeStdin(io);

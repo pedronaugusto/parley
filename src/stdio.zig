@@ -333,8 +333,8 @@ pub const Connection = struct {
         // A batch, on a session whose revision has them (2025-03-26 and
         // 2024-11-05); anywhere else the decode refuses it.
         if (wire.isBatch(job.line)) if (c.session) |session| if (session.revision(io).batches()) return c.dispatchBatch(io, job, session);
-        var fault: wire.Fault = .{};
-        const message = wire.decode(job.arena.allocator(), job.line, .{ .fault = &fault, .limits = c.server.jsonLimits() }) catch |err| {
+        var fault: wire.Diagnostics = .{};
+        const message = wire.decode(job.arena.allocator(), job.line, .{ .diagnostics = &fault, .limits = c.server.jsonLimits() }) catch |err| {
             // The id the refusal names is the job's.
             defer job.destroy();
             return switch (err) {
@@ -405,8 +405,8 @@ pub const Connection = struct {
     /// line, once the last is answered (none when it held no request, or
     /// none was answered). `initialize` is refused inside one (2025-03-26).
     fn dispatchBatch(c: *Connection, io: Io, job: *Job, session: *compat.Session) ServeError!void {
-        var fault: wire.Fault = .{};
-        const elements = wire.decodeBatch(job.arena.allocator(), job.line, .{ .fault = &fault, .limits = c.server.jsonLimits() }) catch |err| {
+        var fault: wire.Diagnostics = .{};
+        const elements = wire.decodeBatch(job.arena.allocator(), job.line, .{ .diagnostics = &fault, .limits = c.server.jsonLimits() }) catch |err| {
             defer job.destroy();
             return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
@@ -577,10 +577,10 @@ pub const Connection = struct {
     fn writeFailure(c: *Connection, io: Io, id: ?wire.Id, code: wire.Code, message: []const u8) error{ WriteFailed, Canceled }!void {
         var buffer: [512]u8 = undefined;
         var w: Io.Writer = .fixed(&buffer);
-        wire.writeFailure(&w, id, code, message, null) catch {
+        wire.writeFailure(&w, .{ .id = id, .code = code, .message = message, .data = null }, .{}) catch {
             // An id too long for the buffer: answered without it.
             w = .fixed(&buffer);
-            wire.writeFailure(&w, null, code, message, null) catch aegis.assert.never("each of the connection's own failure messages fits the buffer");
+            wire.writeFailure(&w, .{ .id = null, .code = code, .message = message, .data = null }, .{}) catch aegis.assert.never("each of the connection's own failure messages fits the buffer");
         };
         return c.send(io, w.buffered());
     }
@@ -595,11 +595,11 @@ const Answer = union(enum) {
     fn write(answer: Answer, w: *Io.Writer, id: ?wire.Id) Io.Writer.Error!void {
         switch (answer) {
             .result => |body| {
-                try wire.beginResult(w, id.?);
+                try wire.beginResult(w, id.?, .{});
                 try body.write(w);
                 try wire.endResult(w);
             },
-            .failure => |f| try wire.writeFailure(w, id, f.code, f.message, f.data),
+            .failure => |f| try wire.writeFailure(w, .{ .id = id, .code = f.code, .message = f.message, .data = f.data }, .{}),
         }
     }
 };
@@ -1224,7 +1224,12 @@ pub const Channel = struct {
             },
             .busy => {
                 var out: Io.Writer.Allocating = .init(arena);
-                wire.writeFailure(&out.writer, element.read.message.request.id, .internal_error, "the client is answering as many requests as it takes at once", null) catch return error.OutOfMemory;
+                wire.writeFailure(&out.writer, .{
+                    .id = element.read.message.request.id,
+                    .code = .internal_error,
+                    .message = "the client is answering as many requests as it takes at once",
+                    .data = null,
+                }, .{}) catch return error.OutOfMemory;
                 try replies.add(.{ .message = out.written() });
             },
         };

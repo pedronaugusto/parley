@@ -133,7 +133,7 @@ fn field(arena: std.mem.Allocator, json: []const u8, name: []const u8) ![]const 
     var members: strand.json.Members = undefined;
     members.init(json, .{});
     while (try members.next()) |m| if (m.is(name)) {
-        if (m.value[0] == '"') return try strand.json.parseLeaky([]const u8, arena, m.value, .{}, .{});
+        if (m.value[0] == '"') return try strand.json.parseLeaky([]const u8, arena, m.value, .{});
         return m.value;
     };
     return error.NoSuchField;

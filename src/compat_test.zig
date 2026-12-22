@@ -234,7 +234,7 @@ test "a batch is refused whole on a session whose revision removed them, and bef
     try stdio.serve(testing.io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
     const lines = out.written();
     try expect.equal(@as(usize, 3), std.mem.count(u8, lines, "\n"));
-    try expect.equal(@as(usize, 2), std.mem.count(u8, lines, "a batch is taken only on a session at 2025-03-26 or 2024-11-05"));
+    try expect.equal(@as(usize, 2), std.mem.count(u8, lines, "a batch, where one message was asked for"));
     try testing.expect(std.mem.find(u8, lines, "\"id\":3,\"result\"") == null);
 }
 
@@ -394,7 +394,7 @@ test "a URL the user is asked to open is named by an elicitationId of its own" {
     var asked: [2]Asked = undefined;
     for (&asked) |*one| {
         const line = try arena.allocator().dupe(u8, try readLine(&out));
-        one.* = try strand.json.parseLeaky(Asked, arena.allocator(), line, .{ .ignore_unknown_fields = true }, .{});
+        one.* = try strand.json.parseLeaky(Asked, arena.allocator(), line, .{ .ignore_unknown_fields = true });
         try testing.expectEqualStrings("url", one.params.mode);
         try testing.expect(one.params.elicitationId.len != 0);
     }

@@ -13,16 +13,11 @@ pub fn writeOptions(limits: strand.core.Limits) strand.json.WriteOptions {
     return .{ .nulls = .omit, .limits = limits };
 }
 
-/// What every MCP value is read accepting: members a type does not name are
-/// passed over, so a newer peer's additions do not break an older reader.
-/// What a parse accepts is fixed when it compiles, so it is given beside
-/// `readOptions`: `json.parseLeaky(T, arena, bytes, types.accept, types.readOptions(limits))`.
-pub const accept: strand.json.Accept = .{ .ignore_unknown_fields = true };
-
-/// How every MCP value's read is bounded: within `limits` (`wire.limitsFor`
-/// the message limit).
+/// How every MCP value is read: members a type does not name passed over, so
+/// a newer peer's additions do not break an older reader, within `limits`
+/// (`wire.limitsFor` the message limit).
 pub fn readOptions(limits: strand.core.Limits) strand.json.ParseOptions {
-    return .{ .limits = limits };
+    return .{ .ignore_unknown_fields = true, .limits = limits };
 }
 
 /// An icon for a tool, a resource, a prompt or an implementation.

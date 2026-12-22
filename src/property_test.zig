@@ -20,8 +20,8 @@ const examples = [_][]const u8{
 fn anyBytes(_: void, c: *shake.Case) !void {
     var buffer: [512]u8 = undefined;
     const input = shake.gen.mutated(c.source, &buffer, &examples);
-    var fault: wire.Fault = .{};
-    const message = wire.decode(c.gpa, input, .{ .fault = &fault, .limits = wire_limits }) catch |err| {
+    var fault: wire.Diagnostics = .{};
+    const message = wire.decode(c.gpa, input, .{ .diagnostics = &fault, .limits = wire_limits }) catch |err| {
         switch (err) {
             error.Malformed => if (fault.code != .parse_error) return error.FaultDisagrees,
             error.Invalid => if (fault.code != .invalid_request) return error.FaultDisagrees,
@@ -55,7 +55,7 @@ fn roundTrip(_: void, c: *shake.Case) !void {
     };
     var out: std.Io.Writer.Allocating = .init(c.gpa);
     const notification = shake.gen.boolean(c.source);
-    if (notification) try wire.writeNotification(&out.writer, method, params) else try wire.writeRequest(&out.writer, id, method, params);
+    if (notification) try wire.writeNotification(&out.writer, .{ .method = method, .params = params }, .{}) else try wire.writeRequest(&out.writer, .{ .id = id, .method = method, .params = params }, .{});
     const message = try wire.decode(c.gpa, out.written(), .{ .limits = wire_limits });
     if (notification) {
         if (!std.mem.eql(u8, message.notification.method, method)) return error.MethodChanged;

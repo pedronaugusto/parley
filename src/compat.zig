@@ -347,7 +347,7 @@ pub const Session = struct {
         const given = request.params orelse return failure(.invalid_params, "initialize has no params");
         // Read on the request's arena first: the session keeps nothing of
         // one it refuses.
-        _ = strand.json.parseLeaky(Params, arena, given, types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        _ = strand.json.parseLeaky(Params, arena, given, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "initialize's params are not what the schema says"),
         };
@@ -357,7 +357,7 @@ pub const Session = struct {
             const owned = h.arena.allocator();
             const params = try owned.dupe(u8, given);
             // Read once already: only memory can fail it.
-            break :kept strand.json.parseLeaky(Params, owned, params, types.accept, types.readOptions(s.server.jsonLimits())) catch return error.OutOfMemory;
+            break :kept strand.json.parseLeaky(Params, owned, params, types.readOptions(s.server.jsonLimits())) catch return error.OutOfMemory;
         };
         // The client's version when this server speaks it; else the newest
         // of the session era, which the client may refuse.
@@ -381,7 +381,7 @@ pub const Session = struct {
 
     fn setLevel(s: *Session, io: Io, arena: Allocator, request: wire.Request) Server.HandleError!Server.Reply {
         if (!s.server.options.logging) return failure(.method_not_found, "Method not found");
-        const p = strand.json.parseLeaky(struct { level: types.LoggingLevel }, arena, request.params orelse "{}", types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        const p = strand.json.parseLeaky(struct { level: types.LoggingLevel }, arena, request.params orelse "{}", types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "level is not a logging level"),
         };
@@ -392,7 +392,7 @@ pub const Session = struct {
     }
 
     fn subscribe(s: *Session, io: Io, arena: Allocator, request: wire.Request, on: bool) Server.HandleError!Server.Reply {
-        const p = strand.json.parseLeaky(struct { uri: []const u8 }, arena, request.params orelse "{}", types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        const p = strand.json.parseLeaky(struct { uri: []const u8 }, arena, request.params orelse "{}", types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "uri is missing"),
         };
@@ -402,7 +402,7 @@ pub const Session = struct {
                 error.Malformed => return failure(.invalid_params, "params or _meta are not what the schema says"),
             };
             const context = s.contextOf(io, m);
-            if (!try s.server.mayRead(io, &context, p.uri)) return failure(.resource_not_found, "Resource not found");
+            if (!try s.server.mayRead(io, &context, p.uri)) return failure(wire.resource_not_found, "Resource not found");
             s.listener.watch(io, s.gpa, .resource, p.uri, s.server.options.limits.watched) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Canceled => return error.Canceled,
@@ -477,7 +477,7 @@ pub const Session = struct {
 /// The request the params of a `notifications/cancelled` name, on `arena`,
 /// or null where they name none that reads.
 pub fn canceledRequest(arena: Allocator, limits: strand.core.Limits, params: ?[]const u8) Allocator.Error!?wire.Id {
-    const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return null, types.accept, types.readOptions(limits)) catch |err| switch (err) {
+    const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return null, types.readOptions(limits)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // One that does not read names no request.
         else => return null,

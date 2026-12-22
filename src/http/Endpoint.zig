@@ -172,8 +172,8 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
         if (entry.session.revision(io).batches()) return e.serveBatch(io, arena, request, response, entry, body);
     };
 
-    var fault: wire.Fault = .{};
-    const message = wire.decode(arena, body, .{ .fault = &fault, .limits = e.server.jsonLimits() }) catch |err| switch (err) {
+    var fault: wire.Diagnostics = .{};
+    const message = wire.decode(arena, body, .{ .diagnostics = &fault, .limits = e.server.jsonLimits() }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         error.Malformed, error.Invalid => return refuse(io, response, .bad_request, fault.id, fault.code, fault.reason),
     };
@@ -201,7 +201,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     };
 
     if (try e.mismatch(io, arena, request, req)) |why|
-        return refuse(io, response, .bad_request, req.id, .header_mismatch, why);
+        return refuse(io, response, .bad_request, req.id, wire.header_mismatch, why);
 
     const principal = admitted.principal;
     var stream: Stream = .init(io, response);
@@ -262,7 +262,7 @@ fn answer(e: *Endpoint, io: Io, arena: Allocator, response: *Response, stream: *
         .input_required => |ir| .{ .json = try e.server.inputRequiredJson(arena, ir) },
         .failure => |f| {
             var out: Io.Writer.Allocating = .init(arena);
-            try wire.writeFailure(&out.writer, id, f.code, f.message, f.data);
+            try wire.writeFailure(&out.writer, .{ .id = id, .code = f.code, .message = f.message, .data = f.data }, .{});
             if (stream.events()) return stream.last(out.written());
             response.status = statusOf(f);
             try response.header("Content-Type", "application/json");
@@ -270,7 +270,7 @@ fn answer(e: *Endpoint, io: Io, arena: Allocator, response: *Response, stream: *
         },
     };
     var head: Io.Writer.Allocating = .init(arena);
-    try wire.beginResult(&head.writer, id);
+    try wire.beginResult(&head.writer, id, .{});
     if (stream.events()) {
         var held = try stream.out.acquire(io);
         defer held.deinit(io);
@@ -448,8 +448,8 @@ fn unanswered(io: Io, response: *Response, stream: *Stream) Io.Cancelable!void {
 /// the answers. `initialize` is refused inside one.
 fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, response: *Response, entry: *Entry, body: []const u8) anyerror!void {
     const session = &entry.session;
-    var fault: wire.Fault = .{};
-    const elements = wire.decodeBatch(arena, body, .{ .fault = &fault, .limits = e.server.jsonLimits() }) catch |err| switch (err) {
+    var fault: wire.Diagnostics = .{};
+    const elements = wire.decodeBatch(arena, body, .{ .diagnostics = &fault, .limits = e.server.jsonLimits() }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         error.Malformed, error.Invalid => return refuse(io, response, .bad_request, fault.id, fault.code, fault.reason),
     };
@@ -515,7 +515,7 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
         const outcome = a.outcome orelse continue;
         var one: Io.Writer.Allocating = .init(a.arena.allocator());
         switch (outcome) {
-            .refused => |f| try wire.writeFailure(&one.writer, f.id, f.code, f.reason, null),
+            .refused => |f| try wire.writeFailure(&one.writer, .{ .id = f.id, .code = f.code, .message = f.reason, .data = null }, .{}),
             .answered => |result| {
                 const reply = result catch |err| switch (err) {
                     // Nothing is answered for it: its client canceled it, its
@@ -549,7 +549,7 @@ const Answered = struct {
     arena: std.heap.ArenaAllocator,
     request: wire.Request = undefined,
     outcome: ?union(enum) {
-        refused: wire.Fault,
+        refused: wire.Diagnostics,
         answered: parley.Server.HandleError!parley.Server.Reply,
     } = null,
 
@@ -566,9 +566,9 @@ fn writeReply(e: *Endpoint, arena: Allocator, w: *Io.Writer, id: wire.Id, reply:
     const body: parley.Server.Body = switch (reply) {
         .result => |b| b,
         .input_required => |ir| .{ .json = try e.server.inputRequiredJson(arena, ir) },
-        .failure => |f| return wire.writeFailure(w, id, f.code, f.message, f.data),
+        .failure => |f| return wire.writeFailure(w, .{ .id = id, .code = f.code, .message = f.message, .data = f.data }, .{}),
     };
-    try wire.beginResult(w, id);
+    try wire.beginResult(w, id, .{});
     try body.write(w);
     try wire.endResult(w);
 }
@@ -654,12 +654,8 @@ fn endSession(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8
 /// The HTTP status a refusal goes with: 400 for what the request lacks or
 /// gets wrong at the protocol's level, 404 for a method not served.
 fn statusOf(f: parley.Server.Failure) std.http.Status {
-    if (f.malformed) return .bad_request;
-    return switch (f.code) {
-        .header_mismatch, .missing_required_client_capability, .unsupported_protocol_version => .bad_request,
-        .method_not_found => .not_found,
-        else => .ok,
-    };
+    if (f.malformed or f.code == wire.header_mismatch or f.code == wire.missing_required_client_capability or f.code == wire.unsupported_protocol_version) return .bad_request;
+    return if (f.code == .method_not_found) .not_found else .ok;
 }
 
 /// Why the headers disagree with the body, or null when they agree.
@@ -716,7 +712,7 @@ fn paramMismatch(e: *Endpoint, io: Io, arena: Allocator, request: *const Request
         };
         const v = value.?;
         const same = switch (p.kind) {
-            .string => if (strand.json.parseLeaky([]const u8, arena, v, .{}, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |_| false,
+            .string => if (strand.json.parseLeaky([]const u8, arena, v, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |_| false,
             .boolean => std.mem.eql(u8, v, given),
             .integer => numericallyEqual(v, given),
         };
@@ -760,7 +756,7 @@ fn member(arena: Allocator, params: ?[]const u8, name: []const u8, limits: stran
     var members: strand.json.Members = undefined;
     members.init(bytes, .{ .limits = limits });
     while (members.next() catch return null) |m| if (m.is(name)) {
-        return strand.json.parseLeaky([]const u8, arena, m.value, .{}, .{ .limits = limits }) catch null;
+        return strand.json.parseLeaky([]const u8, arena, m.value, .{ .limits = limits }) catch null;
     };
     return null;
 }

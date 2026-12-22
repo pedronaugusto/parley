@@ -121,9 +121,9 @@ pub fn checkAccess(access_: ?*Access, io: Io, arena: Allocator, request: *const 
 pub fn refuse(io: Io, response: *Response, status: std.http.Status, id: ?wire.Id, code: wire.Code, message: []const u8) anyerror!void {
     var buffer: [512]u8 = undefined;
     var w: Io.Writer = .fixed(&buffer);
-    wire.writeFailure(&w, id, code, message, null) catch {
+    wire.writeFailure(&w, .{ .id = id, .code = code, .message = message, .data = null }, .{}) catch {
         w = .fixed(&buffer);
-        try wire.writeFailure(&w, null, code, message, null);
+        try wire.writeFailure(&w, .{ .id = null, .code = code, .message = message, .data = null }, .{});
     };
     response.status = status;
     try response.header("Content-Type", "application/json");

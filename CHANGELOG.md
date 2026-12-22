@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- parley is on strand 0.18, strand-schema 0.2 and conduit 0.13: a program that uses one of them beside parley moves to it.
+- `wire` is strand's `jsonrpc` with what is MCP's own beside it. `wire.writeRequest`, `wire.writeNotification`, `wire.writeResult` and `wire.writeFailure` take the message as `wire.decode` gives it, then `wire.WriteOptions`, which `wire.beginResult` takes too: `wire.writeResult(w, .{ .id = id, .result = result }, .{})`.
+- `wire.Fault` is `wire.Diagnostics`, and `wire.DecodeOptions.fault` is `diagnostics`. `wire.DecodeOptions.limits` has strand's default limits: give it `wire.limitsFor` the message limit.
+- `wire.Code.header_mismatch`, `missing_required_client_capability`, `unsupported_protocol_version` and `resource_not_found` are constants of `wire` (`wire.header_mismatch`), compared with `==`.
+- `types.accept` is gone: `types.readOptions` says what an MCP value is read accepting too, `json.parseLeaky(T, arena, bytes, parley.types.readOptions(limits))`.
+- `process.Duration` is gone: `process.Options.grace` is a `std.Io.Duration`.
+
+### Changed
+
+- A batch where one message is taken is refused with `a batch, where one message was asked for`.
+
 ## [0.10.0] - 2026-12-22
 
 ### Breaking

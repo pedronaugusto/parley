@@ -75,7 +75,7 @@ fn greet(call: *Call) Call.Error!parley.ToolResult {
     };
     if (!std.mem.eql(u8, call.state() orelse "", "round-1")) return error.InvalidInput;
     const Content = struct { name: []const u8 };
-    const content = strand.json.parseLeaky(Content, call.arena, answer.content.?.bytes, .{}, .{}) catch return error.InvalidInput;
+    const content = strand.json.parseLeaky(Content, call.arena, answer.content.?.bytes, .{}) catch return error.InvalidInput;
     return .ofText(try call.arena.print("hello {s}", .{content.name}));
 }
 
@@ -131,9 +131,9 @@ fn ask(s: *Server, arena: std.mem.Allocator, recorder: *Recorder, method: []cons
     const reply = try s.serve(testing.io, arena, request, null, recorder.sink());
     var out: std.Io.Writer.Allocating = .init(arena);
     switch (reply) {
-        .result => |r| try parley.wire.writeResult(&out.writer, request.id, try r.whole(arena)),
-        .input_required => |ir| try parley.wire.writeResult(&out.writer, request.id, try s.inputRequiredJson(arena, ir)),
-        .failure => |f| try parley.wire.writeFailure(&out.writer, request.id, f.code, f.message, f.data),
+        .result => |r| try parley.wire.writeResult(&out.writer, .{ .id = request.id, .result = try r.whole(arena) }, .{}),
+        .input_required => |ir| try parley.wire.writeResult(&out.writer, .{ .id = request.id, .result = try s.inputRequiredJson(arena, ir) }, .{}),
+        .failure => |f| try parley.wire.writeFailure(&out.writer, .{ .id = request.id, .code = f.code, .message = f.message, .data = f.data }, .{}),
     }
     return out.written();
 }
@@ -270,7 +270,7 @@ test "input across rounds: asked, retried with the answer and the sealed state, 
     const first = try ask(&s, a, &r, "tools/call", "{\"name\":\"greet\"," ++ meta ++ "}");
     try expectContains(first, "\"resultType\":\"input_required\",\"inputRequests\":{\"name\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"Who are you?\",\"requestedSchema\":{");
     const Answer = struct { result: struct { requestState: []const u8 } };
-    const parsed = try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true }, .{});
+    const parsed = try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true });
     const sealed = parsed.result.requestState;
     try testing.expect(std.mem.find(u8, sealed, "round-1") == null);
     const retry = try a.print("{{\"name\":\"greet\",\"inputResponses\":{{\"name\":{{\"action\":\"accept\",\"content\":{{\"name\":\"ada\"}}}}}},\"requestState\":\"{s}\",{s}}}", .{ sealed, meta });
@@ -308,7 +308,7 @@ test "the state of a call opens for its own arguments, however they are spelled,
     defer r.deinit();
     const first = try ask(&s, a, &r, "tools/call", "{\"name\":\"pay\",\"arguments\":{\"amount\":10,\"to\":\"ada\"}," ++ meta ++ "}");
     const Answer = struct { result: struct { requestState: []const u8 } };
-    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true }, .{})).result.requestState;
+    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true })).result.requestState;
     for ([_][2][]const u8{
         .{ "{\"amount\":10,\"to\":\"ada\"}", "\"text\":\"paid 10 to ada\"" },
         .{ "{ \"to\": \"\\u0061da\", \"amount\": 10 }", "\"text\":\"paid 10 to ada\"" },
@@ -497,7 +497,7 @@ test "an accepted elicitation's content is checked against the schema it asked w
     defer r.deinit();
     const first = try ask(&s, a, &r, "tools/call", "{\"name\":\"greet\"," ++ meta ++ "}");
     const Answer = struct { result: struct { requestState: []const u8 } };
-    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true }, .{})).result.requestState;
+    const sealed = (try strand.json.parseLeaky(Answer, a, first, .{ .ignore_unknown_fields = true })).result.requestState;
     // `name` is required and a string: content without it, or with a
     // number, is not the answer to what was asked.
     for ([_][]const u8{ "{}", "{\"name\":5}" }) |content| {

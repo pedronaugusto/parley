@@ -395,7 +395,7 @@ const Scripted = struct {
             try response.header("Content-Type", "application/json");
             try response.header("Mcp-Session-Id", "scripted");
             var out: Io.Writer.Allocating = .init(arena);
-            try parley.wire.writeResult(&out.writer, id, "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"s\",\"version\":\"0\"}}");
+            try parley.wire.writeResult(&out.writer, .{ .id = id, .result = "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"s\",\"version\":\"0\"}}" }, .{});
             return response.send(io, out.written());
         }
         s.called.store(id.integer, .release);
@@ -412,9 +412,9 @@ const Scripted = struct {
                 try response.header("Content-Type", "application/json");
                 var out: Io.Writer.Allocating = .init(arena);
                 if (s.ready.load(.acquire))
-                    try parley.wire.writeResult(&out.writer, id, "{\"content\":[]}")
+                    try parley.wire.writeResult(&out.writer, .{ .id = id, .result = "{\"content\":[]}" }, .{})
                 else
-                    try parley.wire.writeFailure(&out.writer, id, .invalid_request, "the session is not initialized", null);
+                    try parley.wire.writeFailure(&out.writer, .{ .id = id, .code = .invalid_request, .message = "the session is not initialized", .data = null }, .{});
                 return response.send(io, out.written());
             },
         }
@@ -998,11 +998,11 @@ test "a batch over HTTP is refused whole on a 2025-11-25 session and without one
     const ping = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]";
     const alone = try h.post(io, a, ping, &.{});
     try expect.equal(std.http.Status.bad_request, alone.status);
-    try expectContains(alone.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
+    try expectContains(alone.body, "a batch, where one message was asked for");
     const session = try openSession(&h, io, a, "2025-11-25");
     const later = try h.post(io, a, ping, &.{ .{ .name = "Mcp-Session-Id", .value = session }, .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" } });
     try expect.equal(std.http.Status.bad_request, later.status);
-    try expectContains(later.body, "a batch is taken only on a session at 2025-03-26 or 2024-11-05");
+    try expectContains(later.body, "a batch, where one message was asked for");
 }
 
 /// A tool that counts how many of its calls run at once.

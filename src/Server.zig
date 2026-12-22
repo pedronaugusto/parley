@@ -710,7 +710,7 @@ pub fn unsupported(arena: Allocator, requested: []const u8) Allocator.Error!Repl
     w.writeAll("],\"requested\":") catch return error.OutOfMemory;
     wire.writeString(w, requested) catch return error.OutOfMemory;
     w.writeByte('}') catch return error.OutOfMemory;
-    return .{ .failure = .{ .code = .unsupported_protocol_version, .message = "Unsupported protocol version", .data = out.written() } };
+    return .{ .failure = .{ .code = wire.unsupported_protocol_version, .message = "Unsupported protocol version", .data = out.written() } };
 }
 
 fn malformed(message: []const u8) Reply {
@@ -947,7 +947,7 @@ fn mayComplete(s: *Server, io: Io, context: *const Context, reference: []const u
 }
 
 fn parseParams(s: *const Server, comptime T: type, arena: Allocator, params: ?[]const u8) Allocator.Error!?T {
-    return strand.json.parseLeaky(T, arena, params orelse "{}", types.accept, types.readOptions(s.jsonLimits())) catch |err| switch (err) {
+    return strand.json.parseLeaky(T, arena, params orelse "{}", types.readOptions(s.jsonLimits())) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => null,
     };
@@ -1095,7 +1095,7 @@ fn missing(arena: Allocator, kind: types.InputKind) BuildError!Reply {
         .roots => "{\"requiredCapabilities\":{\"roots\":{}}}",
     };
     _ = arena;
-    return .{ .failure = .{ .code = .missing_required_client_capability, .message = "Missing required client capability", .data = data } };
+    return .{ .failure = .{ .code = wire.missing_required_client_capability, .message = "Missing required client capability", .data = data } };
 }
 
 /// The JSON of an input-required answer under 2026-07-28.
@@ -1184,7 +1184,7 @@ fn answerTool(s: *Server, io: Io, arena: Allocator, call: *Call, returned: Call.
 /// `-32021` for a client that did not declare the tasks extension.
 fn missingTasks() Reply {
     return .{ .failure = .{
-        .code = .missing_required_client_capability,
+        .code = wire.missing_required_client_capability,
         .message = "Missing required client capability",
         .data = "{\"requiredCapabilities\":{\"extensions\":{\"" ++ tasks.extension ++ "\":{}}}}",
     } };
@@ -1721,7 +1721,7 @@ fn notFound(arena: Allocator, revision: Revision, uri: []const u8) Allocator.Err
     wire.writeString(&out.writer, uri) catch return error.OutOfMemory;
     out.writer.writeByte('}') catch return error.OutOfMemory;
     return .{ .failure = .{
-        .code = if (revision.stateless()) .invalid_params else .resource_not_found,
+        .code = if (revision.stateless()) .invalid_params else wire.resource_not_found,
         .message = "Resource not found",
         .data = out.written(),
     } };

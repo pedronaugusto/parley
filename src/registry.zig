@@ -136,7 +136,7 @@ pub const HeaderParam = struct {
 pub fn headerParams(gpa: Allocator, schema: []const u8, limits: strand.core.Limits) (Allocator.Error || error{InvalidSchema})![]const HeaderParam {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const root = strand.json.parseLeaky(strand.json.Value, arena.allocator(), schema, .{}, .{ .limits = limits }) catch return error.InvalidSchema;
+    const root = strand.json.parseLeaky(strand.json.Value, arena.allocator(), schema, .{ .limits = limits }) catch return error.InvalidSchema;
     var found: std.ArrayList(HeaderParam) = .empty;
     errdefer {
         for (found.items) |p| freeHeaderParam(gpa, p);
@@ -450,11 +450,9 @@ pub fn typedTool(comptime handler: anytype) ToolHandler {
                 handler(c)
             else blk: {
                 var diagnostics: strand.core.Diagnostics = .{};
-                var options = types.readOptions(c.limits);
-                options.diagnostics = &diagnostics;
                 // A tool's arguments are read strictly: a member its type
                 // does not name is refused.
-                const args = strand.json.parseLeaky(S.Args, c.arena, arguments orelse "{}", .{}, options) catch |err| switch (err) {
+                const args = strand.json.parseLeaky(S.Args, c.arena, arguments orelse "{}", .{ .limits = c.limits, .diagnostics = &diagnostics }) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return .failure(try invalidArguments(c.arena, err, &diagnostics)),
                 };
@@ -526,7 +524,7 @@ pub fn typedPrompt(comptime handler: anytype) PromptHandler {
     const Erased = struct {
         fn get(_: *PromptHandler, c: *Call, arguments: ?[]const u8) Call.Error!PromptResult {
             const out = if (S.Args == void) handler(c) else blk: {
-                const args = strand.json.parseLeaky(S.Args, c.arena, arguments orelse "{}", types.accept, types.readOptions(c.limits)) catch |err| switch (err) {
+                const args = strand.json.parseLeaky(S.Args, c.arena, arguments orelse "{}", types.readOptions(c.limits)) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return error.InvalidInput,
                 };

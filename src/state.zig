@@ -124,7 +124,7 @@ pub const Digest = [Sha256.digest_length]u8;
 /// text.
 pub fn digest(arena: Allocator, arguments: []const u8, limits: strand.core.Limits) Allocator.Error!Digest {
     var h: Sha256 = .init(.{});
-    if (strand.json.parseLeaky(strand.json.Value, arena, arguments, types.accept, types.readOptions(limits))) |value| {
+    if (strand.json.parseLeaky(strand.json.Value, arena, arguments, types.readOptions(limits))) |value| {
         try addValue(arena, &h, value);
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

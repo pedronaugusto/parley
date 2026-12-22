@@ -11,7 +11,7 @@ const validation = @import("parley.validation");
 pub fn main() !void {
     var buffer: [128]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
-    try parley.wire.writeResult(&w, .{ .integer = 1 }, "{}");
+    try parley.wire.writeResult(&w, .{ .id = .{ .integer = 1 }, .result = "{}" }, .{});
     const message = try parley.wire.decode(std.heap.page_allocator, w.buffered(), .{ .limits = wire_limits });
     std.debug.assert(message == .result);
     std.debug.assert(http.headers.plain("tools/call"));

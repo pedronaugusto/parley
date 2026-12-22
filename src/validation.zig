@@ -24,8 +24,8 @@ const Box = struct {
 };
 
 fn compile(_: ?*anyopaque, gpa: Allocator, io: Io, schema: []const u8, patterns: Validator.Patterns, arena: Allocator, failure: ?*Validator.Failure) Validator.CompileError!*anyopaque {
-    var d: strand_schema.Schema.Diagnostic = .{};
-    var s = strand_schema.Schema.compile(gpa, io, strand.json, .init(schema), .{
+    var d: strand_schema.Schema.Diagnostics = .{};
+    var s = strand_schema.Schema.compile(gpa, io, strand.json, schema, .{
         .formats = .assert,
         .unsupported_pattern = switch (patterns) {
             .refuse => .refuse,
@@ -48,18 +48,19 @@ fn compile(_: ?*anyopaque, gpa: Allocator, io: Io, schema: []const u8, patterns:
 
 fn check(_: ?*anyopaque, schema: *anyopaque, io: Io, scratch: Allocator, instance: []const u8) Validator.CheckError!Validator.Verdict {
     const box: *Box = @ptrCast(@alignCast(schema));
-    var errors: strand_schema.Schema.Errors = .{};
-    const valid = box.schema.validate(io, scratch, strand.json, .init(instance), .{ .basic = &errors }) catch |err| switch (err) {
+    var errors: []const strand_schema.Schema.Record = &.{};
+    var downgraded: []const strand_schema.Schema.Downgrade = &.{};
+    const valid = box.schema.validate(io, scratch, strand.json, instance, .{ .errors = &errors, .downgraded = &downgraded }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
         else => |e| return .{ .invalid = .{ .message = @errorName(e) } },
     };
     if (!valid) {
-        const r = if (errors.records.len != 0) errors.records[0] else return .{ .invalid = .{ .message = "not valid against the schema" } };
+        const r = if (errors.len != 0) errors[0] else return .{ .invalid = .{ .message = "not valid against the schema" } };
         return .{ .invalid = .{ .message = r.message, .instance_location = r.instance_location, .schema_location = r.absolute_keyword_location } };
     }
-    const unchecked = try scratch.alloc([]const u8, errors.downgraded.len);
-    for (unchecked, errors.downgraded) |*u, d| u.* = d.location;
+    const unchecked = try scratch.alloc([]const u8, downgraded.len);
+    for (unchecked, downgraded) |*u, d| u.* = d.location;
     return .{ .valid = unchecked };
 }
 

@@ -323,7 +323,7 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
 /// as the application sees it. `limits`: the client's (`Client.jsonLimits`).
 pub fn listed(t: *Transport, io: Io, limits: strand.core.Limits, arena: Allocator, result: []const u8) Allocator.Error![]const u8 {
     const Listed = struct { tools: []const strand.json.Raw = &.{} };
-    const l = strand.json.parseLeaky(Listed, arena, result, parley.types.accept, parley.types.readOptions(limits)) catch return result;
+    const l = strand.json.parseLeaky(Listed, arena, result, parley.types.readOptions(limits)) catch return result;
     var kept: std.ArrayList([]const u8) = .empty;
     var dropped = false;
     var guard = t.marks.acquireUncancelable(io);
@@ -331,7 +331,7 @@ pub fn listed(t: *Transport, io: Io, limits: strand.core.Limits, arena: Allocato
     const known = guard.value();
     for (l.tools) |tool| {
         const Tool = struct { name: []const u8, inputSchema: strand.json.Raw = .{ .bytes = "{}" } };
-        const parsed = strand.json.parseLeaky(Tool, arena, tool.bytes, parley.types.accept, parley.types.readOptions(limits)) catch |err| switch (err) {
+        const parsed = strand.json.parseLeaky(Tool, arena, tool.bytes, parley.types.readOptions(limits)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // A tool entry that does not read is left out of the list, as
             // the list's others are kept.
@@ -553,7 +553,7 @@ fn mirror(t: *Transport, io: Io, arena: Allocator, exchange: *const Client.Excha
         for (p.path) |step| value = member(value, step, limits) orelse break else {
             if (std.mem.eql(u8, value, "null")) continue;
             const text = switch (p.kind) {
-                .string => strand.json.parseLeaky([]const u8, arena, value, .{}, .{ .limits = limits }) catch |err| switch (err) {
+                .string => strand.json.parseLeaky([]const u8, arena, value, .{ .limits = limits }) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     // A marked argument that is no string sends no header;
                     // the call goes without it.

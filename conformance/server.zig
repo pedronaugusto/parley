@@ -81,7 +81,7 @@ fn sampling(call: *Call, args: struct { prompt: []const u8 }) Call.Error!ToolRes
     const messages = try call.arena.dupe(types.SamplingMessage, &.{.{ .role = .user, .content = .{ .bytes = message } }});
     const answer = try call.sample("sample", .{ .messages = messages, .max_tokens = 100 }) orelse return error.InputRequired;
     const Text = struct { text: ?[]const u8 = null };
-    const said = strand.json.parseLeaky(Text, call.arena, answer.content.bytes, parley.types.accept, parley.types.readOptions(call.limits)) catch Text{};
+    const said = strand.json.parseLeaky(Text, call.arena, answer.content.bytes, parley.types.readOptions(call.limits)) catch Text{};
     return .ofText(try call.arena.print("LLM response: {s}", .{said.text orelse "No response"}));
 }
 
@@ -122,7 +122,7 @@ fn field(call: *Call, answer: types.ElicitResult, name: []const u8) []const u8 {
     var members: strand.json.Members = undefined;
     members.init(object.bytes, .{});
     while (members.next() catch return "unknown") |m| if (m.is(name)) {
-        return strand.json.parseLeaky([]const u8, call.arena, m.value, .{}, .{}) catch "unknown";
+        return strand.json.parseLeaky([]const u8, call.arena, m.value, .{}) catch "unknown";
     };
     return "unknown";
 }
@@ -144,7 +144,7 @@ fn capitalQuestion(call: *Call) Call.Error!types.CreateMessageParams {
 
 fn sampledText(call: *Call, result: types.CreateMessageResult) []const u8 {
     const Text = struct { text: ?[]const u8 = null };
-    const t = strand.json.parseLeaky(Text, call.arena, result.content.bytes, parley.types.accept, parley.types.readOptions(call.limits)) catch return "no response";
+    const t = strand.json.parseLeaky(Text, call.arena, result.content.bytes, parley.types.readOptions(call.limits)) catch return "no response";
     return t.text orelse "no response";
 }
 
@@ -165,7 +165,7 @@ fn mrtrRequestState(call: *Call) Call.Error!ToolResult {
     } });
     if (confirm) |answer| if (std.mem.eql(u8, call.state() orelse "", "request-state")) {
         const Ok = struct { ok: bool = false };
-        const ok = if (answer.content) |c| strand.json.parseLeaky(Ok, call.arena, c.bytes, parley.types.accept, parley.types.readOptions(call.limits)) catch Ok{} else Ok{};
+        const ok = if (answer.content) |c| strand.json.parseLeaky(Ok, call.arena, c.bytes, parley.types.readOptions(call.limits)) catch Ok{} else Ok{};
         if (ok.ok) return .ofText("state-ok: requestState validated");
     };
     call.pending.clearRetainingCapacity();
@@ -414,7 +414,7 @@ fn confirmDelete(call: *Call, args: struct { filename: []const u8 = "file.txt" }
         .requested_schema = .{ .bytes = "{\"type\":\"object\",\"properties\":{\"confirm\":{\"type\":\"boolean\"}},\"required\":[\"confirm\"]}" },
     } }) orelse return error.InputRequired;
     const Confirmed = struct { confirm: bool = false };
-    const confirmed = if (answer.content) |c| (strand.json.parseLeaky(Confirmed, call.arena, c.bytes, .{ .ignore_unknown_fields = true }, .{}) catch Confirmed{}).confirm else false;
+    const confirmed = if (answer.content) |c| (strand.json.parseLeaky(Confirmed, call.arena, c.bytes, .{ .ignore_unknown_fields = true }) catch Confirmed{}).confirm else false;
     return .ofText(try call.arena.print("confirm_delete({s}): confirmed = {}", .{ args.filename, confirmed }));
 }
 
@@ -433,7 +433,7 @@ fn toolWithTask(call: *Call) Call.Error!ToolResult {
         .requested_schema = .{ .bytes = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}" },
     } }) orelse return error.InputRequired;
     const Named = struct { name: []const u8 = "friend" };
-    const named = if (answer.content) |c| strand.json.parseLeaky(Named, call.arena, c.bytes, .{ .ignore_unknown_fields = true }, .{}) catch Named{} else Named{};
+    const named = if (answer.content) |c| strand.json.parseLeaky(Named, call.arena, c.bytes, .{ .ignore_unknown_fields = true }) catch Named{} else Named{};
     _ = try call.runAsTask();
     try sleepFor(call.io, 0.2);
     return .ofText(try call.arena.print("Hello, {s}! (async)", .{named.name}));

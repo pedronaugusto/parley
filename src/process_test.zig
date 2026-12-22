@@ -47,12 +47,28 @@ test "a server that stays after its input ends is asked to stop" {
         .argv = &.{ server, "--linger" },
         .client = client_options,
         .stderr = .ignore,
-        .grace = .literal("100ms"),
+        .grace = .fromMilliseconds(100),
     });
     defer child.deinit(io);
     try child.client.connect(io);
     const term = try child.close(io);
     try testing.expect(!process.succeeded(term));
+}
+
+test "a server given the longest grace ends when its input does" {
+    const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
+    const child = try process.Child.spawn(testing.allocator, io, .{
+        .argv = &.{server},
+        .client = client_options,
+        .stderr = .ignore,
+        .grace = .max,
+    });
+    defer child.deinit(io);
+    try child.client.connect(io);
+    const term = try child.close(io);
+    try testing.expect(process.succeeded(term));
 }
 
 fn callEcho(child: *process.Child, io: std.Io, arena: std.mem.Allocator, text: []const u8) parley.Client.CallError!parley.Client.ToolOutcome {
@@ -74,7 +90,7 @@ test "a server that reads nothing is ended within its grace, a call still being 
         .argv = &.{ server, "--deaf" },
         .client = client_options,
         .stderr = .ignore,
-        .grace = .literal("100ms"),
+        .grace = .fromMilliseconds(100),
     });
     defer child.deinit(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
