@@ -9,11 +9,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - The state a handler keeps across rounds is bound to the call's arguments too, however the client spells them: a retry with others is `-32602`. State sealed before the upgrade no longer opens. `parley.state.Binding` gains `arguments`, which `parley.state.digest` makes.
-- `Server.Filter` is asked about every URI a client watches, as `resources/read` asks: one it hides is left out of what `subscriptions/listen` acknowledges, and a session's `resources/subscribe` answers it as not found. A completion for a prompt or resource it hides has nothing to complete. `Server.mayRead` asks it.
+- `Server.Filter` is asked about every URI a client watches, as `resources/read` asks: one it hides is left out of what `subscriptions/listen` acknowledges, and a session's `resources/subscribe` answers it as not found. A completion for a prompt, resource or template it hides has nothing to complete. `Server.mayRead` asks it.
 - `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments, which they leaked.
 - `Server.Options.logging = false` sends no log line, whatever level a request or a session asks for; a session's `logging/setLevel` is then a method the server does not have.
 - What a handler gives that JSON cannot hold (text that is not UTF-8, a `Raw` that does not read), and a task's answer past the message limit, are internal errors that say so, where they were said to be out of memory. A log line or progress message that cannot be written fails its call `HandlerFailed`.
-- `Client.list` of `tools/list` that runs out of memory leaves the client whole, the tools' output schemas it had learned or the new ones; it could free a tool's name twice, and says `OutOfMemory` where it said `Protocol` or `Refused`.
+- `Client.list` of `tools/list` that runs out of memory leaves the client whole, with the output schemas it had learned or the new ones, and says `OutOfMemory` where it said `Protocol` or `Refused`.
 - `process.Child.close` ends a server that reads nothing within its grace, a call still being written to it, which fails `Closed`; it waited for that write. Added for it: `stdio.Channel.endWithin`.
 - Over stdio a request's `timeout` covers its sending: a server that reads nothing times it out, and any behind it. A message is always written whole: one stopped partway by a cancel, a client's request or a server's log line, is finished by the next to write, and a request's cancel notice follows it.
 - A URL elicitation asked on a session carries the `elicitationId` 2025-11-25 requires, one of its own for each.
@@ -23,6 +23,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A tool's `structured` content and a client's `strand.json.Raw` arguments are checked and written on one line, as every other JSON value is, however they are laid out.
 - Arguments that are not JSON within the client's limits fail the call (`Protocol`) with nothing sent, where the request went out without them.
 - A tool call that runs as a task ends when the application does not give the input the task asks for: the task is canceled and the call fails, `Diagnostics.failure` saying why, where it polled for as long as the server held the task. A task that asks again under a key it used in an earlier round is answered again.
+- The keys of a task's `inputRequests` are read however the server lays them out: one with a space after its colon failed the call (`Protocol`).
+- A task's `lastUpdatedAt` is later at every change, two within one millisecond among them.
+- `http.Endpoint` holds a session until its `initialize` is answered, and fails the request where it has no memory to keep the session.
 - A tool call that runs as a task counts its rounds of input against `Client.Options.max_rounds`, leaves at least 10 ms between two polls whatever interval the server names, and cancels the task when the call is canceled or fails before the task has ended.
 
 ## [0.9.1] - 2026-12-22

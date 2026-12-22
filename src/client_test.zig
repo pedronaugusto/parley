@@ -416,7 +416,8 @@ test "following a task: its rounds of input are counted, polls are apart, and a 
 }
 
 /// A modern server whose tool call becomes a task that asks for input under
-/// a method with a quote and a backslash in its name.
+/// a method with a quote and a backslash in its name, its key laid out with
+/// spaces around the colon.
 fn oddMethodServer(io: Io, in: *Pipe, out: *Pipe) void {
     defer out.close();
     while (in.reader.takeDelimiter('\n') catch null) |line| {
@@ -429,7 +430,7 @@ fn oddMethodServer(io: Io, in: *Pipe, out: *Pipe) void {
         else if (std.mem.find(u8, line, "tools/call") != null)
             "{\"resultType\":\"task\",\"taskId\":\"t\",\"pollIntervalMs\":1}"
         else if (std.mem.find(u8, line, "tasks/get") != null)
-            "{\"status\":\"input_required\",\"inputRequests\":{\"k\":{\"method\":\"odd\\\"\\\\name\",\"params\":{}}}}"
+            "{\"status\":\"input_required\",\"inputRequests\":{\"k\" : {\"method\":\"odd\\\"\\\\name\",\"params\":{}}}}"
         else
             "{}";
         const answer = std.mem.print(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{s}}}\n", .{ id, result }) catch unreachable;
@@ -494,9 +495,12 @@ const Canned = struct {
 
 test "a tools/list that runs out of memory anywhere leaves the client whole" {
     const io = testing.io;
-    var canned: Canned = .{ .result = 
-        \\{"tools":[{"name":"a","outputSchema":{"type":"object"}},{"name":"b","outputSchema":{"type":5}},{"name":"c","outputSchema":{"type":"object"}},{"name":"d"}]}
-    };
+    // More schemas than a list first has room for, so replacing them grows it.
+    const schema = ",\"outputSchema\":{\"type\":\"object\"}}";
+    var canned: Canned = .{ .result = "{\"tools\":[{\"name\":\"a\"" ++ schema ++
+        ",{\"name\":\"b\",\"outputSchema\":{\"type\":5}},{\"name\":\"c\"" ++ schema ++
+        ",{\"name\":\"d\"" ++ schema ++ ",{\"name\":\"e\"" ++ schema ++ ",{\"name\":\"f\"" ++ schema ++
+        ",{\"name\":\"g\"" ++ schema ++ ",{\"name\":\"h\"" ++ schema ++ ",{\"name\":\"i\"}]}" };
     // Each allocation of a second listing fails in turn: of the call's
     // memory, and of the client's.
     for ([_]bool{ true, false }) |of_call| {
@@ -511,8 +515,11 @@ test "a tools/list that runs out of memory anywhere leaves the client whole" {
             _ = try client.list(io, call.allocator(), "tools/list", null, null);
             const failing = if (of_call) &call else &own;
             failing.fail_index = failing.alloc_index + index;
+            // Growing in place counts as no allocation: none does.
+            failing.resize_fail_index = failing.resize_index;
             const listed = client.list(io, call.allocator(), "tools/list", null, null);
             failing.fail_index = std.math.maxInt(usize);
+            failing.resize_fail_index = std.math.maxInt(usize);
             if (listed) |_| {} else |_| try testing.expect(failing.has_induced_failure);
             if (!failing.has_induced_failure) break;
             _ = try client.list(io, call.allocator(), "tools/list", null, null);
