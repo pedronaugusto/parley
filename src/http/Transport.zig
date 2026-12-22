@@ -408,8 +408,8 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
     if (std.mem.startsWith(u8, content_type, "text/event-stream")) return t.events(io, arena, exchange, &response, until);
     const body = response.collect(arena, io, .limited(exchange.client.options.limits.message.raw())) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.Canceled => error.Canceled,
-        else => error.Closed,
+        error.StreamTooLong => error.Closed,
+        else => |read| bodyError(read),
     };
     const code = @backingInt(response.status);
     // The credentials refused, and none better to be had.
@@ -441,10 +441,11 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         const data = try arena.alloc(u8, exchange.client.options.limits.message.raw());
         var reader: uplink.wire.sse.Reader = .init(response.readEnd(io), data);
         while (reader.next() catch |err| return switch (err) {
-            // A read the request's cancel stopped returns it; any other
-            // failure is the stream gone.
+            // A read the request's cancel stopped returns it; what else
+            // stopped one the response says.
             error.Canceled => error.Canceled,
-            error.ReadFailed, error.DataTooLong, error.FieldTooLong => error.Closed,
+            error.ReadFailed => bodyError(response.failure()),
+            error.DataTooLong, error.FieldTooLong => error.Closed,
         }) |event| {
             if (event.id.len != 0) last_id = try arena.dupe(u8, event.id);
             if (event.retry) |r| retry = r;
@@ -567,6 +568,18 @@ fn member(object: []const u8, name: []const u8, limits: strand.core.Limits) ?[]c
     members.init(object, .{ .limits = limits });
     while (members.next() catch return null) |m| if (m.is(name)) return m.value;
     return null;
+}
+
+/// Why reading an answer's body failed, by what it means to a client: its
+/// time was over, the `Io` had no task to bound it, its task was canceled,
+/// or the connection is gone.
+fn bodyError(err: uplink.Response.ReadError) Client.RequestError {
+    return switch (err) {
+        error.TimedOut => error.TimedOut,
+        error.ConcurrencyUnavailable => error.ConcurrencyUnavailable,
+        error.Canceled => error.Canceled,
+        else => error.Closed,
+    };
 }
 
 /// Each of uplink's failures by what it means to a client: none is the

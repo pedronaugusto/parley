@@ -307,6 +307,10 @@ const Scripted = struct {
         /// The call's stream closes before the answer, which the one that
         /// reopens it has: the server asks for three seconds between them.
         answers_later,
+        /// The call's answer begins, as events or as JSON, and nothing comes
+        /// after its head.
+        stalls_in_events,
+        stalls_in_json,
     };
 
     /// Serves `script`, and a client of 2025-11-25 whose requests take
@@ -379,6 +383,11 @@ const Scripted = struct {
         switch (s.script) {
             .closes_twice => return closed(io, response, "id: 1\nretry: 10\ndata:\n\n"),
             .answers_later => return closed(io, response, "id: 1\nretry: 3000\ndata:\n\n"),
+            .stalls_in_events, .stalls_in_json => {
+                try response.header("Content-Type", if (s.script == .stalls_in_json) "application/json" else "text/event-stream");
+                try response.flush(io);
+                _ = try request.gone(io, .none);
+            },
         }
     }
 
@@ -392,6 +401,7 @@ const Scripted = struct {
                 var buffer: [256]u8 = undefined;
                 return closed(io, response, try std.mem.print(&buffer, "id: 2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"content\":[]}}}}\n\n", .{s.called.load(.acquire)}));
             },
+            .stalls_in_events, .stalls_in_json => return error.TestUnexpectedReopening,
         }
     }
 
@@ -411,6 +421,18 @@ test "a call whose reopened stream closes too, and is then never answered, times
     defer arena.deinit();
     try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
     try testing.expect(s.reopened.load(.acquire) >= 2);
+}
+
+test "a call whose answer stops partway times out, as JSON and as an event stream" {
+    const io = testing.io;
+    for ([_]Scripted.Script{ .stalls_in_events, .stalls_in_json }) |script| {
+        var s: Scripted = undefined;
+        try s.start(io, script, .literal("500ms"));
+        defer s.stop(io);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
+    }
 }
 
 test "a call's time covers the wait a server asks for before its stream is reopened" {
