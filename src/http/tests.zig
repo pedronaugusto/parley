@@ -289,6 +289,8 @@ test "the client over HTTP: modern, and a session whose input comes as the serve
 const Scripted = struct {
     handler: uplink.server.Handler = .{ .handleFn = handle },
     script: Script,
+    /// Whether `notifications/initialized` was taken.
+    ready: std.atomic.Value(bool) = .init(false),
     /// The call's id, and how often its stream was reopened.
     called: std.atomic.Value(i64) = .init(0),
     reopened: std.atomic.Value(u32) = .init(0),
@@ -311,6 +313,12 @@ const Scripted = struct {
         /// after its head.
         stalls_in_events,
         stalls_in_json,
+        /// The call is answered, once the session is ready: its
+        /// `notifications/initialized` was taken, which must name the
+        /// session's version.
+        strict,
+        /// No notification is taken.
+        deaf,
     };
 
     /// Serves `script`, and a client of 2025-11-25 whose requests take
@@ -318,6 +326,7 @@ const Scripted = struct {
     fn start(s: *Scripted, io: Io, script: Script, timeout: parley.Client.Duration) !void {
         s.handler = .{ .handleFn = handle };
         s.script = script;
+        s.ready = .init(false);
         s.called = .init(0);
         s.reopened = .init(0);
         s.http = .init(testing.allocator, .{}, &s.handler);
@@ -368,7 +377,10 @@ const Scripted = struct {
         const body = try request.collect(arena, io, .limited(1 << 16));
         const message = try parley.wire.decode(arena, body, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
         if (message != .request) {
-            response.status = .accepted;
+            const version = request.headers.get("MCP-Protocol-Version") orelse "";
+            const taken = s.script != .deaf and std.mem.eql(u8, version, "2025-11-25");
+            if (taken) s.ready.store(true, .release);
+            response.status = if (taken) .accepted else .bad_request;
             return response.end(io);
         }
         const id = message.request.id;
@@ -388,6 +400,15 @@ const Scripted = struct {
                 try response.flush(io);
                 _ = try request.gone(io, .none);
             },
+            .strict, .deaf => {
+                try response.header("Content-Type", "application/json");
+                var out: Io.Writer.Allocating = .init(arena);
+                if (s.ready.load(.acquire))
+                    try parley.wire.writeResult(&out.writer, id, "{\"content\":[]}")
+                else
+                    try parley.wire.writeFailure(&out.writer, id, .invalid_request, "the session is not initialized", null);
+                return response.send(io, out.written());
+            },
         }
     }
 
@@ -401,7 +422,7 @@ const Scripted = struct {
                 var buffer: [256]u8 = undefined;
                 return closed(io, response, try std.mem.print(&buffer, "id: 2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"content\":[]}}}}\n\n", .{s.called.load(.acquire)}));
             },
-            .stalls_in_events, .stalls_in_json => return error.TestUnexpectedReopening,
+            .stalls_in_events, .stalls_in_json, .strict, .deaf => return error.TestUnexpectedReopening,
         }
     }
 
@@ -421,6 +442,20 @@ test "a call whose reopened stream closes too, and is then never answered, times
     defer arena.deinit();
     try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
     try testing.expect(s.reopened.load(.acquire) >= 2);
+}
+
+test "a session's initialized notification names its version, and connect fails where the server does not take it" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var strict: Scripted = undefined;
+    try strict.start(io, .strict, .literal("5s"));
+    defer strict.stop(io);
+    _ = try strict.call(io, arena.allocator());
+    var deaf: Scripted = undefined;
+    try deaf.start(io, .deaf, .literal("5s"));
+    defer deaf.stop(io);
+    try expect.failure(error.Refused, deaf.client.connect(io));
 }
 
 test "a call whose answer stops partway times out, as JSON and as an event stream" {

@@ -526,9 +526,15 @@ fn notify(ct: *Client.Transport, io: Io, message: []const u8) Client.RequestErro
         .{ .name = "Content-Type", .value = "application/json" },
         .{ .name = "Accept", .value = "application/json, text/event-stream" },
     });
+    // The session's version, agreed on before `opened` gave its client.
+    if (t.client) |client| try fields.append(arena.allocator(), .{ .name = headers.protocol_version, .value = client.revision.text() });
     if (t.session) |id| try fields.append(arena.allocator(), .{ .name = headers.session_id, .value = id });
     var response = t.send(io, arena.allocator(), .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message } }) catch |err| return sendError(err);
-    response.deinit(io);
+    defer response.deinit(io);
+    const code = @backingInt(response.status);
+    if (code < 400) return;
+    // Not taken: the server goes on as if nothing had been said.
+    return if (t.options.authorization != null and (code == 401 or code == 403)) error.Unauthorized else error.Refused;
 }
 
 /// The `Mcp-Param-*` headers of a tool call: each marked argument the call
