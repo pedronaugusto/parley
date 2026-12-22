@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A session keeps nothing of an `initialize` it refuses.
 - A session is the principal's who opened it (HTTP with an `Access`): its handlers and the server's filter see them in `Call.context.principal`, on Streamable HTTP and on HTTP+SSE. A request on the session from anyone else, its stream and its DELETE among them, is answered as one naming no session (404).
 - A resource template matches every URI it describes: an expression ends where the rest of the template matches, so `file:///{name}.json` serves `file:///report.v2.json` and `repo://{+path}/meta` serves `repo://a/b/meta`, where it ended at the first character the template goes on with.
 - A tool's `structured` content and a client's `strand.json.Raw` arguments are checked and written on one line, as every other JSON value is, however they are laid out.

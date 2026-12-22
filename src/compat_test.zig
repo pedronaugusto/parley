@@ -129,6 +129,27 @@ test "the session's own methods: ping, the log level, subscriptions; requests be
     try expectContains(answerTo(lines, "\"id\":8,").?, "\"resultType\":\"complete\"");
 }
 
+test "a session keeps nothing of an initialize it refuses, however many come" {
+    var server = try newServer(testing.io);
+    defer server.deinit(testing.io);
+    var counted: testing.FailingAllocator = .init(testing.allocator, .{});
+    var session: parley.compat.Session = .init(counted.allocator(), &server, .{});
+    defer session.deinit();
+    const padding: [4096]u8 = @splat('x');
+    const refused = "{\"protocolVersion\":7,\"capabilities\":{},\"padding\":\"" ++ padding ++ "\"}";
+    for (0..64) |_| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const reply = try session.handle(testing.io, arena.allocator(), .{ .id = .{ .integer = 1 }, .method = "initialize", .params = refused }, .none);
+        try expect.equal(parley.wire.Code.invalid_params, reply.failure.code);
+    }
+    try testing.expect(counted.allocated_bytes - counted.freed_bytes < padding.len);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const reply = try session.handle(testing.io, arena.allocator(), .{ .id = .{ .integer = 2 }, .method = "initialize", .params = "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}" }, .none);
+    try expectContains(reply.result.json, "\"protocolVersion\":\"2025-11-25\"");
+}
+
 test "2025-03-26 and 2024-11-05 are answered as asked, and a later session's handshake as before" {
     for ([_][]const u8{ "2025-03-26", "2024-11-05", "2025-11-25" }) |version| {
         var server = try newServer(testing.io);

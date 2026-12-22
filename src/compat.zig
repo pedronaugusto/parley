@@ -256,11 +256,20 @@ pub const Session = struct {
         defer guard.deinit(io);
         const h = guard.value();
         if (h.lifecycle.current() != .awaiting) return failure(.invalid_request, "the session is initialized already");
-        const owned = h.arena.allocator();
-        const params = try owned.dupe(u8, request.params orelse return failure(.invalid_params, "initialize has no params"));
-        const p = strand.json.parseLeaky(Params, owned, params, types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
+        const given = request.params orelse return failure(.invalid_params, "initialize has no params");
+        // Read on the request's arena first: the session keeps nothing of
+        // one it refuses.
+        _ = strand.json.parseLeaky(Params, arena, given, types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "initialize's params are not what the schema says"),
+        };
+        const p = kept: {
+            // The arena holds the handshake alone, and none is held yet.
+            errdefer _ = h.arena.reset(.free_all);
+            const owned = h.arena.allocator();
+            const params = try owned.dupe(u8, given);
+            // Read once already: only memory can fail it.
+            break :kept strand.json.parseLeaky(Params, owned, params, types.accept, types.readOptions(s.server.jsonLimits())) catch return error.OutOfMemory;
         };
         // The client's version when this server speaks it; else the newest
         // of the session era, which the client may refuse.
