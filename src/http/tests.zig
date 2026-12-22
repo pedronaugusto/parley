@@ -603,6 +603,30 @@ test "connect returns once the session's stream is answered, however late its ta
     try testing.expect(held.value().items[0].streaming.load(.acquire) == .open);
 }
 
+test "a session whose initialize goes unanswered is the endpoint's alone, and others open and are found after it" {
+    const io = testing.io;
+    const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
+    defer fio.deinit();
+    var h: Harness = undefined;
+    try h.startWith(io, .{ .io = fio.io() });
+    defer h.stop(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The next write, the answer's, is canceled. The client may ask again on
+    // another connection: how it fares is not what the test checks.
+    try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .net_write, .n = 1 } }, .fault = .cancel }});
+    _ = openSession(&h, io, a, "2025-11-25") catch "";
+    try expect.equal(@as(usize, 1), fio.fired().len);
+    const session = try openSession(&h, io, a, "2025-11-25");
+    const answer = try h.post(io, a, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", &.{
+        .{ .name = "Mcp-Session-Id", .value = session },
+        .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" },
+    });
+    try expect.equal(std.http.Status.ok, answer.status);
+    try expectContains(answer.body, "\"id\":2,\"result\":{}");
+}
+
 test "a session's stream ends when the session is deleted" {
     const io = testing.io;
     var h: Harness = undefined;
