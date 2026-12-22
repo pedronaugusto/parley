@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
 ### Breaking
 
 - `parley.http` and `parley.oauth` are on uplink 0.12, whose `Client`, `Server` and `Handler` they take: a program that uses uplink beside parley moves to 0.12.1 with it.
