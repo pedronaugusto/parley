@@ -274,6 +274,34 @@ fn readLine(p: *Pipe) ![]const u8 {
     return (try p.reader.takeDelimiter('\n')) orelse error.EndOfStream;
 }
 
+test "a server that does no logging sends no log line, and has no level to set" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    server.options.logging = false;
+    // A session's call, and a 2026-07-28 one, each asking for every line.
+    const session =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}
+        \\{"jsonrpc":"2.0","id":2,"method":"logging/setLevel","params":{"level":"debug"}}
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"chatty"}}
+        \\
+    ;
+    const modern =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"chatty","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/logLevel":"debug"}}}
+        \\
+    ;
+    for ([_][]const u8{ session, modern }) |input| {
+        var in: std.Io.Reader = .fixed(input);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try stdio.serve(io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+        const lines = out.written();
+        try expectContains(answerTo(lines, "\"id\":3,").?, "\"text\":\"done\"");
+        try testing.expect(std.mem.find(u8, lines, "notifications/message") == null);
+        if (answerTo(lines, "\"id\":2,")) |refused| try expectContains(refused, "\"code\":-32601");
+    }
+}
+
 /// Asks the user to open two pages.
 fn authorize(call: *Call) Call.Error!parley.ToolResult {
     const first = try call.elicit("first", .{ .url = .{ .message = "Sign in", .url = "https://example.com/a" } });

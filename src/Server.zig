@@ -60,7 +60,8 @@ pub const Options = struct {
     /// What is offered whatever is registered: a server that adds its tools
     /// later still says it has tools. Null: offered when registered.
     offers: Offers = .{},
-    /// Whether a request's log lines are sent (when it asks for them).
+    /// Whether a request's log lines are sent (when it asks for them); off,
+    /// a session's `logging/setLevel` is a method the server does not have.
     logging: bool = true,
     /// Whether every 2026-07-28 result names the server in its `_meta`.
     identify: bool = true,
@@ -673,12 +674,18 @@ pub fn serve(s: *Server, io: Io, arena: Allocator, request: wire.Request, princi
         .revision = revision,
         .client = client,
         .client_info = m.client_info,
-        .log_level = m.log_level,
+        .log_level = s.logLevel(m.log_level),
         .progress_token = m.progress_token,
         .meta = m.raw,
         .principal = principal,
     };
     return s.handle(io, arena, request, &context, sink);
+}
+
+/// The level a request's log lines are sent at, `asked` for by its client:
+/// none where the server sends none (`Options.logging`).
+pub fn logLevel(s: *const Server, asked: ?types.LoggingLevel) ?types.LoggingLevel {
+    return if (s.options.logging) asked else null;
 }
 
 /// `-32022`, naming the versions served and the one asked for.
@@ -1194,7 +1201,7 @@ const Run = struct {
             .client = m.client_capabilities orelse .{},
             .client_info = m.client_info,
             // A task carries no progress or log lines.
-            .log_level = if (attached) m.log_level else null,
+            .log_level = if (attached) s.logLevel(m.log_level) else null,
             .progress_token = if (attached) m.progress_token else null,
             .meta = m.raw,
             .principal = task.principal,

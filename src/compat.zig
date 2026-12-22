@@ -145,7 +145,7 @@ pub const Session = struct {
                 .revision = h.revision,
                 .client = h.client,
                 .client_info = h.client_info,
-                .log_level = h.log_level,
+                .log_level = s.server.logLevel(h.log_level),
                 .progress_token = m.progress_token,
                 .meta = m.raw,
                 .principal = s.principal,
@@ -292,6 +292,7 @@ pub const Session = struct {
     }
 
     fn setLevel(s: *Session, io: Io, arena: Allocator, request: wire.Request) Server.HandleError!Server.Reply {
+        if (!s.server.options.logging) return failure(.method_not_found, "Method not found");
         const p = strand.json.parseLeaky(struct { level: types.LoggingLevel }, arena, request.params orelse "{}", types.accept, types.readOptions(s.server.jsonLimits())) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return failure(.invalid_params, "level is not a logging level"),
