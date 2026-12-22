@@ -27,15 +27,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task's `lastUpdatedAt` is later at every change, two within one millisecond among them.
 - `http.Endpoint` holds a session until its `initialize` is answered, and fails the request where it has no memory to keep the session.
 - A tool call that runs as a task counts its rounds of input against `Client.Options.max_rounds`, leaves at least 10 ms between two polls whatever interval the server names, and cancels the task when the call is canceled or fails before the task has ended.
-- A session's call whose answer's event stream was reopened, and closes before the answer again, frees the closed stream once, whatever becomes of the next.
+- A session's call over HTTP whose answer's event stream is reopened more than once holds one stream at a time, and frees each when it closes.
 - The answers of a batch of more than one request read as the one JSON array they are, over stdio and HTTP+SSE: `[` stood where each comma belongs. One there is no memory for leaves the others whole.
-- `http.SseEndpoint` frees a message its `Access` refuses, whether or not the refusal can be written.
+- `http.SseEndpoint` keeps nothing of a message its `Access` refuses.
 - A Streamable HTTP session's GET stream is kept open by a comment every `keep_alive`, and ends when its client leaves, which may then open another; it was held until something changed, a new one refused with 409. A session ended to make room for another ends its stream.
 - `notifications/cancelled` on a Streamable HTTP session cancels the request it names, in a batch too: its handler sees `error.Canceled`, and its response ends with no answer. It was taken and passed over. Added for it: `compat.Session.serve` and `cancel`, and `compat.canceledRequest`.
 - `http.Endpoint` answers no more than `Options.max_in_flight` requests of a batch at once (64 by default); the others wait their turn.
 - Over stdio the client reads the server's answers while the application answers a request of the server's (an elicitation the user is filling in): other calls waited for it, and timed out. The server's requests are answered on tasks of their own, 64 at once; one past them is refused as busy.
 - `oauth.Authorizer` refreshes tokens kept in `Options.store` that the server takes no more within the request that finds out, a run's first among them, which failed `Unauthorized` with a refresh token at hand. `http.Transport.Authorization.Credentials` gains `kept`, which says so of any credentials.
-- `Client.Options.timeout` covers a session's call over HTTP whole, the reopening of its event stream among it: the wait a server asks for with `retry`, however long, was slept through, and each reopening had the full time again.
+- `Client.Options.timeout` covers a session's call over HTTP whole, the reopening of its event stream and the client's answers to what the server asks during it included: the wait a server asks for with `retry`, however long, was slept through, and each reopening had the full time again.
 - A request over HTTP whose time ends while its answer is read is `TimedOut`, where it was `Closed`; `Client.connect` then opens a session with a server whose answer to `server/discover` never ends.
 - A session client's `notifications/initialized` over HTTP carries `MCP-Protocol-Version`, as 2025-06-18 and later require, and `Client.connect` fails (`Refused`, `Unauthorized`) where the server does not take it, which nothing told.
 - Over stdio and HTTP+SSE a message refused as it is taken (one that is not a valid request, one past `max_in_flight`) is refused by its own id, a string as a number.

@@ -313,6 +313,9 @@ const Scripted = struct {
         /// after its head.
         stalls_in_events,
         stalls_in_json,
+        /// The call's stream asks something of the client, whose answer is
+        /// read and never taken.
+        holds_the_reply,
         /// The call is answered, once the session is ready: its
         /// `notifications/initialized` was taken, which must name the
         /// session's version.
@@ -376,6 +379,10 @@ const Scripted = struct {
         }
         const body = try request.collect(arena, io, .limited(1 << 16));
         const message = try parley.wire.decode(arena, body, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+        if (s.script == .holds_the_reply and message == .result) {
+            _ = try request.gone(io, .none);
+            return;
+        }
         if (message != .request) {
             const version = request.headers.get("MCP-Protocol-Version") orelse "";
             const taken = s.script != .deaf and std.mem.eql(u8, version, "2025-11-25");
@@ -400,6 +407,7 @@ const Scripted = struct {
                 try response.flush(io);
                 _ = try request.gone(io, .none);
             },
+            .holds_the_reply => return closed(io, response, "data: {\"jsonrpc\":\"2.0\",\"id\":\"asked\",\"method\":\"ping\"}\n\n"),
             .strict, .deaf => {
                 try response.header("Content-Type", "application/json");
                 var out: Io.Writer.Allocating = .init(arena);
@@ -422,7 +430,7 @@ const Scripted = struct {
                 var buffer: [256]u8 = undefined;
                 return closed(io, response, try std.mem.print(&buffer, "id: 2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"content\":[]}}}}\n\n", .{s.called.load(.acquire)}));
             },
-            .stalls_in_events, .stalls_in_json, .strict, .deaf => return error.TestUnexpectedReopening,
+            .stalls_in_events, .stalls_in_json, .holds_the_reply, .strict, .deaf => return error.TestUnexpectedReopening,
         }
     }
 
@@ -486,6 +494,19 @@ test "a call's time covers the wait a server asks for before its stream is reope
     defer s.stop(io);
     _ = try s.call(io, arena.allocator());
     try expect.equal(@as(u32, 1), s.reopened.load(.acquire));
+}
+
+test "a call's time covers the client's answer to what the server asks during it" {
+    const io = testing.io;
+    var s: Scripted = undefined;
+    try s.start(io, .holds_the_reply, .literal("1s"));
+    defer s.stop(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const asked = Io.Clock.awake.now(io);
+    try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
+    // The call's own time, and not the connection's without a byte.
+    try testing.expect(asked.untilNow(io, .awake).toSeconds() < 20);
 }
 
 /// An `Io` with no task to spare.

@@ -311,7 +311,7 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
         .refused => {},
     };
     const answer = (try replies.message()) orelse return;
-    t.postAnswer(io, a, client.revision, answer) catch |err| switch (err) {
+    t.postAnswer(io, a, client.revision, answer, .none) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
         // an answer the server cannot take leaves its request unanswered, which it times out
         else => {},
@@ -473,7 +473,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
                 },
                 .refused => {},
             };
-            if (try replies.message()) |answer| try t.post(io, arena, exchange, answer);
+            if (try replies.message()) |answer| try t.postAnswer(io, arena, exchange.revision, answer, until);
             if (found) |bytes| return arena.dupe(u8, bytes);
         }
         // Closed before the answer: a session's stream is resumed after the
@@ -500,12 +500,9 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
     }
 }
 
-/// Posts an answer to the server's request, on the session.
-fn post(t: *Transport, io: Io, arena: Allocator, exchange: *const Client.Exchange, message: []const u8) Client.RequestError!void {
-    return t.postAnswer(io, arena, exchange.revision, message);
-}
-
-fn postAnswer(t: *Transport, io: Io, arena: Allocator, revision: parley.Revision, message: []const u8) Client.RequestError!void {
+/// Posts an answer to the server's request, on the session, within
+/// `timeout`.
+fn postAnswer(t: *Transport, io: Io, arena: Allocator, revision: parley.Revision, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
     var fields: std.ArrayList(std.http.Header) = .empty;
     try fields.appendSlice(arena, &.{
         .{ .name = "Content-Type", .value = "application/json" },
@@ -513,7 +510,7 @@ fn postAnswer(t: *Transport, io: Io, arena: Allocator, revision: parley.Revision
         .{ .name = headers.protocol_version, .value = revision.text() },
     });
     if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
-    var response = t.send(io, arena, .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message } }) catch |err| return sendError(err);
+    var response = t.send(io, arena, .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = timeout }) catch |err| return sendError(err);
     response.deinit(io);
 }
 
