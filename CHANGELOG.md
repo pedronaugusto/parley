@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A resource template matches every URI it describes: an expression ends where the rest of the template matches, so `file:///{name}.json` serves `file:///report.v2.json` and `repo://{+path}/meta` serves `repo://a/b/meta`, where it ended at the first character the template goes on with.
 - A tool's `structured` content and a client's `strand.json.Raw` arguments are checked and written on one line, as every other JSON value is, however they are laid out.
 - Arguments that are not JSON within the client's limits fail the call (`Protocol`) with nothing sent, where the request went out without them.
 - A tool call that runs as a task ends when the application does not give the input the task asks for: the task is canceled and the call fails, `Diagnostics.failure` saying why, where it polled for as long as the server held the task. A task that asks again under a key it used in an earlier round is answered again.

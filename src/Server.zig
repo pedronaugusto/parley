@@ -1641,28 +1641,66 @@ fn notFound(arena: Allocator, revision: Revision, uri: []const u8) Allocator.Err
 /// matches itself, `{name}` one or more characters but `/`, `{+name}` and
 /// `{#name}` one or more of any.
 pub fn matches(pattern: []const u8, uri: []const u8) bool {
+    // An expression matched: where the pattern goes on after it, and where
+    // what it matches ends, one character in at first and moved on where the
+    // rest of the pattern does not match from there.
+    const Matched = struct { after: usize, end: usize };
+    // The last expression of any characters, and the last of a segment's
+    // since. Nothing before either is tried again: it ends as early as it
+    // can, and the expression after it takes whatever it leaves.
+    var any: ?Matched = null;
+    var segment: ?Matched = null;
+    // Where the first segment expression since `any` begins.
+    var first: usize = 0;
     var p: usize = 0;
     var u: usize = 0;
-    while (p < pattern.len) {
-        if (pattern[p] != '{') {
-            if (u >= uri.len or uri[u] != pattern[p]) return false;
-            p += 1;
-            u += 1;
+    while (p < pattern.len or u < uri.len) {
+        if (p < pattern.len and u < uri.len) {
+            if (pattern[p] != '{') {
+                if (uri[u] == pattern[p]) {
+                    p += 1;
+                    u += 1;
+                    continue;
+                }
+            } else {
+                const close_at = std.mem.findScalarPos(u8, pattern, p, '}') orelse return false;
+                const wide = pattern[p + 1] == '+' or pattern[p + 1] == '#';
+                if (wide or uri[u] != '/') {
+                    const matched: Matched = .{ .after = close_at + 1, .end = u + 1 };
+                    if (wide) {
+                        any = matched;
+                        segment = null;
+                    } else {
+                        if (segment == null) first = u;
+                        segment = matched;
+                    }
+                    p = matched.after;
+                    u = matched.end;
+                    continue;
+                }
+            }
+        }
+        // The pattern does not go on here: the last expression takes one
+        // character more.
+        if (segment) |*s| if (s.end < uri.len and uri[s.end] != '/') {
+            s.end += 1;
+            p = s.after;
+            u = s.end;
             continue;
-        }
-        const close_at = std.mem.findScalarPos(u8, pattern, p, '}') orelse return false;
-        const any = close_at > p + 1 and (pattern[p + 1] == '+' or pattern[p + 1] == '#');
-        p = close_at + 1;
-        // The expression runs to the next literal of the pattern (or the end).
-        const next: ?u8 = if (p < pattern.len) pattern[p] else null;
-        const begin = u;
-        while (u < uri.len) : (u += 1) {
-            if (next) |n| if (uri[u] == n and (any or true)) break;
-            if (!any and uri[u] == '/') break;
-        }
-        if (u == begin) return false;
+        };
+        const w = if (any) |*a| a else return false;
+        if (w.end == uri.len) return false;
+        if (segment != null) {
+            // Begun anywhere in this segment, the first segment expression
+            // ends where it has ended already: it begins past the next `/`.
+            const slash = std.mem.findScalarPos(u8, uri, first, '/') orelse return false;
+            w.end += slash + 1 - first;
+            segment = null;
+        } else w.end += 1;
+        p = w.after;
+        u = w.end;
     }
-    return u == uri.len;
+    return true;
 }
 
 fn getPrompt(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {

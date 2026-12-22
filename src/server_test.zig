@@ -318,6 +318,40 @@ test "an RFC 6570 template matches what it describes and nothing else" {
     try testing.expect(!Server.matches("test://static", "test://static/x"));
 }
 
+test "a template's expression runs past the literal after it where the rest matches only further on" {
+    const cases = [_]struct { []const u8, []const u8, bool }{
+        .{ "file:///{name}.json", "file:///report.v2.json", true },
+        .{ "file:///{name}.json", "file:///report.v2.json.bak", false },
+        .{ "file:///{name}.json", "file:///a/report.json", false },
+        .{ "file:///{name}.json", "file:///.json", false },
+        .{ "item://{id}-x", "item://a-b-x", true },
+        .{ "item://{id}-x", "item://a-b-y", false },
+        .{ "repo://{+path}/meta", "repo://a/b/meta", true },
+        .{ "repo://{+path}/meta", "repo://a/meta/b", false },
+        .{ "repo://{+path}/meta", "repo:///meta", false },
+        .{ "repo://{+path}/meta", "repo://meta/meta", true },
+        .{ "x://{a}-{b}.{c}", "x://1-2-3.4.5", true },
+        .{ "x://{a}/{b}.json", "x://1/2.3.json", true },
+        .{ "x://{a}/{b}.json", "x://1/2/3.json", false },
+        .{ "x://{+dir}/{name}.zig", "x://a/b.c/d.e.zig", true },
+        .{ "x://{+dir}/{name}.zig", "x://a/b.zig/d", false },
+        .{ "x://{+dir}/{a}/k/{b}.zig", "x://1/2/k/3/4/k/5.zig", true },
+        .{ "x://{+dir}{name}.zig", "x://ab.zig", true },
+        .{ "x://{+dir}{name}.zig", "x://a.zig", false },
+        .{ "x://{+a}/-/{+b}.txt", "x://p/-/q/-/r.s.txt", true },
+        .{ "x://{+a}/-/{+b}.txt", "x://p/q/r.txt", false },
+        .{ "x://{open", "x://open", false },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s} on {s}\n", .{ case[0], case[1] });
+        try expect.equal(case[2], Server.matches(case[0], case[1]));
+    }
+    // A long URI that matches nowhere is refused in its own length's time.
+    try testing.expect(!Server.matches("{+any}{one}b{two}c", &long_uri));
+}
+
+const long_uri: [1 << 20]u8 = @splat('a');
+
 /// A dynamic tool: answers with the arguments it was given.
 fn echoArguments(_: *parley.ToolHandler, call: *Call, arguments: ?[]const u8) Call.Error!parley.ToolResult {
     return .ofText(try call.arena.dupe(u8, arguments orelse "{}"));
