@@ -3,9 +3,17 @@
 //! revision does not know is left off what is written for it (absent fields
 //! are null and written with `nulls = .omit`), and what a peer sends is read
 //! with unknown fields passed over, as MCP asks of both sides.
+const std = @import("std");
+const aegis = @import("aegis");
 const strand = @import("strand");
 
 const Raw = strand.json.Raw;
+
+/// A span as MCP writes one, in whole milliseconds: zero for a negative one,
+/// and the largest there is (about 49 days) for a longer one.
+pub fn milliseconds(span: std.Io.Duration, comptime rounding: aegis.units.Rounding) u32 {
+    return aegis.units.Duration(.millisecond, u32).fromIoDurationClamped(span, rounding).raw();
+}
 
 /// How every MCP value is written: absent optionals left out, as the schema
 /// has no null for them, within `limits` (`wire.limitsFor` the message limit).

@@ -867,7 +867,7 @@ pub const Channel = struct {
 
     /// How long a server has to take the notice that a request is given up,
     /// before the request ends without it.
-    const notice_wait: Client.Duration = .literal("1s");
+    const notice_wait: Io.Duration = .fromSeconds(1);
 
     const Frames = aegis.units.Count(enum { frames }, u32);
 
@@ -950,7 +950,7 @@ pub const Channel = struct {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
         // The request's time covers its sending, its wait for its turn
         // included.
-        const timeout: Io.Timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } };
+        const timeout: Io.Timeout = .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } };
         const deadline = timeout.toDeadline(io);
         var waiter: Waiter = .{ .id = exchange.id };
         {
@@ -1013,7 +1013,7 @@ pub const Channel = struct {
         var told: aegis.Signal(bool) = .{};
         var telling = io.concurrent(sendNotice, .{ ch, io, notice, &told }) catch return false;
         defer telling.cancel(io);
-        const sent = told.waitTimeout(io, .{ .duration = .{ .raw = notice_wait.toIoDuration(), .clock = .awake } }) catch |err| switch (err) {
+        const sent = told.waitTimeout(io, .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.Timeout => return false,
         };

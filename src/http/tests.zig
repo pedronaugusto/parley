@@ -59,7 +59,7 @@ const Harness = struct {
     /// how often a quiet HTTP+SSE stream is kept open.
     const Serving = struct {
         io: ?Io = null,
-        sse_keep_alive: parley.Server.Duration = .literal("100ms"),
+        sse_keep_alive: Io.Duration = .fromMilliseconds(100),
     };
 
     fn start(h: *Harness, io: Io) !void {
@@ -72,7 +72,7 @@ const Harness = struct {
         try h.core.addTool(io, .{ .name = "counted" }, counted);
         try h.core.addTool(io, .{ .name = "large" }, large);
         try h.core.addTool(io, .{ .name = "stall" }, Stall.handle);
-        h.endpoint = .init(testing.allocator, &h.core, .{ .keep_alive = .literal("100ms") });
+        h.endpoint = .init(testing.allocator, &h.core, .{ .keep_alive = .fromMilliseconds(100) });
         h.router = .init(testing.allocator);
         try h.router.add("/mcp", h.endpoint.handler());
         h.sse = .init(testing.allocator, &h.core, .{ .keep_alive = serving.sse_keep_alive });
@@ -326,7 +326,7 @@ const Scripted = struct {
 
     /// Serves `script`, and a client of 2025-11-25 whose requests take
     /// `timeout` at most.
-    fn start(s: *Scripted, io: Io, script: Script, timeout: parley.Client.Duration) !void {
+    fn start(s: *Scripted, io: Io, script: Script, timeout: Io.Duration) !void {
         s.handler = .{ .handleFn = handle };
         s.script = script;
         s.ready = .init(false);
@@ -444,7 +444,7 @@ const Scripted = struct {
 test "a call whose reopened stream closes too, and is then never answered, times out" {
     const io = testing.io;
     var s: Scripted = undefined;
-    try s.start(io, .closes_twice, .literal("1s"));
+    try s.start(io, .closes_twice, .fromSeconds(1));
     defer s.stop(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -457,11 +457,11 @@ test "a session's initialized notification names its version, and connect fails 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var strict: Scripted = undefined;
-    try strict.start(io, .strict, .literal("5s"));
+    try strict.start(io, .strict, .fromSeconds(5));
     defer strict.stop(io);
     _ = try strict.call(io, arena.allocator());
     var deaf: Scripted = undefined;
-    try deaf.start(io, .deaf, .literal("5s"));
+    try deaf.start(io, .deaf, .fromSeconds(5));
     defer deaf.stop(io);
     try expect.failure(error.Refused, deaf.client.connect(io));
 }
@@ -470,7 +470,7 @@ test "a call whose answer stops partway times out, as JSON and as an event strea
     const io = testing.io;
     for ([_]Scripted.Script{ .stalls_in_events, .stalls_in_json }) |script| {
         var s: Scripted = undefined;
-        try s.start(io, script, .literal("500ms"));
+        try s.start(io, script, .fromMilliseconds(500));
         defer s.stop(io);
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
@@ -484,13 +484,13 @@ test "a call's time covers the wait a server asks for before its stream is reope
     defer arena.deinit();
     {
         var s: Scripted = undefined;
-        try s.start(io, .answers_later, .literal("1s"));
+        try s.start(io, .answers_later, .fromSeconds(1));
         defer s.stop(io);
         try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
         try expect.equal(@as(u32, 0), s.reopened.load(.acquire));
     }
     var s: Scripted = undefined;
-    try s.start(io, .answers_later, .literal("30s"));
+    try s.start(io, .answers_later, .fromSeconds(30));
     defer s.stop(io);
     _ = try s.call(io, arena.allocator());
     try expect.equal(@as(u32, 1), s.reopened.load(.acquire));
@@ -499,7 +499,7 @@ test "a call's time covers the wait a server asks for before its stream is reope
 test "a call's time covers the client's answer to what the server asks during it" {
     const io = testing.io;
     var s: Scripted = undefined;
-    try s.start(io, .holds_the_reply, .literal("1s"));
+    try s.start(io, .holds_the_reply, .fromSeconds(1));
     defer s.stop(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -567,7 +567,7 @@ test "a request the Io has no task to bound is refused by name before it is sent
         .method = "ping",
         .message = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
         .revision = .@"2025-11-25",
-        .timeout = .literal("5s"),
+        .timeout = .fromSeconds(5),
         .client = &client,
     };
     try expect.failure(error.ConcurrencyUnavailable, remote.transport().request(serial.io(), arena.allocator(), &exchange));
@@ -1286,7 +1286,7 @@ test "HTTP+SSE: a POST whose answer's write to the stream is canceled returns Ca
     const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
     defer fio.deinit();
     var h: Harness = undefined;
-    try h.startWith(io, .{ .io = fio.io(), .sse_keep_alive = .literal("60s") });
+    try h.startWith(io, .{ .io = fio.io(), .sse_keep_alive = .fromSeconds(60) });
     defer h.stop(io);
     var c: SseClient = undefined;
     try c.open(&h, io);
@@ -1316,7 +1316,7 @@ test "HTTP+SSE: a message its access refuses is freed, whether or not the refusa
     const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
     defer fio.deinit();
     var h: Harness = undefined;
-    try h.startWith(io, .{ .io = fio.io(), .sse_keep_alive = .literal("60s") });
+    try h.startWith(io, .{ .io = fio.io(), .sse_keep_alive = .fromSeconds(60) });
     defer h.stop(io);
     var none: NoMessages = .{};
     h.sse.options.access = &none.access;

@@ -111,7 +111,7 @@ fn newServer(io: std.Io) !Server {
         .info = .{ .name = "test", .version = "1.0.0" },
         .validator = &validation.json_schema,
         .instructions = "for tests",
-        .cache = .{ .tools = .{ .ttl = .literal("5m") } },
+        .cache = .{ .tools = .{ .ttl = .fromSeconds(5 * 60) } },
     });
     errdefer s.deinit(io);
     try s.addTool(io, .{ .name = "forecast", .description = "The weather" }, forecast);

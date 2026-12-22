@@ -13,7 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `wire.Fault` is `wire.Diagnostics`, and `wire.DecodeOptions.fault` is `diagnostics`. `wire.DecodeOptions.limits` has strand's default limits: give it `wire.limitsFor` the message limit.
 - `wire.Code.header_mismatch`, `missing_required_client_capability`, `unsupported_protocol_version` and `resource_not_found` are constants of `wire` (`wire.header_mismatch`), compared with `==`.
 - `types.accept` is gone: `types.readOptions` says what an MCP value is read accepting too, `json.parseLeaky(T, arena, bytes, parley.types.readOptions(limits))`.
-- `process.Duration` is gone: `process.Options.grace` is a `std.Io.Duration`.
+- A span is a `std.Io.Duration` wherever one is given: `Server.Duration`, `Client.Duration`, `process.Duration`, `state.Duration` and `tasks.Duration` are gone, and `.literal("60s")` is `.fromSeconds(60)`. Any span is taken: a negative one is zero, and one past the clock's range the longest there is. What parley writes in milliseconds (`ttlMs`, `pollIntervalMs`) is the largest number there is for a longer span.
+- `Client.Transport.VTable.established` takes a `std.Io.Timeout`.
 
 ### Changed
 

@@ -13,6 +13,7 @@ const aegis = @import("aegis");
 const strand = @import("strand");
 const almanac = @import("almanac");
 const wire = @import("wire.zig");
+const types = @import("types.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -21,25 +22,22 @@ const Writer = std.Io.Writer;
 /// The extension's name, in capabilities on both sides.
 pub const extension = "io.modelcontextprotocol/tasks";
 
-/// A span as the extension writes one: whole milliseconds.
-pub const Duration = aegis.units.Duration(.millisecond, u32);
-
 /// A task's times: milliseconds on the real clock, as its `createdAt` and
 /// `lastUpdatedAt` are written.
 pub const Instant = aegis.units.Instant(.real, .millisecond, i64);
 
 /// Now, on the tasks' clock.
 pub fn now(io: Io) Instant {
-    return Instant.fromTimestamp(Io.Timestamp.now(io, .real), .down) catch .fromRaw(std.math.maxInt(i64));
+    return .fromTimestampClamped(Io.Timestamp.now(io, .real), .down);
 }
 
 pub const Options = struct {
     /// Tasks held at once, finished ones included until their time is up.
     max: u32 = 256,
     /// How long a task is kept from its creation.
-    ttl: Duration = .literal("1h"),
+    ttl: Io.Duration = .fromSeconds(60 * 60),
     /// How often a client is asked to poll.
-    poll_interval: Duration = .literal("1s"),
+    poll_interval: Io.Duration = .fromSeconds(1),
 };
 
 pub const Status = enum { working, input_required, completed, failed, cancelled };
@@ -231,10 +229,11 @@ pub const Table = struct {
     /// Lets go of the tasks whose time is up; one still running is told to
     /// stop, and goes once it has.
     pub fn sweep(t: *Table, io: Io, h: *Held, at: Instant) void {
+        const ttl = aegis.units.Duration(.millisecond, i64).fromIoDurationClamped(t.options.ttl, .down);
         var i: usize = 0;
         while (i < h.tasks.items.len) {
             const task = h.tasks.items[i];
-            if (at.compare(task.created.saturatingAdd(t.options.ttl.convert(.millisecond, i64, .exact))) == .lt) {
+            if (at.compare(task.created.saturatingAdd(ttl)) == .lt) {
                 i += 1;
                 continue;
             }
@@ -354,8 +353,9 @@ pub const Table = struct {
 };
 
 /// Writes `task` as `form` asks: `identity` (the server's `_meta` members)
-/// goes into the results.
-pub fn write(w: *Writer, task: *const Task, form: Form, ttl: Duration, poll: Duration, identity: ?[]const u8) Writer.Error!void {
+/// goes into the results. Its spans go out in milliseconds, so that a client
+/// counts on no more of its life than it has, and polls no sooner than asked.
+pub fn write(w: *Writer, task: *const Task, form: Form, ttl: Io.Duration, poll: Io.Duration, identity: ?[]const u8) Writer.Error!void {
     try w.writeByte('{');
     switch (form) {
         .created => try w.writeAll("\"resultType\":\"task\","),
@@ -373,7 +373,7 @@ pub fn write(w: *Writer, task: *const Task, form: Form, ttl: Duration, poll: Dur
     try writeTime(w, task.created);
     try w.writeAll(",\"lastUpdatedAt\":");
     try writeTime(w, task.updated);
-    try w.print(",\"ttlMs\":{d},\"pollIntervalMs\":{d}", .{ ttl.raw(), poll.raw() });
+    try w.print(",\"ttlMs\":{d},\"pollIntervalMs\":{d}", .{ types.milliseconds(ttl, .down), types.milliseconds(poll, .up) });
     if (form != .created) switch (task.status()) {
         .input_required => {
             try w.writeAll(",\"inputRequests\":{");
@@ -420,6 +420,33 @@ test "a time is written as ISO 8601 to the millisecond" {
     w = .fixed(&buffer);
     try writeTime(&w, .fromRaw(0));
     try std.testing.expectEqualStrings("\"1970-01-01T00:00:00.000Z\"", w.buffered());
+}
+
+test "a task's spans are written in milliseconds: the longest as the largest, a negative one as zero" {
+    const testing = std.testing;
+    const io = testing.io;
+    var table: Table = .init(testing.allocator, .{ .ttl = .max, .poll_interval = .fromMicroseconds(1500) });
+    defer table.deinit(io);
+    const task = try table.create(io, null, "{}", now(io));
+    {
+        errdefer table.destroy(task);
+        var held = table.lock(io);
+        defer held.deinit(io);
+        try testing.expect(try table.hold(io, held.value(), task, now(io)));
+    }
+    {
+        // Kept as long as asked: the clock does not run past its end.
+        var held = table.lock(io);
+        defer held.deinit(io);
+        try testing.expect(table.find(io, held.value(), &task.id, null, .fromRaw(std.math.maxInt(i64) - 1)) != null);
+    }
+    var buffer: [512]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    try write(&w, task, .created, table.options.ttl, table.options.poll_interval, null);
+    try testing.expectStringEndsWith(w.buffered(), ",\"ttlMs\":4294967295,\"pollIntervalMs\":2}");
+    w = .fixed(&buffer);
+    try write(&w, task, .created, .fromSeconds(-1), .fromSeconds(-1), null);
+    try testing.expectStringEndsWith(w.buffered(), ",\"ttlMs\":0,\"pollIntervalMs\":0}");
 }
 
 test "a task's status: input asked and given, then one end, final" {

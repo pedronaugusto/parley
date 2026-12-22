@@ -25,9 +25,6 @@ const Allocator = std.mem.Allocator;
 const Raw = strand.json.Raw;
 const Writer = std.Io.Writer;
 
-/// A span as MCP writes one: whole milliseconds.
-pub const Duration = aegis.units.Duration(.millisecond, u32);
-
 gpa: Allocator,
 options: Options,
 /// Private: seals the state a handler keeps across rounds.
@@ -93,7 +90,8 @@ pub const Cache = struct {
     read: Hint = .{ .scope = .private },
 
     pub const Hint = struct {
-        ttl: Duration = .literal("0ms"),
+        /// Written in whole milliseconds, rounded down.
+        ttl: Io.Duration = .zero,
         scope: types.CacheScope = .public,
     };
 };
@@ -102,7 +100,7 @@ pub const RequestState = struct {
     /// The sealing key; null draws one when the server starts, so state
     /// sealed by one process opens only in it.
     key: ?[32]u8 = null,
-    ttl: Duration = .literal("10m"),
+    ttl: Io.Duration = .fromSeconds(10 * 60),
 };
 
 pub const Limits = struct {
@@ -849,7 +847,7 @@ const Result = struct {
     fn end(r: *Result, s: *const Server, hint: ?Cache.Hint, private: bool) BuildError!void {
         if (r.revision.stateless()) {
             if (hint) |h| {
-                try r.field("ttlMs", h.ttl.raw());
+                try r.field("ttlMs", types.milliseconds(h.ttl, .down));
                 try r.field("cacheScope", if (private) types.CacheScope.private else h.scope);
             }
             if (s.options.identify) {
@@ -1930,7 +1928,7 @@ fn listen(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: 
     try s.notify(io, arena, sink, "notifications/subscriptions/acknowledged", .{ .notifications = agreed }, tag);
     var seen: u32 = 0;
     while (true) {
-        const timeout: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = every.toIoDuration(), .clock = .awake } } else .none;
+        const timeout: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = aegis.units.clampSpan(every), .clock = .awake } } else .none;
         seen = (listener.wait(io, seen, timeout) catch return error.Canceled) orelse {
             // Quiet for a while: a comment keeps the stream open, and a
             // stream the client left fails to take it.

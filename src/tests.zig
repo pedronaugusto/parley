@@ -9,4 +9,5 @@ test {
     _ = @import("subscriptions.zig");
     _ = @import("tasks.zig");
     _ = @import("tasks_test.zig");
+    _ = @import("spans_test.zig");
 }

@@ -98,7 +98,7 @@ test "a task whose answer cannot be written fails, saying why" {
 }
 
 fn newServer(io: Io) !Server {
-    var s = try Server.init(testing.allocator, io, .{ .info = .{ .name = "tasks", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .literal("10ms") } });
+    var s = try Server.init(testing.allocator, io, .{ .info = .{ .name = "tasks", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .fromMilliseconds(10) } });
     errdefer s.deinit(io);
     try s.addTool(io, .{ .name = "slow", .task = .optional }, slow);
     try s.addTool(io, .{ .name = "confirm", .task = .required }, confirm);
@@ -333,7 +333,7 @@ fn update(s: *Server, io: std.Io, id: []const u8) !void {
 
 test "a round run on tasks/update's own task, canceled there, ends the request Canceled and the task cancelled" {
     var gate: Gate = .init(testing.io, .init(1));
-    var s = try Server.init(testing.allocator, gate.io(), .{ .info = .{ .name = "tasks", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .literal("10ms") } });
+    var s = try Server.init(testing.allocator, gate.io(), .{ .info = .{ .name = "tasks", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .fromMilliseconds(10) } });
     defer s.deinit(gate.io());
     try s.addTool(testing.io, .{ .name = "confirm_then_stall", .task = .required }, ConfirmThenStall.handle);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

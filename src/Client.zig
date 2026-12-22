@@ -27,9 +27,6 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const Raw = strand.json.Raw;
 
-/// A span as MCP writes one: whole milliseconds.
-pub const Duration = aegis.units.Duration(.millisecond, u32);
-
 gpa: Allocator,
 options: Options,
 transport: *Transport,
@@ -69,7 +66,7 @@ pub const Options = struct {
     /// none.
     handlers: ?*Handlers = null,
     /// How long a request may take before it is canceled.
-    timeout: Duration = .literal("60s"),
+    timeout: Io.Duration = .fromSeconds(60),
     /// Rounds of input one request may ask for.
     max_rounds: u8 = 8,
     /// The revisions the client speaks, newest first. Without 2026-07-28
@@ -80,7 +77,7 @@ pub const Options = struct {
     revisions: []const Revision = &.{ .@"2026-07-28", .@"2025-11-25", .@"2025-06-18", .@"2025-03-26", .@"2024-11-05" },
     /// How long `server/discover` waits before the server is taken for a
     /// session server that stays silent before `initialize` (stdio).
-    probe_timeout: Duration = .literal("5s"),
+    probe_timeout: Io.Duration = .fromSeconds(5),
     /// Declare the tasks extension (2026-07-28): a tool call the server
     /// runs as a task is polled to its end, its input given as it asks,
     /// and answers as if it had been answered at once.
@@ -152,7 +149,7 @@ pub const Transport = struct {
         /// server keeps nothing it sends before (the SDKs drop it), so a
         /// request whose handler asks the client something would wait for an
         /// answer that never comes. Null: no stream to wait for.
-        established: ?*const fn (t: *Transport, io: Io, timeout: Duration) Io.Cancelable!void = null,
+        established: ?*const fn (t: *Transport, io: Io, timeout: Io.Timeout) Io.Cancelable!void = null,
         /// A `tools/list` answer, as the application should see it: a
         /// transport that mirrors arguments into headers learns the tools'
         /// marks, and leaves out a tool whose marks it cannot honour.
@@ -196,7 +193,9 @@ pub const Exchange = struct {
     /// The tool's arguments, for a transport that mirrors marked ones.
     arguments: ?[]const u8 = null,
     revision: Revision,
-    timeout: Duration,
+    /// How long it may take, its sending included. Clamped: added to a
+    /// clock it does not overflow.
+    timeout: Io.Duration,
     client: *Client,
     /// Set by the transport when `Refused`: the status it got.
     status: u16 = 0,
@@ -378,7 +377,8 @@ fn openSession(c: *Client, io: Io, arena: Allocator) ConnectError!void {
     c.instructions = r.instructions;
     try c.transport.vtable.opened(c.transport, io, c);
     try c.transport.notify(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
-    if (c.transport.vtable.established) |wait| try wait(c.transport, io, c.options.timeout);
+    if (c.transport.vtable.established) |wait|
+        try wait(c.transport, io, .{ .duration = .{ .raw = aegis.units.clampSpan(c.options.timeout), .clock = .awake } });
 }
 
 fn writeCapabilities(c: *const Client, w: *Writer) Writer.Error!void {
@@ -396,7 +396,7 @@ fn writeCapabilities(c: *const Client, w: *Writer) Writer.Error!void {
 /// Under 2026-07-28 the params gain the `_meta` every request carries, and
 /// params that do not read within the client's limits are `Protocol`,
 /// nothing sent.
-fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []const u8, name: ?[]const u8, arguments: ?[]const u8, era: Era, timeout: Duration) RequestError!wire.Message {
+fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []const u8, name: ?[]const u8, arguments: ?[]const u8, era: Era, timeout: Io.Duration) RequestError!wire.Message {
     const id: wire.Id = .{ .integer = c.next_id.fetchAddWrapping(.fromRaw(1), .monotonic).raw() };
     var out: Writer.Allocating = .init(arena);
     const w = &out.writer;
@@ -419,7 +419,7 @@ fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []cons
         .name = name,
         .arguments = arguments,
         .revision = c.revision,
-        .timeout = timeout,
+        .timeout = aegis.units.clampSpan(timeout),
         .client = c,
     };
     const bytes = try c.transport.request(io, arena, &exchange);
@@ -748,11 +748,11 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
 
 /// The shortest wait between two polls of a task, whatever interval its
 /// server names.
-const poll_floor: Duration = .literal("10ms");
+const poll_floor: Io.Duration = .fromMilliseconds(10);
 
 /// How long a call that gives up on its task waits for the server to be
 /// told, at most.
-const stop_wait: Duration = .literal("2s");
+const stop_wait: Io.Duration = .fromSeconds(2);
 
 /// A task a tool call became, as the server's answer names it.
 const Followed = struct {
@@ -761,7 +761,7 @@ const Followed = struct {
     quoted: []const u8,
     /// The params that name it alone: `tasks/get`'s, `tasks/cancel`'s.
     params: []const u8,
-    interval: Duration,
+    interval: Io.Duration,
     /// The server said it is over, or holds it no more.
     ended: bool = false,
 };
@@ -779,7 +779,7 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, rounds:
         .id = named.taskId,
         .quoted = id_out.written(),
         .params = try arena.print("{{\"taskId\":{s}}}", .{id_out.written()}),
-        .interval = if (named.pollIntervalMs) |ms| .fromRaw(ms) else .literal("1s"),
+        .interval = if (named.pollIntervalMs) |ms| .fromMilliseconds(ms) else .fromSeconds(1),
     };
     return c.pollTask(io, arena, &task, rounds, diagnostics) catch |err| {
         if (!task.ended) _ = c.stopTask(io, &task);
@@ -796,7 +796,7 @@ fn stopTask(c: *Client, io: Io, task: *const Followed) bool {
     defer _ = io.swapCancelProtection(protection);
     var scratch: std.heap.ArenaAllocator = .init(c.gpa);
     defer scratch.deinit();
-    const wait = if (c.options.timeout.compare(stop_wait) == .lt) c.options.timeout else stop_wait;
+    const wait: Io.Duration = .fromNanoseconds(@min(c.options.timeout.nanoseconds, stop_wait.nanoseconds));
     _ = c.send(io, scratch.allocator(), "tasks/cancel", task.params, task.id, null, c.era, wait) catch return false;
     return true;
 }
@@ -808,8 +808,8 @@ fn pollTask(c: *Client, io: Io, arena: Allocator, task: *Followed, rounds: u16, 
     defer given.arena.deinit();
     const timeout = c.options.timeout;
     while (true) {
-        const interval = if (task.interval.compare(poll_floor) == .lt) poll_floor else task.interval;
-        io.sleep(interval.toIoDuration(), .awake) catch return error.Canceled;
+        const interval: Io.Duration = .fromNanoseconds(@max(task.interval.nanoseconds, poll_floor.nanoseconds));
+        io.sleep(interval, .awake) catch return error.Canceled;
         // Each poll on its own arena: a long task is polled many times.
         var scratch: std.heap.ArenaAllocator = .init(c.gpa);
         defer scratch.deinit();
@@ -832,7 +832,7 @@ fn pollTask(c: *Client, io: Io, arena: Allocator, task: *Followed, rounds: u16, 
             @"error": ?Raw = null,
         };
         const p = strand.json.parseLeaky(Polled, a, polled, types.readOptions(c.jsonLimits())) catch return error.Protocol;
-        if (p.pollIntervalMs) |next| task.interval = .fromRaw(next);
+        if (p.pollIntervalMs) |next| task.interval = .fromMilliseconds(next);
         task.ended = p.status.isFinal();
         switch (p.status) {
             .working => given.leave(),

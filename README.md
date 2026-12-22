@@ -77,7 +77,7 @@ fn newServer(gpa: std.mem.Allocator, io: Io) !parley.Server {
     var server = try parley.Server.init(gpa, io, .{
         .info = .{ .name = "weather", .version = "1.0.0" },
         .validator = &validation.json_schema,
-        .cache = .{ .tools = .{ .ttl = .literal("5m") } },
+        .cache = .{ .tools = .{ .ttl = .fromSeconds(5 * 60) } },
     });
     errdefer server.deinit(io);
     try server.addTool(io, .{ .name = "forecast", .description = "The weather in a city" }, forecast);

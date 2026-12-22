@@ -83,7 +83,7 @@ pub const Options = struct {
     /// `Origin` values served besides loopback ones (`https://app.example`).
     origins: []const []const u8 = &.{},
     /// How often a quiet event stream is kept open with a comment.
-    keep_alive: parley.Server.Duration = .literal("15s"),
+    keep_alive: Io.Duration = .fromSeconds(15),
     /// Who may send a request, and who sent it; null: anyone, and nobody
     /// is told apart. Outlives the endpoint.
     access: ?*Access = null,
@@ -91,7 +91,7 @@ pub const Options = struct {
     /// is ended to make room.
     max_sessions: u32 = 1024,
     /// A session unused this long is ended.
-    session_idle: parley.Server.Duration = .literal("10m"),
+    session_idle: Io.Duration = .fromSeconds(10 * 60),
     /// Requests of one batch answered at once (2025-03-26 and 2024-11-05);
     /// the ones past it wait their turn. At least one is.
     max_in_flight: u32 = 64,
@@ -341,7 +341,7 @@ fn admit(e: *Endpoint, io: Io, entry: *Entry) (Allocator.Error || Io.Cancelable)
     var held = try e.sessions.acquire(io);
     defer held.deinit(io);
     const sessions = held.value();
-    const idle = e.options.session_idle.convert(.millisecond, i64, .exact);
+    const idle = aegis.units.Duration(.millisecond, i64).fromIoDurationClamped(e.options.session_idle, .down);
     const t = now(io);
     var i: usize = 0;
     while (i < sessions.items.len) {
@@ -394,7 +394,7 @@ fn lookup(e: *Endpoint, io: Io, id: []const u8) ?*Entry {
 }
 
 fn now(io: Io) Instant {
-    return Instant.fromTimestamp(Io.Clock.awake.now(io), .down) catch .fromRaw(std.math.maxInt(i64));
+    return .fromTimestampClamped(Io.Clock.awake.now(io), .down);
 }
 
 /// A message on a session: its requests answered as their revision

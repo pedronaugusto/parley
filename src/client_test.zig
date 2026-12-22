@@ -174,7 +174,7 @@ test "a Raw's arguments: laid out over lines they are one message, and ones that
     var writer_buffer: [4096]u8 = undefined;
     var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
-    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema, .timeout = .literal("10s") });
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema, .timeout = .fromSeconds(10) });
     defer client.deinit();
     try channel.start(io, &client);
     defer channel.deinit(io);
@@ -213,7 +213,7 @@ fn refuseTask(call: *Call) Call.Error!parley.ToolResult {
 
 test "a call the server runs as a task: polled, its input given, answered as if at once" {
     const io = testing.io;
-    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .literal("5ms") } });
+    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .fromMilliseconds(5) } });
     defer server.deinit(io);
     try server.addTool(io, .{ .name = "knock", .task = .required }, knock);
     try server.addTool(io, .{ .name = "refuse", .task = .optional }, refuseTask);
@@ -302,7 +302,7 @@ fn callWithin(client: *Client, io: Io, arena: std.mem.Allocator, name: []const u
 
 test "a task's input: a key asked again in a later round is answered again, and a refusal ends the call and its task" {
     const io = testing.io;
-    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .literal("5ms") } });
+    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .fromMilliseconds(5) } });
     defer server.deinit(io);
     try server.addTool(io, .{ .name = "knock", .task = .required }, knock);
     try server.addTool(io, .{ .name = "knock_twice", .task = .required }, knockTwice);
@@ -529,7 +529,7 @@ test "a tools/list that runs out of memory anywhere leaves the client whole" {
 
 /// Sends `message` as the request `id` over `channel`, answered within
 /// `timeout`.
-fn exchangeOver(channel: *stdio.Channel, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Client.Duration) Client.RequestError![]const u8 {
+fn exchangeOver(channel: *stdio.Channel, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Io.Duration) Client.RequestError![]const u8 {
     const client = channel.client.?;
     var exchange: Client.Exchange = .{ .id = .{ .integer = id }, .method = "tools/call", .message = message, .revision = client.revision, .timeout = timeout, .client = client };
     return channel.transport().request(io, arena, &exchange);
@@ -565,13 +565,13 @@ test "a request to a server that reads nothing times out, and so does one waitin
     // The pipe closed, a write that waits for ever fails instead.
     var watching = try io.concurrent(closeLate, .{ io, &wiring.to_server });
     defer watching.cancel(io);
-    var first = try io.concurrent(exchangeOver, .{ &channel, io, arena.allocator(), 1, longRequest("1"), .literal("200ms") });
+    var first = try io.concurrent(exchangeOver, .{ &channel, io, arena.allocator(), 1, longRequest("1"), .fromMilliseconds(200) });
     defer _ = first.cancel(io) catch "";
     // The first is partway out: the second waits for its turn.
     _ = try wiring.to_server.reader.peekByte();
     var other: std.heap.ArenaAllocator = .init(testing.allocator);
     defer other.deinit();
-    try expect.failure(error.TimedOut, exchangeOver(&channel, io, other.allocator(), 2, longRequest("2"), .literal("50ms")));
+    try expect.failure(error.TimedOut, exchangeOver(&channel, io, other.allocator(), 2, longRequest("2"), .fromMilliseconds(50)));
     try expect.failure(error.TimedOut, first.await(io));
     // Ending it waits for no reader either.
     try testing.expect(channel.endWithin(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
@@ -597,14 +597,14 @@ test "a request canceled partway out: the server reads it whole, then its cancel
     defer channel.deinit(io);
     var arenas: [3]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
     defer for (&arenas) |*arena| arena.deinit();
-    var first = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, longRequest("1"), .literal("60s") });
+    var first = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, longRequest("1"), .fromSeconds(60) });
     _ = wiring.to_server.reader.peekByte() catch |err| {
         _ = first.cancel(io) catch "";
         return err;
     };
     try expect.failure(error.Canceled, first.cancel(io));
 
-    var second = try io.concurrent(exchangeOver, .{ &channel, io, arenas[1].allocator(), 2, longRequest("2"), .literal("10s") });
+    var second = try io.concurrent(exchangeOver, .{ &channel, io, arenas[1].allocator(), 2, longRequest("2"), .fromSeconds(10) });
     defer _ = second.cancel(io) catch "";
     const a = arenas[2].allocator();
     try testing.expectEqualStrings(longRequest("1"), try nextLine(&wiring.to_server, a));
@@ -653,7 +653,7 @@ test "the server's answers are read while the application answers a request of t
     try wiring.from_server.write(elicitation("7"));
     try user.asked.wait(io);
     const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"other\"}}";
-    var calling = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, request, .literal("5s") });
+    var calling = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, request, .fromSeconds(5) });
     defer _ = calling.cancel(io) catch "";
     try testing.expectEqualStrings(request, try nextLine(&wiring.to_server, a));
     const answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";

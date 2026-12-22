@@ -41,7 +41,7 @@ pub const Lifecycle = aegis.state.Machine(enum { awaiting, initializing, ready, 
 pub const Options = struct {
     /// How long the session waits for the client to answer a request of
     /// the server's (an elicitation the user is filling in).
-    input_timeout: Server.Duration = .literal("10m"),
+    input_timeout: Io.Duration = .fromSeconds(10 * 60),
     /// Rounds of input one request may ask for.
     max_rounds: u8 = 8,
 };
@@ -298,7 +298,7 @@ pub const Session = struct {
         // Ended before it started: its client left already.
         if (sink.end) |e| if (!e.attach(io, &s.listener)) return;
         defer if (sink.end) |e| e.detach(io);
-        const quiet: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = every.toIoDuration(), .clock = .awake } } else .none;
+        const quiet: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = aegis.units.clampSpan(every), .clock = .awake } } else .none;
         var seen: u32 = 0;
         while (true) {
             seen = (s.listener.wait(io, seen, quiet) catch return error.Canceled) orelse {
@@ -441,7 +441,7 @@ pub const Session = struct {
         const w = &out.writer;
         w.writeByte('{') catch return error.OutOfMemory;
         for (requests, pending.items, 0..) |r, o, i| {
-            const got = o.answer.waitTimeout(io, .{ .duration = .{ .raw = s.options.input_timeout.toIoDuration(), .clock = .awake } }) catch |err| switch (err) {
+            const got = o.answer.waitTimeout(io, .{ .duration = .{ .raw = aegis.units.clampSpan(s.options.input_timeout), .clock = .awake } }) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 error.Timeout => return error.Refused,
             };

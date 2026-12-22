@@ -456,13 +456,13 @@ pub fn main(init: std.process.Init) !void {
         .info = .{ .name = "parley-conformance-server", .version = "1.0.0" },
         .validator = &validation.json_schema,
         .cache = .{
-            .tools = .{ .ttl = .literal("5m") },
-            .prompts = .{ .ttl = .literal("5m") },
-            .resources = .{ .ttl = .literal("5m") },
-            .templates = .{ .ttl = .literal("5m") },
-            .read = .{ .ttl = .literal("5m"), .scope = .private },
+            .tools = .{ .ttl = .fromSeconds(5 * 60) },
+            .prompts = .{ .ttl = .fromSeconds(5 * 60) },
+            .resources = .{ .ttl = .fromSeconds(5 * 60) },
+            .templates = .{ .ttl = .fromSeconds(5 * 60) },
+            .read = .{ .ttl = .fromSeconds(5 * 60), .scope = .private },
         },
-        .tasks = .{ .poll_interval = .literal("200ms") },
+        .tasks = .{ .poll_interval = .fromMilliseconds(200) },
     });
     defer server.deinit(io);
     server_handle = &server;

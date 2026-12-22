@@ -22,26 +22,24 @@ const Io = std.Io;
 const version: u8 = 2;
 const overhead = 1 + Aead.nonce_length + 8 + Aead.tag_length;
 
-/// How long a seal holds: parley's one duration type.
-pub const Duration = aegis.units.Duration(.millisecond, u32);
-
 /// The server's sealing key and how long a seal holds.
 pub const Sealer = struct {
     key: aegis.Secret([Aead.key_length]u8),
-    ttl: Duration,
+    /// Private: clamped, so that added to the clock it does not overflow.
+    ttl: Io.Duration,
 
     /// A sealer with a key drawn now: state sealed by one process opens only
     /// in it. A cluster that retries on another member gives every member
     /// one key, with `withKey`.
-    pub fn init(io: Io, ttl: Duration) Io.RandomSecureError!Sealer {
-        var sealer: Sealer = .{ .key = .init(@splat(0)), .ttl = ttl };
+    pub fn init(io: Io, ttl: Io.Duration) Io.RandomSecureError!Sealer {
+        var sealer: Sealer = .{ .key = .init(@splat(0)), .ttl = aegis.units.clampSpan(ttl) };
         errdefer sealer.deinit();
         try io.randomSecure(sealer.key.exposeMut());
         return sealer;
     }
 
-    pub fn withKey(key: [Aead.key_length]u8, ttl: Duration) Sealer {
-        return .{ .key = .init(key), .ttl = ttl };
+    pub fn withKey(key: [Aead.key_length]u8, ttl: Io.Duration) Sealer {
+        return .{ .key = .init(key), .ttl = aegis.units.clampSpan(ttl) };
     }
 
     pub fn deinit(s: *Sealer) void {
@@ -50,7 +48,7 @@ pub const Sealer = struct {
 
     /// `payload` sealed for the request `binding` names, on `arena`.
     pub fn seal(s: *const Sealer, io: Io, arena: Allocator, binding: Binding, payload: []const u8) SealError![]const u8 {
-        const expiry = Expiry.fromTimestamp(Io.Timestamp.now(io, .real).addDuration(s.ttl.toIoDuration()), .down) catch Expiry.fromRaw(std.math.maxInt(i64));
+        const expiry = Expiry.fromTimestampClamped(Io.Timestamp.now(io, .real).addDuration(s.ttl), .down);
         const raw = try arena.alloc(u8, overhead + payload.len);
         raw[0] = version;
         const nonce = raw[1..][0..Aead.nonce_length];
@@ -84,7 +82,7 @@ pub const Sealer = struct {
         var ad: AssociatedData = .{};
         Aead.decrypt(plain, cipher, tag.*, ad.of(binding), nonce.*, s.key.expose().*) catch return error.Tampered;
         const expiry: Expiry = .fromRaw(std.mem.readInt(i64, plain[0..8], .big));
-        const now = Expiry.fromTimestamp(Io.Timestamp.now(io, .real), .down) catch Expiry.fromRaw(std.math.maxInt(i64));
+        const now = Expiry.fromTimestampClamped(Io.Timestamp.now(io, .real), .down);
         if (now.compare(expiry) != .lt) return error.Expired;
         return plain[8..];
     }

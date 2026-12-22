@@ -47,7 +47,7 @@ pub const Options = struct {
     origins: []const []const u8 = &.{},
     /// How often a quiet stream is kept open with a comment, and how soon
     /// a client gone from one is noticed.
-    keep_alive: parley.Server.Duration = .literal("15s"),
+    keep_alive: Io.Duration = .fromSeconds(15),
     /// As `Endpoint.Options.access`: the GET is held to it, and each message
     /// POSTed. Outlives the endpoint.
     access: ?*guard.Access = null,
@@ -216,7 +216,7 @@ fn serveStream(e: *SseEndpoint, io: Io, request: *Request, response: *Response, 
     if (!try announced) return;
     // The stream is open until the client leaves or the server stops; a
     // quiet one is kept open with a comment.
-    const keep_alive = e.options.keep_alive.toIoDuration();
+    const keep_alive = aegis.units.clampSpan(e.options.keep_alive);
     while (true) {
         const left = request.gone(io, .{ .duration = .{ .raw = keep_alive, .clock = .awake } }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,

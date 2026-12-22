@@ -162,7 +162,7 @@ fn sealedState(sealer: *const state.Sealer, c: *shake.Case) !void {
 }
 
 test "sealed state opens only unchanged, for its own request" {
-    var sealer = try state.Sealer.init(std.testing.io, .literal("60s"));
+    var sealer = try state.Sealer.init(std.testing.io, .fromSeconds(60));
     defer sealer.deinit();
     try shake.check(std.testing.allocator, &sealer, sealedState, .{ .cases = 300 });
 }
