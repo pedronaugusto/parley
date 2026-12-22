@@ -112,8 +112,10 @@ pub fn jsonLimits(c: *const Client) strand.core.Limits {
 }
 
 /// The application's answers to a server's requests for input. Each takes
-/// the request's params as JSON and returns its answer. Their owner embeds
-/// them and recovers itself with `@fieldParentPtr`.
+/// the request's params as JSON and returns its answer, on a task that holds
+/// up none of the client's other requests; a server that asks several things
+/// at once calls them at once. Their owner embeds them and recovers itself
+/// with `@fieldParentPtr`.
 pub const Handlers = struct {
     elicit: ?*const fn (h: *Handlers, io: Io, arena: Allocator, params: []const u8) HandlerError!types.ElicitResult = null,
     sample: ?*const fn (h: *Handlers, io: Io, arena: Allocator, params: []const u8) HandlerError!types.CreateMessageResult = null,

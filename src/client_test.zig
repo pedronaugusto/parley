@@ -615,6 +615,78 @@ test "a request canceled partway out: the server reads it whole, then its cancel
     try testing.expectEqualStrings(answer, try second.await(io));
 }
 
+/// Answers a form once it is let to, as a user who takes their time does.
+const Patient = struct {
+    handlers: Client.Handlers = .{ .elicit = elicit },
+    asked: Io.Event = .unset,
+    let: Io.Event = .unset,
+
+    fn elicit(h: *Client.Handlers, io: Io, _: std.mem.Allocator, _: []const u8) Client.HandlerError!parley.types.ElicitResult {
+        const p: *Patient = @alignCast(@fieldParentPtr("handlers", h));
+        p.asked.set(io);
+        try p.let.wait(io);
+        return .{ .action = .accept, .content = .{ .bytes = "{}" } };
+    }
+};
+
+fn elicitation(comptime id: []const u8) []const u8 {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" ++ id ++ ",\"method\":\"elicitation/create\",\"params\":{\"message\":\"?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{}}}}\n";
+}
+
+test "the server's answers are read while the application answers a request of the server's" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var user: Patient = .{};
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .handlers = &user.handlers });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    const a = arenas[1].allocator();
+
+    // The user is asked something, and takes their time.
+    try wiring.from_server.write(elicitation("7"));
+    try user.asked.wait(io);
+    const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"other\"}}";
+    var calling = try io.concurrent(exchangeOver, .{ &channel, io, arenas[0].allocator(), 1, request, .literal("5s") });
+    defer _ = calling.cancel(io) catch "";
+    try testing.expectEqualStrings(request, try nextLine(&wiring.to_server, a));
+    const answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+    try wiring.from_server.write(answer ++ "\n");
+    try testing.expectEqualStrings(answer, try calling.await(io));
+
+    user.let.set(io);
+    const given = try nextLine(&wiring.to_server, a);
+    try testing.expect(std.mem.startsWith(u8, given, "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{"));
+}
+
+test "a server that asks more at once than the client answers is told so for what is past it" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var user: Patient = .{};
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .handlers = &user.handlers });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (0..64) |_| try wiring.from_server.write(elicitation("7"));
+    try wiring.from_server.write(elicitation("8"));
+    try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32603"));
+    user.let.set(io);
+    for (0..64) |_| try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{"));
+}
+
 /// A session server as the ones that predate 2026-07-28 are: it knows no
 /// `server/discover`, and serves after `initialize`.
 fn sessionServer(io: Io, in: *Pipe, out: *Pipe) void {

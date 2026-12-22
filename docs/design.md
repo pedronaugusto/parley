@@ -119,7 +119,9 @@ holds up nothing behind it, and `notifications/cancelled` cancels its task,
 after which nothing more is written for it. A message stopped partway, its
 task canceled, is finished by the next to write, so a line is always whole. A
 client's request sends on a task of its own: its time covers the sending, and
-a server that reads nothing holds up no caller past it. A line past the message limit
+a server that reads nothing holds up no caller past it. What a session server
+asks the client is answered on tasks of their own too, 64 at once (one past them
+is refused as busy), so the answers behind it are read meanwhile. A line past the message limit
 is refused and the next one read. At the end of input the requests read are
 answered and the streams ended.
 

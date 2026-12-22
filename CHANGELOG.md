@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A Streamable HTTP session's GET stream is kept open by a comment every `keep_alive`, and ends when its client leaves, which may then open another; it was held until something changed, a new one refused with 409. A session ended to make room for another ends its stream.
 - `notifications/cancelled` on a Streamable HTTP session cancels the request it names, in a batch too: its handler sees `error.Canceled`, and its response ends with no answer. It was taken and passed over. Added for it: `compat.Session.serve` and `cancel`, and `compat.canceledRequest`.
 - `http.Endpoint` answers no more than `Options.max_in_flight` requests of a batch at once (64 by default); the others wait their turn.
+- Over stdio the client reads the server's answers while the application answers a request of the server's (an elicitation the user is filling in): other calls waited for it, and timed out. The server's requests are answered on tasks of their own, 64 at once; one past them is refused as busy.
 
 ## [0.9.1] - 2026-12-22
 
