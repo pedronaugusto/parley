@@ -5,7 +5,8 @@
 //! instead, and 2024-11-05's HTTP+SSE at `/sse` beside it. It runs on a reactor runtime, the family's evented `Io`, or with
 //! `--io threaded` on std's. It says `ready` on its standard error once it
 //! serves; with `--linger` it stays after its input ends, until it is asked
-//! to stop; with `--exit` it ends at once; with `--say <text>...`, its last
+//! to stop; with `--deaf` it reads nothing until then; with `--exit` it ends
+//! at once; with `--say <text>...`, its last
 //! argument, it writes each text there too, over stdio.
 //!
 //! The benchmarks' rivals implement the same arguments and tools, so the one
@@ -49,6 +50,7 @@ fn wideSchema(gpa: std.mem.Allocator, fields: usize) ![]u8 {
 const Arguments = struct {
     tools: usize = 0,
     linger: bool = false,
+    deaf: bool = false,
     port: ?u16 = null,
     threaded: bool = false,
     say: []const [:0]const u8 = &.{},
@@ -60,6 +62,7 @@ pub fn main(init: std.process.Init) !void {
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--linger")) arguments.linger = true;
+        if (std.mem.eql(u8, args[i], "--deaf")) arguments.deaf = true;
         if (std.mem.eql(u8, args[i], "--exit")) return;
         if (std.mem.eql(u8, args[i], "--say")) {
             arguments.say = args[i + 1 ..];
@@ -132,6 +135,7 @@ fn serve(gpa: std.mem.Allocator, io: Io, arguments: Arguments) !void {
         try stderr.interface.writeAll(text);
         try stderr.interface.flush();
     }
+    if (arguments.deaf) return io.sleep(.fromSeconds(3600), .awake);
     // The benchmarks echo a 64 MiB message.
     try parley.stdio.serve(io, gpa, &server, .fromFile(&stdin), .fromFile(&stdout), .{});
     if (arguments.linger) try io.sleep(.fromSeconds(3600), .awake);

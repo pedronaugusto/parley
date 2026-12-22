@@ -55,6 +55,46 @@ test "a server that stays after its input ends is asked to stop" {
     try testing.expect(!process.succeeded(term));
 }
 
+fn callEcho(child: *process.Child, io: std.Io, arena: std.mem.Allocator, text: []const u8) parley.Client.CallError!parley.Client.ToolOutcome {
+    return child.client.callTool(io, arena, "echo", .{ .text = text }, null);
+}
+
+/// Kills the server after ten seconds: what waits on its input ends then.
+fn killLate(child: *process.Child, io: std.Io) void {
+    io.sleep(.fromSeconds(10), .awake) catch return;
+    // the test counts the time; how the kill went is not what it checks
+    child.process.kill(io, .kill) catch {};
+}
+
+test "a server that reads nothing is ended within its grace, a call still being written to it" {
+    const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
+    const child = try process.Child.spawn(testing.allocator, io, .{
+        .argv = &.{ server, "--deaf" },
+        .client = client_options,
+        .stderr = .ignore,
+        .grace = .literal("100ms"),
+    });
+    defer child.deinit(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // More than the client's buffer and the pipe hold.
+    const text = try arena.allocator().alloc(u8, 1 << 20);
+    @memset(text, 'x');
+    var calling = try io.concurrent(callEcho, .{ child, io, arena.allocator(), text });
+    defer if (calling.cancel(io)) |_| {} else |_| {};
+    // Long enough for the call to fill the pipe.
+    try io.sleep(.fromMilliseconds(200), .awake);
+    var watching = try io.concurrent(killLate, .{ child, io });
+    defer watching.cancel(io);
+    const start = std.Io.Timestamp.now(io, .awake);
+    const term = try child.close(io);
+    try testing.expect(start.untilNow(io, .awake).toMilliseconds() < 5000);
+    try testing.expect(!process.succeeded(term));
+    try expect.failure(error.Closed, calling.await(io));
+}
+
 test "a request to a server that has gone fails Closed" {
     const io = testing.io;
     const server = try fixtureServer();

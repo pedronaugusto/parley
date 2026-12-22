@@ -139,18 +139,28 @@ pub const Child = struct {
 
     /// Ends the server: its input closed (what is sent from now on fails
     /// `Closed`), `grace` for it to exit, then asked to stop and `grace`
-    /// again, then killed. Not a cancelation point: it finishes within
-    /// twice the grace. Once is enough; `deinit` frees the child after.
+    /// again, then killed. A message being written has the first grace to
+    /// be read whole; where it is not, its server is asked to stop next, and
+    /// its request fails `Closed`. Not a cancelation point: it finishes
+    /// within twice the grace, or once more where something that outlived
+    /// the server holds its input. Once is enough; `deinit` frees the child
+    /// after.
     pub fn close(c: *Child, io: Io) CloseError!Term {
         aegis.assert.invariant(!c.closed, "!c.closed");
         c.closed = true;
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
-        c.channel.end(io);
-        c.process.closeStdin(io);
-        const exited = try c.process.waitTimeout(io, .{ .duration = .{ .raw = c.grace.toIoDuration(), .clock = .awake } });
+        const grace: Io.Timeout = .{ .duration = .{ .raw = c.grace.toIoDuration(), .clock = .awake } };
+        const deadline = grace.toDeadline(io);
+        const read = c.channel.endWithin(io, deadline);
+        if (read) c.process.closeStdin(io);
+        const exited = if (read) try c.process.waitTimeout(io, deadline) else null;
         const term = exited orelse try c.process.killWait(io, c.grace);
         try c.process.finish(io);
+        // The server gone, a message written to it fails. Only one whose
+        // pipe something that outlived the server holds does not: `deinit`
+        // closes the input then.
+        if (!read and c.channel.endWithin(io, grace)) c.process.closeStdin(io);
         // What it started ended with it: its standard error is at its end,
         // and what it wrote last is all kept.
         if (c.kept) |*k| if (c.descendants == .contain) if (k.task) |*task| {
