@@ -172,6 +172,9 @@ pub const SignInError = error{ Declined, Canceled, OutOfMemory };
 const Held = struct {
     /// The tokens requests carry, once there are some.
     active: ?TokenSet = null,
+    /// Whether they are the store's, from before: the server may take them
+    /// no more.
+    kept: bool = false,
     /// The authorization server they came from, owned.
     issuer: ?[]u8 = null,
     /// The client registered with it now, owned.
@@ -233,7 +236,7 @@ fn credentials(auth: *http.Transport.Authorization, io: Io, arena: Allocator, me
     defer held.deinit(io);
     const h = held.value();
     const set = if (h.active) |*active| active else return null;
-    if (set.token_type != .dpop) return .{ .authorization = try std.mem.concat(arena, u8, &.{ "Bearer ", set.access_token }) };
+    if (set.token_type != .dpop) return .{ .authorization = try std.mem.concat(arena, u8, &.{ "Bearer ", set.access_token }), .kept = h.kept };
     // A bound token goes with its proof or not at all: the server's refusal
     // then starts what would get another.
     const session = a.options.dpop orelse return null;
@@ -245,7 +248,7 @@ fn credentials(auth: *http.Transport.Authorization, io: Io, arena: Allocator, me
             return null;
         },
     };
-    return .{ .authorization = fields.authorization.expose(), .dpop = fields.dpop };
+    return .{ .authorization = fields.authorization.expose(), .dpop = fields.dpop, .kept = h.kept };
 }
 
 fn nonce(auth: *http.Transport.Authorization, io: Io, url: []const u8, value: []const u8) void {
@@ -329,9 +332,11 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
 
     // A first refusal: tokens kept from before (another run) are sent next,
     // unless they lack the scope the challenge asks for or have expired, in
-    // which case they are what a refresh starts from.
+    // which case they are what a refresh starts from, as they are when the
+    // server refuses them.
     if (h.active == null) if (try a.store().load(io, a.gpa, key)) |kept| {
         h.active = kept;
+        h.kept = true;
         if (covers(kept.scope, challenge.scope) and !kept.expiresWithin(Io.Clock.real.now(io), .literal("0s"))) return;
     };
     // A workload's token is its own credential: a client only when one was
@@ -423,6 +428,7 @@ fn keep(a: *Authorizer, h: *Held, io: Io, key: []const u8, set: TokenSet) RenewE
     try a.store().save(io, key, &owned);
     if (h.active) |*old| old.deinit();
     h.active = owned;
+    h.kept = false;
 }
 
 /// Forgets the server: its tokens, here and kept, and the client it
@@ -431,6 +437,7 @@ fn forgetServer(a: *Authorizer, h: *Held, io: Io, arena: Allocator) (Allocator.E
     try a.store().forget(io, try a.storeKey(h, arena));
     if (h.active) |*set| set.deinit();
     h.active = null;
+    h.kept = false;
     if (h.registered) |*r| r.deinit(a.gpa);
     h.registered = null;
     if (h.issuer) |i| a.gpa.free(i);

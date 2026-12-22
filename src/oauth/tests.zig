@@ -377,6 +377,48 @@ const Guarded = struct {
     }
 };
 
+test "tokens kept from an earlier run that the server takes no more are refreshed for the first request" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    // What the user granted then.
+    provider.scope = "mcp:read";
+    provider.resource = mcp.url;
+
+    var kept: oauth.store.Memory = .init(gpa);
+    defer kept.deinit();
+    {
+        var key_buffer: [160]u8 = undefined;
+        var set = try oauth.TokenSet.init(gpa, .{ .access_token = "revoked", .refresh_token = "rt", .scope = "mcp:read" });
+        defer set.deinit();
+        try kept.store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ provider.base, mcp.url }), &set);
+    }
+    // With no way to sign in: the tokens kept are all there is.
+    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
+        .client_name = "parley-test",
+        .registered = &.{.{ .issuer = null, .client_id = "registered-1" }},
+        .store = &kept.store,
+    });
+    defer authorizer.deinit();
+    var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
+    defer remote.deinit();
+    defer remote.close(io);
+    var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
+    defer client.deinit();
+    try client.connect(io);
+    provider.mutex.lockUncancelable(io);
+    defer provider.mutex.unlock(io);
+    try expect.equal(@as(u32, 1), provider.refreshes);
+    try expect.equal(@as(u32, 0), provider.sign_ins);
+}
+
 test "a client signs in when the server asks, and steps up for a tool that needs more scope" {
     const gpa = testing.allocator;
     const io = testing.io;

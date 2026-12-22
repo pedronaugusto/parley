@@ -12,7 +12,8 @@
 //! With an `Authorization` (`parley.oauth.Authorizer` is one), every request
 //! carries its credentials, and one the server refuses with a 401 or 403 is
 //! handed to it with the challenge: when it gets better credentials (a sign
-//! in, a refresh, a step-up to more scopes), the request is sent again, once.
+//! in, a refresh, a step-up to more scopes), the request is sent again, once;
+//! once more where those were kept from an earlier run and are refused too.
 const Transport = @This();
 
 const std = @import("std");
@@ -72,6 +73,10 @@ pub const Authorization = struct {
         /// The `DPoP` value, a proof of this request (RFC 9449 §7), for a
         /// token bound to a key.
         dpop: ?[]const u8 = null,
+        /// Kept from an earlier run, and not known to be taken now: a
+        /// refusal of them is handed over though the request was sent
+        /// again already, once.
+        kept: bool = false,
     };
 
     pub const VTable = struct {
@@ -109,13 +114,15 @@ pub fn init(gpa: Allocator, http: *uplink.Client, url: []const u8, options: Opti
 
 /// Sends `request` with the credentials there are, and once more with
 /// better ones when the server refuses them and the authorization gets
-/// some. A refusal that asks a DPoP proof to carry a nonce it gives is
-/// answered once besides, whichever send it came to (RFC 9449 §9). A refusal
-/// that stands is the answer, for the caller to read.
+/// some; those may be kept ones the server takes no more, and are then
+/// bettered once in their turn. A refusal that asks a DPoP proof to carry a
+/// nonce it gives is answered once besides, whichever send it came to (RFC
+/// 9449 §9). A refusal that stands is the answer, for the caller to read.
 fn send(t: *Transport, io: Io, arena: Allocator, req: uplink.Request) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
     const auth = t.options.authorization orelse return t.http.send(io, req);
     var asked = req;
     var tried = false;
+    var kept_tried = false;
     var nonce_tried = false;
     while (true) {
         const sent = try auth.credentials(io, arena, req.method.name, req.url);
@@ -147,7 +154,11 @@ fn send(t: *Transport, io: Io, arena: Allocator, req: uplink.Request) (uplink.Cl
             response.deinit(io);
             continue;
         }
-        if (tried) return response;
+        if (tried) {
+            const kept = if (sent) |carried| carried.kept else false;
+            if (!kept or kept_tried) return response;
+            kept_tried = true;
+        }
         tried = true;
         const again = auth.refused(io, if (sent) |carried| carried.authorization else null, code, challenges.items) catch |err| {
             response.deinit(io);

@@ -187,7 +187,9 @@ opening the URL. Without a user at the keyboard: the client's own
 credentials; MCP's enterprise-managed authorization, the user's token at the
 enterprise's identity provider exchanged there for an ID-JAG that the
 authorization server redeems; or a workload's identity token from its
-platform as the grant. The request is sent again, once. A server that changes is a
+platform as the grant. The request is sent again, once, and once more where the
+tokens were kept from an earlier run and the server takes them no more: they are
+what the refresh starts from. A server that changes is a
 new start: nothing the old one issued goes to it. `parley.oauth.Guard` is a
 server's side, an endpoint's `access`: every request held to a bearer token
 for this resource (a JWT checked against the authorization server's keys, or
