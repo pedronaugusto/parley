@@ -83,6 +83,9 @@ pub const Listener = struct {
         pending: std.EnumSet(Kind) = .empty,
         /// Set by `end`: the stream's task returns at its next wait.
         ended: bool = false,
+        /// Set by the request's `End`: this stream's client left. A
+        /// session's next stream, on the same listener, starts without it.
+        left: bool = false,
         /// Set when the server closes (`Hub.close`).
         closed: bool = false,
 
@@ -96,15 +99,22 @@ pub const Listener = struct {
     /// too, and more than once.
     pub fn end(l: *Listener, io: Io) void {
         var order: Locks.Context = .{};
-        l.endIn(io, &order);
-    }
-
-    /// `end`, with the locks `order` holds.
-    fn endIn(l: *Listener, io: Io, order: *Locks.Context) void {
-        var held = l.state.acquireOrderedUncancelable(io, order);
+        var held = l.state.acquireOrderedUncancelable(io, &order);
         defer held.deinit(io);
         const st = held.value();
         st.ended = true;
+        st.bump();
+        l.changes.signal(io);
+    }
+
+    /// The stream's request began or ended (`End`): ends this stream alone,
+    /// and a listener kept past it, a session's, may stream again.
+    fn setLeft(l: *Listener, io: Io, order: *Locks.Context, left: bool) void {
+        var held = l.state.acquireOrderedUncancelable(io, order);
+        defer held.deinit(io);
+        const st = held.value();
+        st.left = left;
+        if (!left) return;
         st.bump();
         l.changes.signal(io);
     }
@@ -120,12 +130,13 @@ pub const Listener = struct {
         l.changes.signal(io);
     }
 
-    /// Whether the stream's owner ended it (`end`).
+    /// Whether the stream's owner ended it (`end`, `End.end`).
     pub fn ended(l: *Listener, io: Io) bool {
         var order: Locks.Context = .{};
         var held = l.state.acquireOrderedUncancelable(io, &order);
         defer held.deinit(io);
-        return held.value().ended;
+        const st = held.value();
+        return st.ended or st.left;
     }
 
     /// Whether the server closed (`Hub.close`).
@@ -142,7 +153,7 @@ pub const Listener = struct {
         var held = l.state.acquireOrderedUncancelable(io, &order);
         defer held.deinit(io);
         const st = held.value();
-        return st.ended or st.closed;
+        return st.ended or st.left or st.closed;
     }
 
     /// `kind` changed; `st` is the listener's state, held.
@@ -162,7 +173,7 @@ pub const Listener = struct {
         defer held.deinit(io);
         while (true) {
             const st = held.value();
-            if (st.version != seen or st.ended or st.closed) return st.version;
+            if (st.version != seen or st.ended or st.left or st.closed) return st.version;
             held.wait(&l.changes, io, deadline) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 error.Timeout => return null,
@@ -250,7 +261,7 @@ pub const End = struct {
         defer held.deinit(io);
         const ending = held.value();
         ending.ended = true;
-        if (ending.listener) |l| l.endIn(io, &order);
+        if (ending.listener) |l| l.setLeft(io, &order, true);
     }
 
     /// The stream's listener, from its start to `detach`; false, attaching
@@ -261,6 +272,7 @@ pub const End = struct {
         defer held.deinit(io);
         const ending = held.value();
         if (ending.ended) return false;
+        l.setLeft(io, &order, false);
         ending.listener = l;
         return true;
     }
@@ -373,4 +385,15 @@ test "a stream's end, before or after it starts, ends its wait" {
     try std.testing.expect(listener.over(io));
     try std.testing.expect(try listener.wait(io, 0, .none) != null);
     end.detach(io);
+
+    // The listener's next stream is its own; one its owner ended has none.
+    var next: End = .{};
+    try std.testing.expect(next.attach(io, &listener));
+    try std.testing.expect(!listener.over(io));
+    listener.end(io);
+    next.detach(io);
+    var last: End = .{};
+    try std.testing.expect(last.attach(io, &listener));
+    try std.testing.expect(listener.over(io));
+    last.detach(io);
 }

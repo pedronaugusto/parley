@@ -138,7 +138,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     const session_id = request.headers.get(headers.session_id);
     if (std.mem.eql(u8, request.method.name, "GET")) {
         const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
-        return e.openStream(io, response, session_id, request.headers.get("Accept"), admitted.principal);
+        return e.openStream(io, request, response, session_id, admitted.principal);
     }
     if (std.mem.eql(u8, request.method.name, "DELETE")) {
         const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
@@ -345,7 +345,7 @@ fn admit(e: *Endpoint, io: Io, entry: *Entry) (Allocator.Error || Io.Cancelable)
         const old = sessions.items[i];
         if (old.used.load(.monotonic).saturatingDurationTo(t).compare(idle) == .gt and old.streaming.load(.acquire) == .closed) {
             _ = sessions.swapRemove(i);
-            old.release(e.gpa);
+            e.drop(io, old);
         } else i += 1;
     }
     if (sessions.items.len >= e.options.max_sessions) {
@@ -353,10 +353,17 @@ fn admit(e: *Endpoint, io: Io, entry: *Entry) (Allocator.Error || Io.Cancelable)
         for (sessions.items, 0..) |x, k| if (x.used.load(.monotonic).compare(sessions.items[oldest].used.load(.monotonic)) == .lt) {
             oldest = k;
         };
-        sessions.swapRemove(oldest).release(e.gpa);
+        e.drop(io, sessions.swapRemove(oldest));
     }
     try sessions.append(e.gpa, entry);
     _ = entry.refs.fetchAddWrapping(.fromRaw(1), .acq_rel);
+}
+
+/// Ends the session of an entry taken out of the table, and lets go of the
+/// table's hold: its stream, if one is open, ends with it.
+fn drop(e: *Endpoint, io: Io, entry: *Entry) void {
+    entry.session.end(io);
+    entry.release(e.gpa);
 }
 
 /// Why a request on a session is refused where there is none by its name, or
@@ -546,12 +553,13 @@ fn writeReply(e: *Endpoint, arena: Allocator, w: *Io.Writer, id: wire.Id, reply:
 
 /// GET: the session's own stream, where its list changes and resource
 /// updates go; one at a time.
-fn openStream(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8, accept: ?[]const u8, principal: ?[]const u8) anyerror!void {
+fn openStream(e: *Endpoint, io: Io, request: *Request, response: *Response, session_id: ?[]const u8, principal: ?[]const u8) anyerror!void {
     const id = session_id orelse {
         try response.header("Allow", "POST, DELETE");
         return refuse(io, response, .method_not_allowed, null, .invalid_request, "GET opens a session's stream: there is no stream without a session");
     };
-    if (accept == null or std.mem.find(u8, accept.?, "text/event-stream") == null)
+    const accept = request.headers.get("Accept") orelse "";
+    if (std.mem.find(u8, accept, "text/event-stream") == null)
         return refuse(io, response, .not_acceptable, null, .invalid_request, "Accept must list text/event-stream");
     const entry = e.lookupFor(io, id, principal) orelse return refuse(io, response, .not_found, null, .invalid_request, no_session);
     defer entry.release(e.gpa);
@@ -565,7 +573,7 @@ fn openStream(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8
         error.Closed, error.OutOfMemory => return,
     };
     // The stream ends when its client leaves or the server closes; a cancel or a lack of memory is the caller's.
-    const streamed = entry.session.stream(io, stream.sink(e));
+    const streamed = streamWatched(io, request, &entry.session, stream.sink(e));
     const ended = guard.endStream(io, response);
     streamed catch |err| switch (err) {
         // The stream is gone, or could not be held: it has ended.
@@ -573,6 +581,37 @@ fn openStream(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8
         error.Canceled, error.OutOfMemory => |x| return x,
     };
     return ended;
+}
+
+const Streamed = union(enum) {
+    ended: parley.Server.HandleError!void,
+    left: Request.GoneError!bool,
+};
+
+/// Runs the session's stream on a task of its own beside a wait for its
+/// client to leave, which ends the stream and not the session: the client
+/// may open another.
+fn streamWatched(io: Io, request: *Request, session: *parley.compat.Session, given: parley.Sink) parley.Server.HandleError!void {
+    var end: parley.Sink.End = .{};
+    var sink = given;
+    sink.end = &end;
+    var buffer: [2]Streamed = undefined;
+    var select: Io.Select(Streamed) = .init(io, &buffer);
+    // Both tasks have ended before the request's memory goes.
+    defer select.cancelDiscard();
+    select.concurrent(.ended, parley.compat.Session.stream, .{ session, io, sink }) catch
+        // No task to spare: run here, where a client gone is noticed at the
+        // next comment it does not take.
+        return session.stream(io, sink);
+    select.concurrent(.left, Request.gone, .{ request, io, .none }) catch {
+        const outcome = try select.await();
+        return outcome.ended;
+    };
+    while (true) switch (try select.await()) {
+        .ended => |outcome| return outcome,
+        // Where the wait could not say, the stream runs on.
+        .left => |left| if (left catch false) end.end(io),
+    };
 }
 
 /// DELETE: the session ends, where `principal` opened it.
@@ -585,9 +624,7 @@ fn endSession(e: *Endpoint, io: Io, response: *Response, session_id: ?[]const u8
         for (sessions.items, 0..) |entry, i| if (std.mem.eql(u8, &entry.id, id) and entry.belongsTo(principal)) break :found sessions.swapRemove(i);
         break :found null;
     } orelse return refuse(io, response, .not_found, null, .invalid_request, "Session not found");
-    // Its stream, if one is open, ends with it.
-    gone.session.end(io);
-    gone.release(e.gpa);
+    e.drop(io, gone);
     response.status = .no_content;
     return response.end(io);
 }

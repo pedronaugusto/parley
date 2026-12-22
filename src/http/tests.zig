@@ -551,6 +551,73 @@ test "a session's stream ends when the session is deleted" {
     try streaming.await(io);
 }
 
+/// The session's GET, its answer's head read. Its reads end within a few
+/// seconds, and its connection is not one to keep.
+fn getStream(h: *Harness, io: Io, session: []const u8) !uplink.Response {
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    return h.client.send(io, .{ .method = .get, .url = url, .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }, .headers = &.{
+        .{ .name = "Accept", .value = "text/event-stream" },
+        .{ .name = "Connection", .value = "close" },
+        .{ .name = "Mcp-Session-Id", .value = session },
+        .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" },
+    } });
+}
+
+test "a session's stream is kept open by comments while it is quiet, and ends when its client leaves, which may open another" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const session = try openSession(&h, io, arena.allocator(), "2025-11-25");
+    {
+        var stream = try getStream(&h, io, session);
+        defer stream.deinit(io);
+        try expect.equal(std.http.Status.ok, stream.status);
+        // The comment its head goes out with, and those of its quiet.
+        try testing.expectEqualStrings(":\n\n:\n\n:\n\n", try stream.reader(io).take(9));
+        var second = try getStream(&h, io, session);
+        defer second.deinit(io);
+        try expect.equal(std.http.Status.conflict, second.status);
+    }
+    var tries: u32 = 0;
+    while (tries < 200) : (tries += 1) {
+        var again = try getStream(&h, io, session);
+        defer again.deinit(io);
+        if (again.status == .ok) {
+            // Its own, whole: what changes goes out on it, once it waits.
+            try testing.expectEqualStrings(":\n\n:\n\n", try again.reader(io).take(6));
+            try h.core.addTool(io, .{ .name = "later" }, echo);
+            var data: [1024]u8 = undefined;
+            var events: uplink.wire.sse.Reader = .init(again.readEnd(io), &data);
+            try expectContains((try events.next()).?.data, "notifications/tools/list_changed");
+            break;
+        }
+        try expect.equal(std.http.Status.conflict, again.status);
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestExpectedStream;
+}
+
+test "a session ended to make room for another ends its stream too" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    h.endpoint.options.max_sessions = 1;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first = try openSession(&h, io, a, "2025-11-25");
+    var stream = try getStream(&h, io, first);
+    defer stream.deinit(io);
+    try expect.equal(std.http.Status.ok, stream.status);
+    _ = try openSession(&h, io, a, "2025-11-25");
+    // Read to its end, within the request's time.
+    _ = try stream.collect(a, io, .limited(1 << 16));
+}
+
 var stream_open: std.atomic.Value(bool) = .init(false);
 
 /// Opens the session's stream and reads it to its end.

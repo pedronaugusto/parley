@@ -210,9 +210,10 @@ pub const Session = struct {
     }
 
     /// Writes the session's list changes and resource updates to `sink`
-    /// until the session ends (`end`) or the server closes. `Closed`: the
-    /// stream is gone, or the server holds as many streams as it takes and
-    /// this one ends at once.
+    /// until the session ends (`end`), the transport ends the stream
+    /// (`Sink.end`: its client left, and may open another) or the server
+    /// closes. `Closed`: the stream is gone, or the server holds as many
+    /// streams as it takes and this one ends at once.
     pub fn stream(s: *Session, io: Io, sink: Sink) Server.HandleError!void {
         s.server.hub.add(io, s.gpa, &s.listener, s.server.options.limits.listeners) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -220,9 +221,18 @@ pub const Session = struct {
             error.TooMany => return error.Closed,
         };
         defer s.server.hub.remove(io, &s.listener);
+        // Ended before it started: its client left already.
+        if (sink.end) |e| if (!e.attach(io, &s.listener)) return;
+        defer if (sink.end) |e| e.detach(io);
+        const quiet: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = every.toIoDuration(), .clock = .awake } } else .none;
         var seen: u32 = 0;
         while (true) {
-            seen = (s.listener.wait(io, seen, .none) catch return error.Canceled) orelse continue;
+            seen = (s.listener.wait(io, seen, quiet) catch return error.Canceled) orelse {
+                // Quiet for a while: a comment keeps the stream open, and a
+                // stream the client left fails to take it.
+                try sink.keepAlive(io);
+                continue;
+            };
             if (s.listener.over(io)) return;
             var turn: std.heap.ArenaAllocator = .init(s.gpa);
             defer turn.deinit();

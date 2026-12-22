@@ -127,13 +127,14 @@ be this machine's (or listed): a page another site serves cannot reach a local
 server. `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` are held to the
 body (`-32020`, a 400), `Mcp-Name` read through the Base64 sentinel. An answer
 is JSON, or an event stream once the request has something to say before its
-result; a `subscriptions/listen` stream is kept open by a comment every
-`keep_alive`. A client that closes its stream cancels the request at once:
+result; a `subscriptions/listen` stream, and a session's, is kept open by a
+comment every `keep_alive`. A client that closes its stream cancels the request at once:
 its handler runs beside a wait for the client to leave, and sees
 `error.Canceled`. A stream ends by an explicit act, never by canceling its
 task: a `subscriptions/listen` stream when its client cancels it or leaves, or
-stdio's input ends; a session's stream when the session is deleted or its
-input ends; every stream when the server closes, answered `complete`. A
+stdio's input ends; a session's stream when the session is deleted, or ended to
+make room, or its input ends, and over HTTP when its client leaves, which may
+open another; every stream when the server closes, answered `complete`. A
 session's GET stream and DELETE are served for the session revisions, where a
 disconnect is not a cancellation.
 
