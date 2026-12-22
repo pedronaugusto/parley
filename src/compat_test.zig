@@ -405,6 +405,32 @@ test "a URL the user is asked to open is named by an elicitationId of its own" {
     in.close();
 }
 
+test "a request waiting for its client's input is answered at the end of what the client sends" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    var in_storage: [4096]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [4096]u8 = undefined;
+    var out_read: [4096]u8 = undefined;
+    var out_write: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_read, &out_write);
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{}}}}\n");
+    _ = try readLine(&out);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"greet\"}}\n");
+    try expectContains(try readLine(&out), "\"method\":\"elicitation/create\"");
+    const asked = std.Io.Clock.awake.now(io);
+    in.close();
+    try expectContains(try readLine(&out), "\"id\":2,\"error\":{\"code\":-32603");
+    // Nothing more: the server is done, long before `input_timeout`.
+    try expect.failure(error.EndOfStream, readLine(&out));
+    try testing.expect(asked.untilNow(io, .awake).toSeconds() < 60);
+}
+
 test "input the handler asks for goes to the client as the server's request, and its answer back to the handler" {
     const io = testing.io;
     var server = try newServer(io);

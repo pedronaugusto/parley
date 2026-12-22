@@ -76,6 +76,9 @@ pub const Session = struct {
         outgoing: std.ArrayList(*Outgoing) = .empty,
         /// The client's requests `serve` is answering.
         running: std.ArrayList(*Running) = .empty,
+        /// Nothing more comes from the client: none of its answers is
+        /// waited for.
+        ended: bool = false,
     };
 
     /// The server's requests to the client: one at a time, they never
@@ -266,10 +269,18 @@ pub const Session = struct {
         };
     }
 
-    /// Ends the session's stream: `stream` returns at its next wait, now or
-    /// as it starts.
+    /// Ends the session, whose client is heard no more: `stream` returns at
+    /// its next wait, now or as it starts, and a request waiting for the
+    /// client's input fails, as if it had refused, now or as it asks.
     pub fn end(s: *Session, io: Io) void {
         s.listener.end(io);
+        var guard = s.held.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const h = guard.value();
+        h.ended = true;
+        for (h.outgoing.items) |o| if (o.answer.get() == null) {
+            aegis.assert.invariant(o.answer.set(io, .{ .failure = "" }), "an answer is set under the session's lock, checked unset above");
+        };
     }
 
     /// Writes the session's list changes and resource updates to `sink`
@@ -415,6 +426,7 @@ pub const Session = struct {
             {
                 var guard = s.held.acquireUncancelable(io);
                 defer guard.deinit(io);
+                if (guard.value().ended) return error.Refused;
                 try guard.value().outgoing.append(s.gpa, o);
             }
             try pending.append(arena, o);

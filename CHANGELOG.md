@@ -40,6 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A session client's `notifications/initialized` over HTTP carries `MCP-Protocol-Version`, as 2025-06-18 and later require, and `Client.connect` fails (`Refused`, `Unauthorized`) where the server does not take it, which nothing told.
 - Over stdio and HTTP+SSE a message refused as it is taken (one that is not a valid request, one past `max_in_flight`) is refused by its own id, a string as a number.
 - A connection over stdio or HTTP+SSE that runs out of memory, or is canceled, as it takes a message frees the message.
+- A session whose client is gone (its input to a stdio server ended, its session over HTTP deleted) fails the requests still waiting for the client's input at once: `stdio.serve` returned only after `input_timeout`, ten minutes by default.
 
 ## [0.9.1] - 2026-12-22
 

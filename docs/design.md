@@ -123,7 +123,8 @@ a server that reads nothing holds up no caller past it. What a session server
 asks the client is answered on tasks of their own too, 64 at once (one past them
 is refused as busy), so the answers behind it are read meanwhile. A line past the message limit
 is refused and the next one read. At the end of input the requests read are
-answered and the streams ended.
+answered (one that waits for its client's input as refused it) and the streams
+ended.
 
 **Streamable HTTP.** One endpoint, POST. A request's `Host` and `Origin` must
 be this machine's (or listed): a page another site serves cannot reach a local
