@@ -423,7 +423,10 @@ fn send(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []cons
         .client = c,
     };
     const bytes = try c.transport.request(io, arena, &exchange);
-    return wire.decode(arena, bytes, .{ .limits = c.jsonLimits() }) catch error.Refused;
+    return wire.decode(arena, bytes, .{ .limits = c.jsonLimits() }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Refused,
+    };
 }
 
 /// `params` with the `_meta` of a 2026-07-28 request merged in. `Protocol`:
@@ -904,27 +907,39 @@ pub fn list(c: *Client, io: Io, arena: Allocator, method: []const u8, cursor: ?[
 /// listing (`fresh`) forgets every tool before it.
 fn learnOutputs(c: *Client, io: Io, arena: Allocator, validator: *const Validator, result: []const u8, fresh: bool) CallError!void {
     const Listed = struct { tools: []const struct { name: []const u8, outputSchema: ?Raw = null } = &.{} };
-    const page = strand.json.parseLeaky(Listed, arena, result, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
-    // Compiled before the lock is taken, and released after it.
-    var learned: std.ArrayList(struct { name: []const u8, output: ?Output }) = .empty;
+    const page = strand.json.parseLeaky(Listed, arena, result, types.accept, types.readOptions(c.jsonLimits())) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Protocol,
+    };
+    // Compiled before the lock is taken, and released after it. `key` is on
+    // the client's allocator, for the map, where there is an output.
+    var learned: std.ArrayList(struct { name: []const u8, key: ?[]const u8 = null, output: ?Output = null }) = .empty;
     defer {
-        for (learned.items) |*l| if (l.output) |*o| freeOutput(c.gpa, o);
+        for (learned.items) |*l| {
+            if (l.key) |key| c.gpa.free(key);
+            if (l.output) |*o| freeOutput(c.gpa, o);
+        }
         learned.deinit(arena);
     }
     for (page.tools) |tool| {
-        try learned.append(arena, .{ .name = tool.name, .output = null });
+        try learned.append(arena, .{ .name = tool.name });
         const schema = tool.outputSchema orelse continue;
+        const l = &learned.items[learned.items.len - 1];
         var failure: Validator.Failure = .{};
-        learned.items[learned.items.len - 1].output = if (validator.compile(c.gpa, io, schema.bytes, .downgrade, arena, &failure)) |compiled|
+        // Whole before the list holds it, which frees what it holds.
+        const output: Output = if (validator.compile(c.gpa, io, schema.bytes, .downgrade, arena, &failure)) |compiled|
             .{ .compiled = compiled }
         else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
-            error.Refused => .{ .refused = .{
-                .message = try c.gpa.dupe(u8, failure.message),
-                .schema_location = try c.gpa.dupe(u8, failure.schema_location),
-            } },
+            error.Refused => refused: {
+                const message = try c.gpa.dupe(u8, failure.message);
+                errdefer c.gpa.free(message);
+                break :refused .{ .refused = .{ .message = message, .schema_location = try c.gpa.dupe(u8, failure.schema_location) } };
+            },
         };
+        l.output = output;
+        l.key = try c.gpa.dupe(u8, tool.name);
     }
     var stale: std.ArrayList(Output) = .empty;
     defer {
@@ -934,10 +949,14 @@ fn learnOutputs(c: *Client, io: Io, arena: Allocator, validator: *const Validato
     var held = c.outputs.acquire(io) catch return error.Canceled;
     defer held.deinit(io);
     const outputs = held.value();
+    // Room for all of it first: the map takes the page whole, or stays as
+    // it was.
+    try stale.ensureTotalCapacity(arena, outputs.count() + learned.items.len);
+    try outputs.ensureUnusedCapacity(c.gpa, std.math.cast(u32, learned.items.len) orelse return error.OutOfMemory);
     if (fresh) {
         var it = outputs.iterator();
         while (it.next()) |e| {
-            try stale.append(arena, e.value_ptr.*);
+            stale.appendAssumeCapacity(e.value_ptr.*);
             c.gpa.free(e.key_ptr.*);
         }
         outputs.clearRetainingCapacity();
@@ -945,14 +964,11 @@ fn learnOutputs(c: *Client, io: Io, arena: Allocator, validator: *const Validato
     for (learned.items) |*l| {
         if (outputs.fetchRemove(l.name)) |old| {
             c.gpa.free(old.key);
-            try stale.append(arena, old.value);
+            stale.appendAssumeCapacity(old.value);
         }
         const output = l.output orelse continue;
-        const key = try c.gpa.dupe(u8, l.name);
-        outputs.put(c.gpa, key, output) catch |err| {
-            c.gpa.free(key);
-            return err;
-        };
+        outputs.putAssumeCapacityNoClobber(l.key.?, output);
+        l.key = null;
         l.output = null;
     }
 }

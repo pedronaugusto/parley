@@ -477,6 +477,49 @@ const PipeWriter = struct {
     }
 };
 
+/// A transport that answers every request with `result`, at once.
+const Canned = struct {
+    transport: Client.Transport = .{ .vtable = &.{ .request = request, .notify = notify, .opened = opened } },
+    result: []const u8,
+
+    fn request(t: *Client.Transport, _: Io, arena: std.mem.Allocator, exchange: *Client.Exchange) Client.RequestError![]const u8 {
+        const c: *Canned = @alignCast(@fieldParentPtr("transport", t));
+        return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ exchange.id.integer, c.result });
+    }
+
+    fn notify(_: *Client.Transport, _: Io, _: []const u8) Client.RequestError!void {}
+
+    fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}
+};
+
+test "a tools/list that runs out of memory anywhere leaves the client whole" {
+    const io = testing.io;
+    var canned: Canned = .{ .result = 
+        \\{"tools":[{"name":"a","outputSchema":{"type":"object"}},{"name":"b","outputSchema":{"type":5}},{"name":"c","outputSchema":{"type":"object"}},{"name":"d"}]}
+    };
+    // Each allocation of a second listing fails in turn: of the call's
+    // memory, and of the client's.
+    for ([_]bool{ true, false }) |of_call| {
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            var call: testing.FailingAllocator = .init(arena.allocator(), .{});
+            var own: testing.FailingAllocator = .init(testing.allocator, .{});
+            var client: Client = .init(own.allocator(), &canned.transport, .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
+            defer client.deinit();
+            _ = try client.list(io, call.allocator(), "tools/list", null, null);
+            const failing = if (of_call) &call else &own;
+            failing.fail_index = failing.alloc_index + index;
+            const listed = client.list(io, call.allocator(), "tools/list", null, null);
+            failing.fail_index = std.math.maxInt(usize);
+            if (listed) |_| {} else |_| try testing.expect(failing.has_induced_failure);
+            if (!failing.has_induced_failure) break;
+            _ = try client.list(io, call.allocator(), "tools/list", null, null);
+        }
+    }
+}
+
 /// Sends `message` as the request `id` over `channel`, answered within
 /// `timeout`.
 fn exchangeOver(channel: *stdio.Channel, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Client.Duration) Client.RequestError![]const u8 {

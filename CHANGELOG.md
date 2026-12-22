@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Client.list` of `tools/list` that runs out of memory leaves the client whole, the tools' output schemas it had learned or the new ones; it could free a tool's name twice, and says `OutOfMemory` where it said `Protocol` or `Refused`.
 - `process.Child.close` ends a server that reads nothing within its grace, a call still being written to it, which fails `Closed`; it waited for that write. Added for it: `stdio.Channel.endWithin`.
 - Over stdio a request's `timeout` covers its sending: a server that reads nothing times it out, and any behind it. A message is always written whole: one stopped partway by a cancel, a client's request or a server's log line, is finished by the next to write, and a request's cancel notice follows it.
 - A URL elicitation asked on a session carries the `elicitationId` 2025-11-25 requires, one of its own for each.
