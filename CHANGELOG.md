@@ -35,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `http.Endpoint` answers no more than `Options.max_in_flight` requests of a batch at once (64 by default); the others wait their turn.
 - Over stdio the client reads the server's answers while the application answers a request of the server's (an elicitation the user is filling in): other calls waited for it, and timed out. The server's requests are answered on tasks of their own, 64 at once; one past them is refused as busy.
 - `oauth.Authorizer` refreshes tokens kept in `Options.store` that the server takes no more within the request that finds out, a run's first among them, which failed `Unauthorized` with a refresh token at hand. `http.Transport.Authorization.Credentials` gains `kept`, which says so of any credentials.
+- `Client.Options.timeout` covers a session's call over HTTP whole, the reopening of its event stream among it: the wait a server asks for with `retry`, however long, was slept through, and each reopening had the full time again.
 
 ## [0.9.1] - 2026-12-22
 

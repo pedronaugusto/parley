@@ -304,6 +304,9 @@ const Scripted = struct {
         /// The call's stream, and the first that reopens it, close before
         /// the answer; the next is never answered.
         closes_twice,
+        /// The call's stream closes before the answer, which the one that
+        /// reopens it has: the server asks for three seconds between them.
+        answers_later,
     };
 
     /// Serves `script`, and a client of 2025-11-25 whose requests take
@@ -375,6 +378,7 @@ const Scripted = struct {
         s.called.store(id.integer, .release);
         switch (s.script) {
             .closes_twice => return closed(io, response, "id: 1\nretry: 10\ndata:\n\n"),
+            .answers_later => return closed(io, response, "id: 1\nretry: 3000\ndata:\n\n"),
         }
     }
 
@@ -383,6 +387,10 @@ const Scripted = struct {
             .closes_twice => {
                 if (nth == 0) return closed(io, response, "id: 2\nretry: 10\ndata:\n\n");
                 _ = try request.gone(io, .none);
+            },
+            .answers_later => {
+                var buffer: [256]u8 = undefined;
+                return closed(io, response, try std.mem.print(&buffer, "id: 2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"content\":[]}}}}\n\n", .{s.called.load(.acquire)}));
             },
         }
     }
@@ -403,6 +411,24 @@ test "a call whose reopened stream closes too, and is then never answered, times
     defer arena.deinit();
     try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
     try testing.expect(s.reopened.load(.acquire) >= 2);
+}
+
+test "a call's time covers the wait a server asks for before its stream is reopened" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    {
+        var s: Scripted = undefined;
+        try s.start(io, .answers_later, .literal("1s"));
+        defer s.stop(io);
+        try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
+        try expect.equal(@as(u32, 0), s.reopened.load(.acquire));
+    }
+    var s: Scripted = undefined;
+    try s.start(io, .answers_later, .literal("30s"));
+    defer s.stop(io);
+    _ = try s.call(io, arena.allocator());
+    try expect.equal(@as(u32, 1), s.reopened.load(.acquire));
 }
 
 /// An `Io` with no task to spare.

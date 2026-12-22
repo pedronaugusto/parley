@@ -119,8 +119,20 @@ pub fn init(gpa: Allocator, http: *uplink.Client, url: []const u8, options: Opti
 /// nonce it gives is answered once besides, whichever send it came to (RFC
 /// 9449 §9). A refusal that stands is the answer, for the caller to read.
 fn send(t: *Transport, io: Io, arena: Allocator, req: uplink.Request) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
-    const auth = t.options.authorization orelse return t.http.send(io, req);
+    var until: Io.Timeout = undefined;
+    return t.sendWithin(io, arena, req, &until);
+}
+
+/// `send`, and in `until` when the time of the request that was answered
+/// is over. Each send has the whole of `req.timeout`: what the user takes to
+/// sign in between two is not the server's.
+fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, until: *Io.Timeout) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
     var asked = req;
+    const auth = t.options.authorization orelse {
+        until.* = req.timeout.toDeadline(io);
+        asked.timeout = until.*;
+        return t.http.send(io, asked);
+    };
     var tried = false;
     var kept_tried = false;
     var nonce_tried = false;
@@ -137,6 +149,8 @@ fn send(t: *Transport, io: Io, arena: Allocator, req: uplink.Request) (uplink.Cl
             }
             asked.headers = fields[0..n];
         }
+        until.* = req.timeout.toDeadline(io);
+        asked.timeout = until.*;
         var response = try t.http.send(io, asked);
         const code = @backingInt(response.status);
         const nonce = response.headers.get("DPoP-Nonce");
@@ -376,13 +390,14 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
         if (std.mem.eql(u8, exchange.method, "tools/call")) try t.mirror(io, arena, exchange, &fields);
     } else if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
 
-    var response = t.send(io, arena, .{
+    var until: Io.Timeout = undefined;
+    var response = t.sendWithin(io, arena, .{
         .method = .post,
         .url = t.url,
         .headers = fields.items,
         .body = .{ .bytes = exchange.message },
         .timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } },
-    }) catch |err| return sendError(err);
+    }, &until) catch |err| return sendError(err);
     defer response.deinit(io);
 
     if (std.mem.eql(u8, exchange.method, "initialize")) if (response.headers.get(headers.session_id)) |id| {
@@ -390,7 +405,7 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
         t.session = try t.gpa.dupe(u8, id);
     };
     const content_type = response.headers.get("Content-Type") orelse "";
-    if (std.mem.startsWith(u8, content_type, "text/event-stream")) return t.events(io, arena, exchange, &response);
+    if (std.mem.startsWith(u8, content_type, "text/event-stream")) return t.events(io, arena, exchange, &response, until);
     const body = response.collect(arena, io, .limited(exchange.client.options.limits.message.raw())) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Canceled => error.Canceled,
@@ -413,8 +428,9 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
 }
 
 /// The answer from an event stream, handing what comes before it to the
-/// exchange; a stream closed before it is reopened with `Last-Event-ID`.
-fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, first: *uplink.Response) Client.RequestError![]const u8 {
+/// exchange; a stream closed before it is reopened with `Last-Event-ID`, all
+/// of it within the request's time, which ends at `until`.
+fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, first: *uplink.Response, until: Io.Timeout) Client.RequestError![]const u8 {
     var response = first;
     var reopened: ?uplink.Response = null;
     defer if (reopened) |*r| r.deinit(io);
@@ -463,7 +479,11 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         // wait the server set (2025-11-25); a 2026-07-28 stream is not.
         if (exchange.revision.stateless() or last_id.len == 0 or attempts >= 8) return error.Closed;
         attempts += 1;
-        io.sleep((retry orelse aegis.units.Duration(.millisecond, u64).fromRaw(1000)).toIoDuration(), .awake) catch return error.Canceled;
+        const wait = (retry orelse aegis.units.Duration(.millisecond, u64).fromRaw(1000)).toIoDuration();
+        // What the server would answer after the request's time is not
+        // waited for.
+        if (until.toDurationFromNow(io)) |left| if (left.raw.nanoseconds <= wait.nanoseconds) return error.TimedOut;
+        io.sleep(wait, .awake) catch return error.Canceled;
         var fields: std.ArrayList(std.http.Header) = .empty;
         try fields.appendSlice(arena, &.{
             .{ .name = "Accept", .value = "text/event-stream" },
@@ -474,7 +494,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         if (reopened) |*r| r.deinit(io);
         // Freed already, should the next not be answered.
         reopened = null;
-        reopened = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = .{ .duration = .{ .raw = exchange.timeout.toIoDuration(), .clock = .awake } } }) catch |err| return sendError(err);
+        reopened = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = until }) catch |err| return sendError(err);
         response = &reopened.?;
     }
 }

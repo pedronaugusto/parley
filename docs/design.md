@@ -165,7 +165,7 @@ request carries the headers its revision asks for, a tool's `x-mcp-header`
 arguments mirrored from its last `tools/list` (a tool whose marks break the
 rules is left out of the list), a session's GET stream is read for what belongs
 to no request, and a session stream the server closes is reopened with
-`Last-Event-ID` after the `retry` it set. A session server that answers
+`Last-Event-ID` after the `retry` it set, within the time the request has. A session server that answers
 `initialize` at 2025-03-26 or 2024-11-05 is spoken to at it: a batch it sends
 is taken, its requests in one answered together as one array, and the client
 sends no batch of its own; the client never speaks HTTP+SSE. A tool call a server runs as a task
