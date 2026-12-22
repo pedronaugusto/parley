@@ -134,6 +134,9 @@ pub fn digest(arena: Allocator, arguments: []const u8, limits: strand.core.Limit
     return h.finalResult();
 }
 
+/// A member of a JSON object, by its key.
+const Member = std.meta.Elem(@FieldType(strand.json.Value, "object"));
+
 fn addValue(arena: Allocator, h: *Sha256, value: strand.json.Value) Allocator.Error!void {
     switch (value) {
         .null_value => addPart(h, 'n', ""),
@@ -145,9 +148,9 @@ fn addValue(arena: Allocator, h: *Sha256, value: strand.json.Value) Allocator.Er
             for (items) |item| try addValue(arena, h, item);
         },
         .object => |members| {
-            const sorted = try arena.dupe(strand.json.Member, members);
-            std.mem.sort(strand.json.Member, sorted, {}, struct {
-                fn less(_: void, a: strand.json.Member, b: strand.json.Member) bool {
+            const sorted = try arena.dupe(Member, members);
+            std.mem.sort(Member, sorted, {}, struct {
+                fn less(_: void, a: Member, b: Member) bool {
                     return std.mem.lessThan(u8, a.key, b.key);
                 }
             }.less);
