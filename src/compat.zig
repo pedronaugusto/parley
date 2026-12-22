@@ -337,7 +337,7 @@ pub const Session = struct {
             var out: Writer.Allocating = .init(arena);
             const w = &out.writer;
             w.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":", .{ o.id, r.request.method() }) catch return error.OutOfMemory;
-            writeParams(w, r.request, s.server.jsonLimits()) catch return error.OutOfMemory;
+            writeParams(io, w, r.request, s.server.jsonLimits()) catch return error.OutOfMemory;
             w.writeByte('}') catch return error.OutOfMemory;
             try sink.send(io, out.written());
         }
@@ -391,14 +391,17 @@ const Outgoing = struct {
 
 /// A request's params as the session sends them: what was asked, without
 /// the method that 2026-07-28 wraps around it.
-fn writeParams(w: *Writer, request: types.InputRequest, limits: strand.core.Limits) !void {
+fn writeParams(io: Io, w: *Writer, request: types.InputRequest, limits: strand.core.Limits) !void {
     switch (request) {
         .elicit => |e| switch (e) {
             // The form mode is the only one before 2025-11-25, which also
             // reads one without a mode.
             .form => |f| try strand.json.write(w, f, types.writeOptions(limits)),
             .url => |u| {
-                try w.writeAll("{\"mode\":\"url\",\"message\":");
+                // 2025-11-25 names each: required, and no two alike.
+                var random: [16]u8 = undefined;
+                io.random(&random);
+                try w.print("{{\"mode\":\"url\",\"elicitationId\":\"{s}\",\"message\":", .{&std.fmt.bytesToHex(random, .lower)});
                 try wire.writeString(w, u.message);
                 try w.writeAll(",\"url\":");
                 try wire.writeString(w, u.url);

@@ -2,6 +2,7 @@
 //! captured lines), the methods only those revisions have, and input asked
 //! of the client as requests of the server's, answered on stdin.
 const std = @import("std");
+const strand = @import("strand");
 const parley = @import("parley.zig");
 const validation = @import("parley.validation");
 const stdio = @import("stdio.zig");
@@ -271,6 +272,49 @@ fn serveTask(io: std.Io, server: *parley.Server, in: *Pipe, out: *Pipe) void {
 
 fn readLine(p: *Pipe) ![]const u8 {
     return (try p.reader.takeDelimiter('\n')) orelse error.EndOfStream;
+}
+
+/// Asks the user to open two pages.
+fn authorize(call: *Call) Call.Error!parley.ToolResult {
+    const first = try call.elicit("first", .{ .url = .{ .message = "Sign in", .url = "https://example.com/a" } });
+    const second = try call.elicit("second", .{ .url = .{ .message = "Allow it", .url = "https://example.com/b" } });
+    if (first == null or second == null) return error.InputRequired;
+    return .ofText("signed in");
+}
+
+test "a URL the user is asked to open is named by an elicitationId of its own" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "authorize" }, authorize);
+    var in_storage: [4096]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [4096]u8 = undefined;
+    var out_read: [4096]u8 = undefined;
+    var out_write: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_read, &out_write);
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{\"url\":{}}}}}\n");
+    _ = try readLine(&out);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"authorize\"}}\n");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const Asked = struct { id: i64, params: struct { mode: []const u8, elicitationId: []const u8, message: []const u8, url: []const u8 } };
+    var asked: [2]Asked = undefined;
+    for (&asked) |*one| {
+        const line = try arena.allocator().dupe(u8, try readLine(&out));
+        one.* = try strand.json.parseLeaky(Asked, arena.allocator(), line, .{ .ignore_unknown_fields = true }, .{});
+        try testing.expectEqualStrings("url", one.params.mode);
+        try testing.expect(one.params.elicitationId.len != 0);
+    }
+    try testing.expectEqualStrings("https://example.com/b", asked[1].params.url);
+    try testing.expect(!std.mem.eql(u8, asked[0].params.elicitationId, asked[1].params.elicitationId));
+    for (asked) |one| try in.write(try arena.allocator().print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"action\":\"accept\"}}}}\n", .{one.id}));
+    try expectContains(try readLine(&out), "\"text\":\"signed in\"");
+    in.close();
 }
 
 test "input the handler asks for goes to the client as the server's request, and its answer back to the handler" {
