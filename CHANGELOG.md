@@ -6,13 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `parley.http` and `parley.oauth` are on uplink 0.12, whose `Client`, `Server` and `Handler` they take: a program that uses uplink beside parley moves to 0.12.1 with it.
+- State sealed by an earlier version (`parley.state`) no longer opens, so a call waiting for input across the upgrade is refused with `-32602`, and its client starts it again. The state is bound to the call's arguments, as Fixed says below.
+- What `stdio.Channel` and `stdio.Connection` keep of a message written in part is in their fields: `stdio.Channel.lines`, `turn` and `messages` where `stdio.Channel.writing` was, and `stdio.Connection.out` guards it with the `Out`. `stdio.Channel.init` and `stdio.Connection.init` set them, and take what they took.
+
 ### Changed
 
-- Pins uplink 0.12.1, clearance 0.6.0 and strand-schema 0.1.2.
+- Pins uplink 0.12.1, clearance 0.6.0 and strand-schema 0.1.2. An endpoint served over HTTP/2 has the server's `max_body` and `Timeouts` as one over HTTP/1.1 does.
 
 ### Fixed
 
-- The state a handler keeps across rounds is bound to the call's arguments too, however the client spells them: a retry with others is `-32602`. State sealed before the upgrade no longer opens. `parley.state.Binding` gains `arguments`, which `parley.state.digest` makes.
+- The state a handler keeps across rounds is bound to the call's arguments too, however the client spells them: a retry with others is `-32602`. `parley.state.Binding` gains `arguments`, which `parley.state.digest` makes.
 - `Server.Filter` is asked about every URI a client watches, as `resources/read` asks: one it hides is left out of what `subscriptions/listen` acknowledges, and a session's `resources/subscribe` answers it as not found. A completion for a prompt, resource or template it hides has nothing to complete. `Server.mayRead` asks it.
 - `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments.
 - `Server.Options.logging = false` sends no log line, whatever level a request or a session asks for; a session's `logging/setLevel` is then a method the server does not have.
