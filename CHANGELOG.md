@@ -29,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A tool call that runs as a task counts its rounds of input against `Client.Options.max_rounds`, leaves at least 10 ms between two polls whatever interval the server names, and cancels the task when the call is canceled or fails before the task has ended.
 - A session's call whose answer's event stream was reopened, and closes before the answer again, frees the closed stream once, whatever becomes of the next.
 - The answers of a batch of more than one request read as the one JSON array they are, over stdio and HTTP+SSE: `[` stood where each comma belongs. One there is no memory for leaves the others whole.
+- `http.SseEndpoint` frees a message its `Access` refuses, whether or not the refusal can be written.
 
 ## [0.9.1] - 2026-12-22
 

@@ -1031,6 +1031,36 @@ test "HTTP+SSE: a POST whose answer's write to the stream is canceled returns Ca
     try expect.equal(@as(usize, 1), fio.fired().len);
 }
 
+/// Admits everyone to the endpoint, and no one's message.
+const NoMessages = struct {
+    access: Endpoint.Access = .{ .checkFn = check },
+
+    fn check(_: *Endpoint.Access, _: Io, _: std.mem.Allocator, _: *const uplink.server.Request, message: ?parley.wire.Message) Endpoint.Access.Error!Endpoint.Verdict {
+        if (message == null) return .{ .admitted = null };
+        return .{ .refused = .{ .status = .forbidden, .challenge = "Bearer error=\"insufficient_scope\"" } };
+    }
+};
+
+test "HTTP+SSE: a message its access refuses is freed, whether or not the refusal reaches its sender" {
+    const io = testing.io;
+    const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
+    defer fio.deinit();
+    var h: Harness = undefined;
+    try h.startWith(io, .{ .io = fio.io(), .sse_keep_alive = .literal("60s") });
+    defer h.stop(io);
+    var none: NoMessages = .{};
+    h.sse.options.access = &none.access;
+    var c: SseClient = undefined;
+    try c.open(&h, io);
+    defer c.close(io);
+    try expect.equal(std.http.Status.forbidden, try c.post(io, initialize_2024));
+    // The next write, the refusal's, is canceled.
+    try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .net_write, .n = 1 } }, .fault = .cancel }});
+    const answered = c.post(io, initialize_2024) catch null;
+    try expect.equal(@as(?std.http.Status, null), answered);
+    try expect.equal(@as(usize, 1), fio.fired().len);
+}
+
 test "plain values travel as they are; others in the sentinel, which reads back" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

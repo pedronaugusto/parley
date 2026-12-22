@@ -267,16 +267,18 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
         error.StreamTooLong, error.BodyTooLarge => return refuse(io, response, .payload_too_large, null, .invalid_request, "The message is longer than the server reads"),
         else => return err,
     };
-    if (e.options.access != null) {
-        if (!try e.admitsBody(io, arena, request, response, session, body)) {
-            e.gpa.free(body);
-            return;
+    {
+        // This request's until the connection takes it, whatever stops it
+        // before: a refusal that cannot be written among them.
+        errdefer e.gpa.free(body);
+        if (e.options.access != null) {
+            if (!try e.admitsBody(io, arena, request, response, session, body)) {
+                e.gpa.free(body);
+                return;
+            }
         }
+        _ = try session.opened.wait(io);
     }
-    _ = session.opened.wait(io) catch |err| {
-        e.gpa.free(body);
-        return err;
-    };
     session.connection.take(io, body) catch |err| switch (err) {
         error.Ended => return refuse(io, response, .not_found, null, .invalid_request, "Session not found: its stream has ended"),
         // The stream broke: the session ends with its GET.
