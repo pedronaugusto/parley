@@ -527,8 +527,9 @@ fn encode(arena: Allocator, limits: strand.core.Limits, value: anytype) error{Wr
     return out.written();
 }
 
-/// `Failed`: the server answered with a JSON-RPC error, which `failure`
-/// holds after the call. `StructuredContentInvalid`: a tool's result is
+/// `Failed`: the server answered with a JSON-RPC error, or a task's input
+/// was not given by the application, which cancels the task; `failure`
+/// holds either after the call. `StructuredContentInvalid`: a tool's result is
 /// not valid against its output schema, or has no structured content
 /// though the tool has one; `OutputSchemaRefused`: the tool's output
 /// schema did not compile, so its result cannot be checked. `schema`
@@ -551,14 +552,15 @@ pub const Diagnostics = struct {
 /// A result, as JSON, after any rounds of input it took.
 fn call(c: *Client, io: Io, arena: Allocator, method: []const u8, params: []const u8, name: ?[]const u8, arguments: ?[]const u8, diagnostics: ?*Diagnostics) CallError![]const u8 {
     var current = params;
-    var rounds: u8 = 0;
+    // Wider than the most `max_rounds` allows, so one past it is counted too.
+    var rounds: u16 = 0;
     while (true) {
         const answer = try c.send(io, arena, method, current, name, arguments, c.era, c.options.timeout);
         switch (answer) {
             .result => |r| {
                 const kind = resultType(r.result, c.jsonLimits());
                 if (std.mem.eql(u8, kind, "complete")) return r.result;
-                if (std.mem.eql(u8, kind, "task") and std.mem.eql(u8, method, "tools/call") and c.options.tasks) return c.followTask(io, arena, r.result, diagnostics);
+                if (std.mem.eql(u8, kind, "task") and std.mem.eql(u8, method, "tools/call") and c.options.tasks) return c.followTask(io, arena, r.result, rounds, diagnostics);
                 if (!std.mem.eql(u8, kind, "input_required")) return error.Protocol;
                 rounds += 1;
                 if (rounds > c.options.max_rounds) return error.TooManyRounds;
@@ -622,24 +624,74 @@ fn answerInput(c: *Client, io: Io, arena: Allocator, params: []const u8, result:
     return out.written();
 }
 
-/// The answers to an `inputRequests` object, as an `inputResponses` one;
-/// with `given`, the keys answered before are passed over and the ones
-/// answered now added to it.
-fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, given: ?*std.ArrayList([]const u8)) CallError![]const u8 {
+/// The input a task was given: its `inputRequests` are seen on every poll
+/// until the server has taken the answers, and each is answered once.
+const Given = struct {
+    /// The keys and `asked_at`, let go with the round they are of.
+    arena: std.heap.ArenaAllocator,
+    /// The keys answered in the round the task is in.
+    keys: std.ArrayList([]const u8) = .empty,
+    /// The task's `lastUpdatedAt` when it asked for them.
+    asked_at: ?[]const u8 = null,
+    /// Rounds of input the call has taken, the ones before it was a task
+    /// among them.
+    rounds: u16,
+    /// Why the application did not answer a request, once it has not.
+    unanswered: ?[]const u8 = null,
+
+    /// Goes on in the round asked for at `at`: another time than the keys
+    /// were asked at is another round, where a key asked before may be
+    /// asked again.
+    fn enter(g: *Given, at: ?[]const u8) Allocator.Error!void {
+        const same = if (g.asked_at) |asked| (if (at) |now| std.mem.eql(u8, asked, now) else false) else at == null;
+        if (same) return;
+        g.leave();
+        if (at) |now| g.asked_at = try g.arena.allocator().dupe(u8, now);
+    }
+
+    /// The round is over: the task waits for nothing.
+    fn leave(g: *Given) void {
+        g.keys = .empty;
+        g.asked_at = null;
+        // whether the memory was kept or given back, none of it is in use
+        _ = g.arena.reset(.retain_capacity);
+    }
+
+    fn has(g: *const Given, key: []const u8) bool {
+        return for (g.keys.items) |k| {
+            if (std.mem.eql(u8, k, key)) break true;
+        } else false;
+    }
+
+    fn add(g: *Given, key: []const u8) Allocator.Error!void {
+        const a = g.arena.allocator();
+        try g.keys.append(a, try a.dupe(u8, key));
+    }
+};
+
+/// The answers to an `inputRequests` object, as an `inputResponses` one.
+/// With `given` (a task's), the keys answered before are passed over, the
+/// ones answered now added to it and counted as one round, and the first
+/// request the application does not answer ends it, `given.unanswered`
+/// saying why.
+fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, given: ?*Given) CallError![]const u8 {
     var out: Writer.Allocating = .init(arena);
     const w = &out.writer;
     w.writeByte('{') catch return error.OutOfMemory;
     var each: strand.json.Members = undefined;
     each.init(object, .{ .limits = c.jsonLimits() });
     var n: usize = 0;
+    var counted = false;
     while (each.next() catch return error.Protocol) |m| {
-        if (given) |keys| {
+        if (given) |g| {
             const key = strand.json.parseLeaky([]const u8, arena, object[m.start .. m.value_start - 1], .{}, .{ .limits = c.jsonLimits() }) catch return error.Protocol;
-            const seen = for (keys.items) |k| {
-                if (std.mem.eql(u8, k, key)) break true;
-            } else false;
-            if (seen) continue;
-            try keys.append(c.gpa, try c.gpa.dupe(u8, key));
+            if (g.has(key)) continue;
+            if (!counted) {
+                counted = true;
+                g.rounds += 1;
+                if (g.rounds > c.options.max_rounds) return error.TooManyRounds;
+            }
+            try g.add(key);
         }
         const Request = struct { method: []const u8, params: Raw = .{ .bytes = "{}" } };
         const r = strand.json.parseLeaky(Request, arena, m.value, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
@@ -657,9 +709,14 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
         const reply = wire.decode(arena, bytes, .{ .limits = c.jsonLimits() }) catch return error.Protocol;
         const value = switch (reply) {
             .result => |x| x.result,
-            // The application did not answer: the server learns it
-            // when the answer is missing, and may ask again.
-            else => continue,
+            // The application did not answer. A retry goes on without the
+            // answer: the server learns it is missing, and may ask again. A
+            // task would wait for it as long as it is held.
+            else => {
+                const g = given orelse continue;
+                g.unanswered = if (reply == .failure) reply.failure.message else "";
+                break;
+            },
         };
         if (n != 0) w.writeByte(',') catch return error.OutOfMemory;
         n += 1;
@@ -671,53 +728,106 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
     return out.written();
 }
 
-/// Polls the task a tool call became until it ends, giving the input it
-/// asks for along the way: the call's result, as JSON on `arena`.
-fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, diagnostics: ?*Diagnostics) CallError![]const u8 {
+/// The shortest wait between two polls of a task, whatever interval its
+/// server names.
+const poll_floor: Duration = .literal("10ms");
+
+/// How long a call that gives up on its task waits for the server to be
+/// told, at most.
+const stop_wait: Duration = .literal("2s");
+
+/// A task a tool call became, as the server's answer names it.
+const Followed = struct {
+    id: []const u8,
+    /// The id as JSON.
+    quoted: []const u8,
+    /// The params that name it alone: `tasks/get`'s, `tasks/cancel`'s.
+    params: []const u8,
+    interval: Duration,
+    /// The server said it is over, or holds it no more.
+    ended: bool = false,
+};
+
+/// Follows the task a tool call became to its end: the call's result, as
+/// JSON on `arena`. A call that ends before its task does, canceled or
+/// failed, cancels the task: nobody else has its id. `rounds` of input
+/// were taken before.
+fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, rounds: u16, diagnostics: ?*Diagnostics) CallError![]const u8 {
     const Created = struct { taskId: []const u8, pollIntervalMs: ?u32 = null };
-    const task = strand.json.parseLeaky(Created, arena, created, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
-    var interval: u32 = task.pollIntervalMs orelse 1000;
+    const named = strand.json.parseLeaky(Created, arena, created, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
     var id_out: Writer.Allocating = .init(arena);
-    wire.writeString(&id_out.writer, task.taskId) catch return error.OutOfMemory;
-    const quoted = id_out.written();
-    const params = try arena.print("{{\"taskId\":{s}}}", .{quoted});
-    // The keys answered, so a request seen on two polls is answered once.
-    var given: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (given.items) |k| c.gpa.free(k);
-        given.deinit(c.gpa);
-    }
+    wire.writeString(&id_out.writer, named.taskId) catch return error.OutOfMemory;
+    var task: Followed = .{
+        .id = named.taskId,
+        .quoted = id_out.written(),
+        .params = try arena.print("{{\"taskId\":{s}}}", .{id_out.written()}),
+        .interval = if (named.pollIntervalMs) |ms| .fromRaw(ms) else .literal("1s"),
+    };
+    return c.pollTask(io, arena, &task, rounds, diagnostics) catch |err| {
+        if (!task.ended) c.stopTask(io, &task);
+        return err;
+    };
+}
+
+/// Asks the server to cancel `task`, with a short wait of its own: the
+/// call's outcome is known, and a cancel of the call does not stop this.
+fn stopTask(c: *Client, io: Io, task: *const Followed) void {
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    var scratch: std.heap.ArenaAllocator = .init(c.gpa);
+    defer scratch.deinit();
+    const wait = if (c.options.timeout.compare(stop_wait) == .lt) c.options.timeout else stop_wait;
+    // A server that cannot be told lets the task go when its time is up.
+    _ = c.send(io, scratch.allocator(), "tasks/cancel", task.params, task.id, null, c.era, wait) catch return;
+}
+
+/// Polls `task` until it ends, giving the input it asks for along the way:
+/// its result, as JSON on `arena`.
+fn pollTask(c: *Client, io: Io, arena: Allocator, task: *Followed, rounds: u16, diagnostics: ?*Diagnostics) CallError![]const u8 {
+    var given: Given = .{ .arena = .init(c.gpa), .rounds = rounds };
+    defer given.arena.deinit();
     const timeout = c.options.timeout;
     while (true) {
-        io.sleep(aegis.units.Duration(.millisecond, u32).fromRaw(interval).toIoDuration(), .awake) catch return error.Canceled;
+        const interval = if (task.interval.compare(poll_floor) == .lt) poll_floor else task.interval;
+        io.sleep(interval.toIoDuration(), .awake) catch return error.Canceled;
         // Each poll on its own arena: a long task is polled many times.
         var scratch: std.heap.ArenaAllocator = .init(c.gpa);
         defer scratch.deinit();
         const a = scratch.allocator();
-        const polled = switch (try c.send(io, a, "tasks/get", params, task.taskId, null, c.era, timeout)) {
+        const polled = switch (try c.send(io, a, "tasks/get", task.params, task.id, null, c.era, timeout)) {
             .result => |r| r.result,
-            .failure => |f| return failed(arena, diagnostics, f.code, f.message, f.data),
+            .failure => |f| {
+                task.ended = true;
+                return failed(arena, diagnostics, f.code, f.message, f.data);
+            },
             else => return error.Protocol,
         };
         const Polled = struct {
             status: TaskStatus,
             statusMessage: ?[]const u8 = null,
+            lastUpdatedAt: ?[]const u8 = null,
             pollIntervalMs: ?u32 = null,
             inputRequests: ?Raw = null,
             result: ?Raw = null,
             @"error": ?Raw = null,
         };
         const p = strand.json.parseLeaky(Polled, a, polled, types.accept, types.readOptions(c.jsonLimits())) catch return error.Protocol;
-        if (p.pollIntervalMs) |next| interval = next;
+        if (p.pollIntervalMs) |next| task.interval = .fromRaw(next);
+        task.ended = p.status.isFinal();
         switch (p.status) {
-            .working => {},
+            .working => given.leave(),
             .input_required => {
                 const requests = p.inputRequests orelse return error.Protocol;
+                try given.enter(p.lastUpdatedAt);
                 const responses = try c.inputResponses(io, a, requests.bytes, &given);
+                if (given.unanswered) |why| {
+                    const message = try a.print("the input the task asks for was not given: {s}", .{why});
+                    return failed(arena, diagnostics, .internal_error, message, null);
+                }
                 if (responses.len <= 2) continue;
                 var update: Writer.Allocating = .init(a);
-                update.writer.print("{{\"taskId\":{s},\"inputResponses\":{s}}}", .{ quoted, responses }) catch return error.OutOfMemory;
-                switch (try c.send(io, a, "tasks/update", update.written(), task.taskId, null, c.era, timeout)) {
+                update.writer.print("{{\"taskId\":{s},\"inputResponses\":{s}}}", .{ task.quoted, responses }) catch return error.OutOfMemory;
+                switch (try c.send(io, a, "tasks/update", update.written(), task.id, null, c.era, timeout)) {
                     .result => {},
                     .failure => |f| return failed(arena, diagnostics, f.code, f.message, f.data),
                     else => return error.Protocol,
@@ -735,7 +845,20 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, diagnos
     }
 }
 
-const TaskStatus = enum { working, input_required, completed, failed, cancelled };
+const TaskStatus = enum {
+    working,
+    input_required,
+    completed,
+    failed,
+    cancelled,
+
+    fn isFinal(s: TaskStatus) bool {
+        return switch (s) {
+            .working, .input_required => false,
+            .completed, .failed, .cancelled => true,
+        };
+    }
+};
 
 /// Records a failure (copied onto `arena`) for the caller and fails.
 fn failed(arena: Allocator, diagnostics: ?*Diagnostics, code: wire.Code, message: []const u8, data: ?[]const u8) CallError {

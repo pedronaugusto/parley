@@ -204,11 +204,178 @@ test "a call the server runs as a task: polled, its input given, answered as if 
     wiring.to_server.close();
 }
 
-/// A modern server whose tool call becomes a task that first asks for input
-/// under a method with a quote and a backslash in its name, then completes.
+/// Runs as a task and asks twice under one key: the second time after a
+/// round of its own that asks nothing.
+fn knockTwice(call: *Call) Call.Error!parley.ToolResult {
+    _ = try call.runAsTask();
+    const round = call.state() orelse "first";
+    const answer = try call.elicit("who", .{ .form = .{
+        .message = "Who are you?",
+        .requested_schema = .{ .bytes = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}" },
+    } }) orelse {
+        try call.setState(round);
+        return error.InputRequired;
+    };
+    if (std.mem.eql(u8, round, "first")) {
+        try call.setState("second");
+        return error.InputRequired;
+    }
+    return .ofText(answer.content.?.bytes);
+}
+
+/// An application that counts what it is asked, and answers or refuses.
+const Counting = struct {
+    handlers: Client.Handlers = .{ .elicit = elicit },
+    refuses: bool = false,
+    asked: u32 = 0,
+
+    fn elicit(h: *Client.Handlers, _: Io, _: std.mem.Allocator, _: []const u8) Client.HandlerError!parley.types.ElicitResult {
+        const self: *Counting = @alignCast(@fieldParentPtr("handlers", h));
+        self.asked += 1;
+        if (self.refuses) return error.Refused;
+        return .{ .action = .accept, .content = .{ .bytes = "{\"name\":\"ada\"}" } };
+    }
+};
+
+const Ended = union(enum) { called: Client.CallError!Client.ToolOutcome, late: Io.Cancelable!void };
+
+fn callNamed(client: *Client, io: Io, arena: std.mem.Allocator, name: []const u8, why: *Client.Diagnostics) Client.CallError!Client.ToolOutcome {
+    return client.callTool(io, arena, name, .{}, why);
+}
+
+/// Calls the tool `name`: `error.Unended` when the call has not ended within
+/// ten seconds.
+fn callWithin(client: *Client, io: Io, arena: std.mem.Allocator, name: []const u8, why: *Client.Diagnostics) !Client.ToolOutcome {
+    var buffer: [2]Ended = undefined;
+    var select: Io.Select(Ended) = .init(io, &buffer);
+    defer select.cancelDiscard();
+    try select.concurrent(.called, callNamed, .{ client, io, arena, name, why });
+    try select.concurrent(.late, Io.sleep, .{ io, .fromSeconds(10), .awake });
+    return switch (try select.await()) {
+        .called => |outcome| outcome,
+        .late => error.Unended,
+    };
+}
+
+test "a task's input: a key asked again in a later round is answered again, and a refusal ends the call and its task" {
+    const io = testing.io;
+    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = &validation.json_schema, .tasks = .{ .poll_interval = .literal("5ms") } });
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "knock", .task = .required }, knock);
+    try server.addTool(io, .{ .name = "knock_twice", .task = .required }, knockTwice);
+
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var task = try io.concurrent(serveTask, .{ io, &server, &wiring.to_server, &wiring.from_server });
+    defer task.cancel(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var application: Counting = .{};
+    var client: Client = .init(testing.allocator, channel.transport(), .{
+        .info = .{ .name = "c", .version = "1" },
+        .validator = &validation.json_schema,
+        .handlers = &application.handlers,
+    });
+    defer client.deinit();
+    try channel.start(io, &client);
+    defer channel.deinit(io);
+    try client.connect(io);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var why: Client.Diagnostics = .{};
+    const knocked = try callWithin(&client, io, a, "knock_twice", &why);
+    try testing.expectEqualStrings("{\"name\":\"ada\"}", knocked.content[0].text.text);
+    try expect.equal(2, application.asked);
+
+    application = .{ .refuses = true };
+    try expect.failure(error.Failed, callWithin(&client, io, a, "knock", &why));
+    try expect.equal(1, application.asked);
+    try testing.expectEqualStrings("the input the task asks for was not given: the user declined", why.failure.?.message);
+    var held = server.task_table.?.lock(io);
+    const tasks = held.value().tasks.items;
+    const last = tasks[tasks.len - 1].status();
+    held.deinit(io);
+    try expect.equal(parley.tasks.Status.cancelled, last);
+    wiring.to_server.close();
+}
+
+/// A modern server whose tool call becomes a task that never ends: it asks
+/// for input under a new key on every poll, or for nothing.
+const EndlessServer = struct {
+    asks: bool,
+    polls: std.atomic.Value(u32) = .init(0),
+    /// Set once the client has canceled the task.
+    canceled: Io.Event = .unset,
+
+    fn run(s: *EndlessServer, io: Io, in: *Pipe, out: *Pipe) void {
+        defer out.close();
+        while (in.reader.takeDelimiter('\n') catch null) |line| {
+            const id_at = std.mem.find(u8, line, "\"id\":") orelse continue;
+            const id_end = std.mem.findAnyPos(u8, line, id_at + 5, ",}").?;
+            const id = line[id_at + 5 .. id_end];
+            var asked: [256]u8 = undefined;
+            const result: []const u8 = if (std.mem.find(u8, line, "server/discover") != null)
+                "{\"capabilities\":{\"tools\":{}}}"
+            else if (std.mem.find(u8, line, "tools/call") != null)
+                "{\"resultType\":\"task\",\"taskId\":\"t\",\"pollIntervalMs\":0}"
+            else if (std.mem.find(u8, line, "tasks/get") != null) poll: {
+                const n = s.polls.fetchAdd(1, .monotonic);
+                if (!s.asks) break :poll "{\"status\":\"working\"}";
+                break :poll std.mem.print(&asked, "{{\"status\":\"input_required\",\"inputRequests\":{{\"k{d}\":{{\"method\":\"elicitation/create\",\"params\":{{}}}}}}}}", .{n}) catch unreachable;
+            } else "{}";
+            var buffer: [512]u8 = undefined;
+            const answer = std.mem.print(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{s}}}\n", .{ id, result }) catch unreachable;
+            if (std.mem.find(u8, line, "tasks/cancel") != null) s.canceled.set(io);
+            out.queue.putAll(io, answer) catch return;
+        }
+    }
+};
+
+test "following a task: its rounds of input are counted, polls are apart, and a call given up cancels it" {
+    const io = testing.io;
+    for ([_]bool{ true, false }) |asks| {
+        var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+        wiring.init(io);
+        var server: EndlessServer = .{ .asks = asks };
+        var task = try io.concurrent(EndlessServer.run, .{ &server, io, &wiring.to_server, &wiring.from_server });
+        defer task.cancel(io);
+        var writer_buffer: [4096]u8 = undefined;
+        var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+        var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+        var application: Counting = .{};
+        var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema, .handlers = &application.handlers });
+        defer client.deinit();
+        try channel.start(io, &client);
+        defer channel.deinit(io);
+        try client.connect(io);
+
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var why: Client.Diagnostics = .{};
+        if (asks) {
+            const start = Io.Timestamp.now(io, .awake);
+            try expect.failure(error.TooManyRounds, callWithin(&client, io, arena.allocator(), "slow", &why));
+            try expect.equal(8, application.asked);
+            // Nine polls, each after a wait, though the server names none.
+            try testing.expect(start.untilNow(io, .awake).toMilliseconds() >= 80);
+        } else {
+            var calling = try io.concurrent(callNamed, .{ &client, io, arena.allocator(), "slow", &why });
+            var waited: u32 = 0;
+            while (server.polls.load(.monotonic) == 0 and waited < 1000) : (waited += 1) try io.sleep(.fromMilliseconds(10), .awake);
+            try expect.failure(error.Canceled, calling.cancel(io));
+        }
+        try server.canceled.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } });
+        wiring.to_server.close();
+    }
+}
+
+/// A modern server whose tool call becomes a task that asks for input under
+/// a method with a quote and a backslash in its name.
 fn oddMethodServer(io: Io, in: *Pipe, out: *Pipe) void {
     defer out.close();
-    var polls: u32 = 0;
     while (in.reader.takeDelimiter('\n') catch null) |line| {
         const id_at = std.mem.find(u8, line, "\"id\":") orelse continue;
         const id_end = std.mem.findAnyPos(u8, line, id_at + 5, ",}").?;
@@ -218,13 +385,10 @@ fn oddMethodServer(io: Io, in: *Pipe, out: *Pipe) void {
             "{\"capabilities\":{\"tools\":{}}}"
         else if (std.mem.find(u8, line, "tools/call") != null)
             "{\"resultType\":\"task\",\"taskId\":\"t\",\"pollIntervalMs\":1}"
-        else if (std.mem.find(u8, line, "tasks/get") != null) poll: {
-            polls += 1;
-            break :poll if (polls == 1)
-                "{\"status\":\"input_required\",\"inputRequests\":{\"k\":{\"method\":\"odd\\\"\\\\name\",\"params\":{}}}}"
-            else
-                "{\"status\":\"completed\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}";
-        } else "{}";
+        else if (std.mem.find(u8, line, "tasks/get") != null)
+            "{\"status\":\"input_required\",\"inputRequests\":{\"k\":{\"method\":\"odd\\\"\\\\name\",\"params\":{}}}}"
+        else
+            "{}";
         const answer = std.mem.print(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{s}}}\n", .{ id, result }) catch unreachable;
         out.queue.putAll(io, answer) catch return;
     }
@@ -247,11 +411,11 @@ test "an input request's method is written back as JSON, its quotes and backslas
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    // The method names nothing this client serves, so the request goes unanswered and the task
-    // is polled on; written back unescaped, it made a message that did not read, and the call
-    // failed as a protocol error.
-    const done = try client.callTool(io, arena.allocator(), "slow", .{}, null);
-    try testing.expectEqualStrings("done", done.content[0].text.text);
+    // The method names nothing this client serves, which is what the call says: a method written
+    // back unescaped makes a message that does not read, a protocol error.
+    var why: Client.Diagnostics = .{};
+    try expect.failure(error.Failed, client.callTool(io, arena.allocator(), "odd", .{}, &why));
+    try testing.expectEqualStrings("the input the task asks for was not given: MethodNotFound", why.failure.?.message);
     wiring.to_server.close();
 }
 
