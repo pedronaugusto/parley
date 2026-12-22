@@ -1080,12 +1080,19 @@ test "a session's request its client cancels is stopped, alone or in a batch, an
     try expect.equal(std.http.Status.accepted, (try postOn(&h, io, arena.allocator(), session, cancel)).status);
 }
 
-/// Admits everyone, as the principal their `X-Name` names.
+/// Admits everyone, as the principal their `X-Name` names; or, where a name
+/// is required, those that have one.
 const ByName = struct {
-    access: Endpoint.Access = .{ .checkFn = check },
+    access: http.Access = .{ .admitFn = admit },
+    required: bool = false,
 
-    fn check(_: *Endpoint.Access, _: Io, arena: std.mem.Allocator, request: *const uplink.server.Request, _: ?parley.wire.Message) Endpoint.Access.Error!Endpoint.Verdict {
-        return .{ .admitted = if (request.headers.get("X-Name")) |name| try arena.dupe(u8, name) else null };
+    fn admit(a: *http.Access, _: Io, arena: std.mem.Allocator, request: *const uplink.server.Request) http.Access.Error!http.Admission {
+        const by_name: *const ByName = @alignCast(@fieldParentPtr("access", a));
+        const name = request.headers.get("X-Name");
+        if (name == null and by_name.required) return .{ .refused = .{ .status = .unauthorized, .challenge = "Bearer" } };
+        const pass = try arena.create(http.Pass);
+        pass.* = .{ .principal = if (name) |n| try arena.dupe(u8, n) else null };
+        return .{ .admitted = pass };
     }
 };
 
@@ -1163,6 +1170,167 @@ test "HTTP+SSE: a session is its opener's: its handlers see who opened it, and n
     try expectContains(modern, "\"text\":\"ada\"");
 }
 
+test "a malformed body without a token is a 401, on both endpoints" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    h.core.options.limits.message = .literal("1KiB");
+    var by_name: ByName = .{ .required = true };
+    h.endpoint.options.access = &by_name.access;
+    h.sse.options.access = &by_name.access;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ada: uplink.Header = .{ .name = "X-Name", .value = "ada" };
+    const long: [2048]u8 = @splat('x');
+    // Not JSON, and longer than the server reads: neither is told to one the
+    // access does not let in.
+    for ([_][]const u8{ "{not json", &long }) |body| {
+        try expect.equal(std.http.Status.unauthorized, (try h.post(io, a, body, &.{})).status);
+    }
+    try expect.equal(std.http.Status.bad_request, (try h.post(io, a, "{not json", &.{ada})).status);
+    try expect.equal(std.http.Status.payload_too_large, (try h.post(io, a, &long, &.{ada})).status);
+
+    var c: SseClient = undefined;
+    try c.openAs(&h, io, "ada");
+    defer c.close(io);
+    c.name = null;
+    for ([_][]const u8{ "{not json", &long }) |body| {
+        try expect.equal(std.http.Status.unauthorized, try c.post(io, body));
+    }
+    c.name = "ada";
+    try expect.equal(std.http.Status.payload_too_large, try c.post(io, &long));
+    // Taken, and refused on the stream.
+    try expect.equal(std.http.Status.accepted, try c.post(io, "{not json"));
+    try expectContains(try c.next(), "\"code\":-32700");
+}
+
+/// Admits everyone, and refuses a message that calls a tool: what the access
+/// was asked is counted.
+const NoCalls = struct {
+    access: http.Access = .{ .admitFn = admit },
+    admissions: std.atomic.Value(u32) = .init(0),
+    asked: std.atomic.Value(u32) = .init(0),
+
+    /// What is kept of a request let in.
+    const Kept = struct { owner: *NoCalls, pass: http.Pass };
+
+    fn admit(a: *http.Access, _: Io, arena: std.mem.Allocator, _: *const uplink.server.Request) http.Access.Error!http.Admission {
+        const owner: *NoCalls = @alignCast(@fieldParentPtr("access", a));
+        _ = owner.admissions.fetchAdd(1, .monotonic);
+        const kept = try arena.create(Kept);
+        kept.* = .{ .owner = owner, .pass = .{ .needsFn = needs } };
+        return .{ .admitted = &kept.pass };
+    }
+
+    fn needs(p: *http.Pass, _: std.mem.Allocator, message: ?parley.wire.Message) http.Access.Error!?http.Refusal {
+        const kept: *Kept = @alignCast(@fieldParentPtr("pass", p));
+        _ = kept.owner.asked.fetchAdd(1, .monotonic);
+        const m = message orelse return null;
+        if (m != .request or !std.mem.eql(u8, m.request.method, "tools/call")) return null;
+        return .{ .status = .forbidden, .challenge = "Bearer error=\"insufficient_scope\"" };
+    }
+};
+
+test "a batch is let in once, and each of its messages has what it needs or none is answered" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try openSession(&h, io, a, "2025-03-26");
+    var no_calls: NoCalls = .{};
+    h.endpoint.options.access = &no_calls.access;
+    const ping = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}";
+    const call = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"x\"}}}";
+    // The last is no message, and needs nothing.
+    const answered = try postOn(&h, io, a, session, "[" ++ ping ++ "," ++ ping ++ ",{\"id\":4}]");
+    try expect.equal(std.http.Status.ok, answered.status);
+    try expect.equal(1, no_calls.admissions.load(.monotonic));
+    try expect.equal(2, no_calls.asked.load(.monotonic));
+    const refused = try postOn(&h, io, a, session, "[" ++ ping ++ "," ++ call ++ "]");
+    try expect.equal(std.http.Status.forbidden, refused.status);
+    try testing.expectEqualStrings("", refused.body);
+    try expect.equal(2, no_calls.admissions.load(.monotonic));
+}
+
+/// The status a GET of `path` is answered with, its `Host` and `Origin` as
+/// given.
+fn statusFor(h: *Harness, io: Io, path: []const u8, host: []const u8, origin: ?[]const u8) !u16 {
+    const raw = try h.listener.socket.address.connect(io, .{ .mode = .stream });
+    defer raw.close(io);
+    var write_buffer: [512]u8 = undefined;
+    var w = raw.writer(io, &write_buffer);
+    try w.interface.print("GET {s} HTTP/1.1\r\nHost: {s}\r\nConnection: close\r\n", .{ path, host });
+    if (origin) |o| try w.interface.print("Origin: {s}\r\n", .{o});
+    try w.interface.writeAll("\r\n");
+    try w.interface.flush();
+    var read_buffer: [1024]u8 = undefined;
+    var r = raw.reader(io, &read_buffer);
+    const line = try r.interface.takeDelimiterInclusive('\n');
+    try testing.expectStringStartsWith(line, "HTTP/1.1 ");
+    return std.fmt.parseInt(u16, line["HTTP/1.1 ".len..][0..3], 10);
+}
+
+test "each Hosts value against each Host and Origin" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    const names = [_][]const u8{ "mcp.example", "mcp.example:8443" };
+    const listed = [_][]const u8{"https://app.example"};
+    h.endpoint.options.origins = &listed;
+    h.sse.options.origins = &listed;
+    const hosts = [_][]const u8{ "127.0.0.1:3000", "localhost", "[::1]:3000", "mcp.example", "MCP.example:8443", "mcp.example:80", "localhost.evil.example" };
+    const origins = [_]?[]const u8{ null, "https://app.example", "http://localhost:5173", "http://[::1]", "https://mcp.example", "https://evil.example", "null" };
+    // Which of `hosts` each serves, and which of `origins` from one of them.
+    const cases = [_]struct { served: http.Hosts, hosts: [hosts.len]bool, origins: [origins.len]bool }{
+        .{
+            .served = .loopback,
+            .hosts = .{ true, true, true, false, false, false, false },
+            .origins = .{ true, true, true, true, false, false, false },
+        },
+        .{
+            .served = .{ .named = &names },
+            .hosts = .{ false, false, false, true, true, false, false },
+            .origins = .{ true, true, false, false, false, false, false },
+        },
+        .{
+            // Naming none serves none.
+            .served = .{ .named = &.{} },
+            .hosts = @splat(false),
+            .origins = .{ true, true, false, false, false, false, false },
+        },
+        .{
+            .served = .{ .loopback_and = &names },
+            .hosts = .{ true, true, true, true, true, false, false },
+            .origins = .{ true, true, true, true, false, false, false },
+        },
+        .{
+            .served = .any,
+            .hosts = @splat(true),
+            .origins = .{ true, true, false, false, false, false, false },
+        },
+    };
+    // What each serves where nothing is written.
+    try testing.expect(h.endpoint.options.hosts == .loopback and h.sse.options.hosts == .loopback);
+    for (cases) |case| {
+        h.endpoint.options.hosts = case.served;
+        h.sse.options.hosts = case.served;
+        for (hosts, case.hosts) |host, host_served| for (origins, case.origins) |origin, origin_served| {
+            // A GET that opens no stream: a 405 without a session, a 406
+            // without an Accept.
+            const served = host_served and origin_served;
+            errdefer std.debug.print("{t}: Host {s}, Origin {s}\n", .{ case.served, host, origin orelse "none" });
+            try expect.equal(@as(u16, if (served) 405 else 403), try statusFor(&h, io, "/mcp", host, origin));
+            try expect.equal(@as(u16, if (served) 406 else 403), try statusFor(&h, io, "/sse", host, origin));
+        };
+    }
+}
+
 /// A 2024-11-05 client's stream on the HTTP+SSE endpoint, and where it
 /// POSTs.
 const SseClient = struct {
@@ -1172,8 +1340,8 @@ const SseClient = struct {
     data: [1 << 16]u8,
     url_buffer: [256]u8,
     url: []const u8,
-    /// Who it says it is, in `X-Name`.
-    name: []const u8,
+    /// Who it says it is, in `X-Name`; null: it does not say.
+    name: ?[]const u8,
 
     fn open(c: *SseClient, h: *Harness, io: Io) !void {
         return c.openAs(h, io, "anyone");
@@ -1205,10 +1373,12 @@ const SseClient = struct {
     }
 
     fn post(c: *SseClient, io: Io, body: []const u8) !std.http.Status {
-        var response = try c.h.client.send(io, .{ .method = .post, .url = c.url, .headers = &.{
+        const fields = [_]uplink.Header{
             .{ .name = "Content-Type", .value = "application/json" },
-            .{ .name = "X-Name", .value = c.name },
-        }, .body = .{ .bytes = body } });
+            .{ .name = "X-Name", .value = c.name orelse "" },
+        };
+        const sent: []const uplink.Header = if (c.name == null) fields[0..1] else &fields;
+        var response = try c.h.client.send(io, .{ .method = .post, .url = c.url, .headers = sent, .body = .{ .bytes = body } });
         defer response.deinit(io);
         return response.status;
     }
@@ -1303,11 +1473,17 @@ test "HTTP+SSE: a POST whose answer's write to the stream is canceled returns Ca
 
 /// Admits everyone to the endpoint, and no one's message.
 const NoMessages = struct {
-    access: Endpoint.Access = .{ .checkFn = check },
+    access: http.Access = .{ .admitFn = admit },
 
-    fn check(_: *Endpoint.Access, _: Io, _: std.mem.Allocator, _: *const uplink.server.Request, message: ?parley.wire.Message) Endpoint.Access.Error!Endpoint.Verdict {
-        if (message == null) return .{ .admitted = null };
-        return .{ .refused = .{ .status = .forbidden, .challenge = "Bearer error=\"insufficient_scope\"" } };
+    fn admit(_: *http.Access, _: Io, arena: std.mem.Allocator, _: *const uplink.server.Request) http.Access.Error!http.Admission {
+        const pass = try arena.create(http.Pass);
+        pass.* = .{ .needsFn = needs };
+        return .{ .admitted = pass };
+    }
+
+    fn needs(_: *http.Pass, _: std.mem.Allocator, message: ?parley.wire.Message) http.Access.Error!?http.Refusal {
+        if (message == null) return null;
+        return .{ .status = .forbidden, .challenge = "Bearer error=\"insufficient_scope\"" };
     }
 };
 

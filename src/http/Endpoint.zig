@@ -11,9 +11,9 @@
 //! `subscriptions/listen`, kept open by a comment every `keep_alive`.
 //!
 //! With an `Access` (`parley.oauth.Guard` is one: OAuth bearer tokens), every
-//! request is held to it before anything else is read of it: one it refuses
-//! is answered with its status and challenge, and one it admits is served
-//! for the principal it names.
+//! request is let in by it before its body is read: one it refuses is
+//! answered with its status and challenge, and one it admits is served for
+//! the principal it names, each message once the access has what it needs.
 const Endpoint = @This();
 
 const std = @import("std");
@@ -73,14 +73,11 @@ const Streaming = enum(u8) { closed, open };
 const Instant = aegis.units.Instant(.awake, .millisecond, i64);
 
 pub const Options = struct {
-    /// Serve requests whose `Host` and `Origin` are this machine's
-    /// (`localhost`, `127.0.0.1`, `[::1]`, any port): what a local server
-    /// asks, so a page that rebinds a name to it cannot reach it.
-    loopback: bool = true,
-    /// `Host` values served besides loopback ones, exactly (`example.com`,
-    /// `example.com:8443`). Empty and `loopback` off: any host.
-    hosts: []const []const u8 = &.{},
-    /// `Origin` values served besides loopback ones (`https://app.example`).
+    /// The `Host` values served: this machine's alone unless others are
+    /// written. A page of this machine's is served, by its `Origin`, where
+    /// its hosts are.
+    hosts: guard.Hosts = .loopback,
+    /// `Origin` values served besides those (`https://app.example`).
     origins: []const []const u8 = &.{},
     /// How often a quiet event stream is kept open with a comment.
     keep_alive: Io.Duration = .fromSeconds(15),
@@ -98,16 +95,11 @@ pub const Options = struct {
     session: parley.compat.Options = .{},
 };
 
-/// Who may send a request, and who sent it (`guard.Access`).
+/// Who may send a request, and who sent it (`parley.http.Access`).
 pub const Access = guard.Access;
-pub const Verdict = guard.Verdict;
 pub const Refusal = guard.Refusal;
 
 const refuse = guard.refuse;
-
-fn served(e: *const Endpoint) guard.Served {
-    return .{ .loopback = e.options.loopback, .hosts = e.options.hosts, .origins = e.options.origins };
-}
 
 pub fn init(gpa: Allocator, server: *parley.Server, options: Options) Endpoint {
     return .{ .gpa = gpa, .server = server, .options = options };
@@ -136,16 +128,19 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    if (!guard.served(e.served(), request))
+    if (!guard.served(e.options.hosts, e.options.origins, request))
         return refuse(io, response, .forbidden, null, .invalid_request, guard.not_served);
+    // Before the body is read, and whatever the request is.
+    const pass = try guard.admitted(e.options.access, io, arena, request, response) orelse return;
+    const principal = pass.principal;
     const session_id = request.headers.get(headers.session_id);
     if (std.mem.eql(u8, request.method.name, "GET")) {
-        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
-        return e.openStream(io, request, response, session_id, admitted.principal);
+        if (!try guard.granted(pass, io, arena, response, null)) return;
+        return e.openStream(io, request, response, session_id, principal);
     }
     if (std.mem.eql(u8, request.method.name, "DELETE")) {
-        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
-        return e.endSession(io, response, session_id, admitted.principal);
+        if (!try guard.granted(pass, io, arena, response, null)) return;
+        return e.endSession(io, response, session_id, principal);
     }
     if (!std.mem.eql(u8, request.method.name, "POST")) {
         try response.header("Allow", "GET, POST, DELETE");
@@ -169,7 +164,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     // 2024-11-05); anywhere else the decode refuses it.
     if (wire.isBatch(body)) if (session_id) |id| if (e.lookup(io, id)) |entry| {
         defer entry.release(e.gpa);
-        if (entry.session.revision(io).batches()) return e.serveBatch(io, arena, request, response, entry, body);
+        if (entry.session.revision(io).batches()) return e.serveBatch(io, arena, request, response, entry, pass, body);
     };
 
     var fault: wire.Diagnostics = .{};
@@ -177,11 +172,11 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
         error.OutOfMemory => return err,
         error.Malformed, error.Invalid => return refuse(io, response, .bad_request, fault.id, fault.code, fault.reason),
     };
-    const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, message) orelse return;
+    if (!try guard.granted(pass, io, arena, response, message)) return;
 
     // The session era: a request naming a session, or one opening it.
     if (session_id) |id| {
-        const entry = e.lookupFor(io, id, admitted.principal) orelse return refuse(io, response, .not_found, idOf(message), .invalid_request, no_session);
+        const entry = e.lookupFor(io, id, principal) orelse return refuse(io, response, .not_found, idOf(message), .invalid_request, no_session);
         defer entry.release(e.gpa);
         return e.serveSession(io, arena, request, response, entry, message);
     }
@@ -189,7 +184,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     // a modern request is served statelessly, and that revision has no
     // `initialize`.
     if (message == .request and std.mem.eql(u8, message.request.method, "initialize") and !try modern(arena, message.request, e.server.jsonLimits()))
-        return e.openSession(io, arena, response, message.request, admitted.principal);
+        return e.openSession(io, arena, response, message.request, principal);
 
     const req = switch (message) {
         .request => |r| r,
@@ -203,7 +198,6 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     if (try e.mismatch(io, arena, request, req)) |why|
         return refuse(io, response, .bad_request, req.id, wire.header_mismatch, why);
 
-    const principal = admitted.principal;
     var stream: Stream = .init(io, response);
     const reply = serveWatched(e, io, arena, request, req, principal, stream.sink(e)) catch |err| switch (err) {
         // The client left, or its stream is gone: nothing to answer.
@@ -445,23 +439,20 @@ fn unanswered(io: Io, response: *Response, stream: *Stream) Io.Cancelable!void {
 /// A batch on a session: its notifications and answers taken, its requests
 /// answered together, as 2025-03-26 has it: 202 when it holds no request,
 /// else one JSON array, or one event stream when something went out before
-/// the answers. `initialize` is refused inside one.
-fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, response: *Response, entry: *Entry, body: []const u8) anyerror!void {
+/// the answers. `initialize` is refused inside one. `pass` is asked for what
+/// each of its messages needs before any is answered.
+fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, response: *Response, entry: *Entry, pass: *guard.Pass, body: []const u8) anyerror!void {
+    if (!entry.belongsTo(pass.principal)) return refuse(io, response, .not_found, null, .invalid_request, no_session);
     const session = &entry.session;
     var fault: wire.Diagnostics = .{};
     const elements = wire.decodeBatch(arena, body, .{ .diagnostics = &fault, .limits = e.server.jsonLimits() }) catch |err| switch (err) {
         error.OutOfMemory => return err,
         error.Malformed, error.Invalid => return refuse(io, response, .bad_request, fault.id, fault.code, fault.reason),
     };
-    var checked = false;
-    for (elements) |element| {
-        // One refused by its bytes is held to the access as a request
-        // without a message, unless another in the batch was.
-        const message: ?wire.Message = if (element.read == .message) element.read.message else if (checked) continue else null;
-        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, message) orelse return;
-        if (!entry.belongsTo(admitted.principal)) return refuse(io, response, .not_found, null, .invalid_request, no_session);
-        checked = true;
-    }
+    // One refused by its bytes is no message, and needs nothing.
+    for (elements) |element| if (element.read == .message) {
+        if (!try guard.granted(pass, io, arena, response, element.read.message)) return;
+    };
     if (request.headers.get(headers.protocol_version)) |version| {
         if (!std.mem.eql(u8, version, session.revision(io).text()))
             return refuse(io, response, .bad_request, null, .invalid_request, "MCP-Protocol-Version is not the session's version");

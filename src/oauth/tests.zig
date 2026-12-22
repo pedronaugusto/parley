@@ -500,11 +500,15 @@ fn dpopRound(nonces: bool) !void {
     provider.dpop = if (nonces) .nonce else .proof;
     var web: uplink.Client = .init(gpa, .{});
     defer web.deinit(io);
+    // A proof is taken once: a request's is checked once, whatever scopes
+    // its message needs.
+    var replay: clearance.jwt.MemoryReplay = try .init(gpa, 64);
+    defer replay.deinit();
     var mcp: Guarded = undefined;
     try mcp.start(gpa, io, &web, provider.base);
     defer mcp.stop(io);
     // Set before the first request, so the server's tasks see it.
-    mcp.verifier.dpop = .{ .algorithms = &.{.eddsa}, .nonce = if (nonces) "rs-nonce" else null };
+    mcp.verifier.dpop = .{ .algorithms = &.{.eddsa}, .replay = &replay.replay, .nonce = if (nonces) "rs-nonce" else null };
 
     var private = try clearance.jwk.PrivateKey.parse(gpa, dpop_jwk, .{});
     defer private.deinit();
@@ -547,7 +551,7 @@ test "a resource that challenges with DPoP alone (RFC 9449 §7.1) is answered: t
     var mcp: Guarded = undefined;
     try mcp.start(gpa, io, &web, provider.base);
     defer mcp.stop(io);
-    mcp.verifier.dpop = .{ .algorithms = &.{.eddsa} };
+    mcp.verifier.dpop = .{ .algorithms = &.{.eddsa}, .replay = null };
 
     var private = try clearance.jwk.PrivateKey.parse(gpa, dpop_jwk, .{});
     defer private.deinit();

@@ -129,9 +129,12 @@ is refused under its request's id, where that is short enough to keep, and the n
 answered (one that waits for its client's input as refused it) and the streams
 ended.
 
-**Streamable HTTP.** One endpoint, POST. A request's `Host` and `Origin` must
-be this machine's (or listed): a page another site serves cannot reach a local
-server. `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` are held to the
+**Streamable HTTP.** One endpoint, POST. A request's `Host` must be this
+machine's, or one `Options.hosts` names (any host is served only where `.any`
+is written), and its `Origin` this machine's where its hosts are, or listed: a
+page another site serves cannot reach a local server. An `Access` lets a
+request in before its body is read, once; what it returns, a `Pass`, names the
+principal, and is asked what each message needs beyond that. `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` are held to the
 body (`-32020`, a 400), `Mcp-Name` read through the Base64 sentinel. An answer
 is JSON, or an event stream once the request has something to say before its
 result; a `subscriptions/listen` stream, and a session's, is kept open by a
@@ -197,6 +200,7 @@ what the refresh starts from. A server that changes is a
 new start: nothing the old one issued goes to it. `parley.oauth.Guard` is a
 server's side, an endpoint's `access`: every request held to a bearer token
 for this resource (a JWT checked against the authorization server's keys, or
-introspection) with the scopes it needs, a 401 or 403 naming where the
+introspection), checked once and before the body is read, with the scopes its
+message needs, a 401 or 403 naming where the
 resource's metadata is, which `ResourceMetadata` serves. The OAuth itself is
 clearance's.

@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- parley is on strand 0.18, strand-schema 0.2, conduit 0.13 and uplink 0.13: a program that uses one of them beside parley moves to it, and gives `uplink.Server.init` its handler before the options.
+- parley is on strand 0.18, strand-schema 0.2, conduit 0.13, uplink 0.13 and clearance 0.7: a program that uses one of them beside parley moves to it, and gives `uplink.Server.init` its handler before the options.
 - `wire` is strand's `jsonrpc` with what is MCP's own beside it. `wire.writeRequest`, `wire.writeNotification`, `wire.writeResult` and `wire.writeFailure` take the message as `wire.decode` gives it, then `wire.WriteOptions`, which `wire.beginResult` takes too: `wire.writeResult(w, .{ .id = id, .result = result }, .{})`.
 - `wire.Fault` is `wire.Diagnostics`, and `wire.DecodeOptions.fault` is `diagnostics`. `wire.DecodeOptions.limits` has strand's default limits: give it `wire.limitsFor` the message limit.
 - `wire.Code.header_mismatch`, `missing_required_client_capability`, `unsupported_protocol_version` and `resource_not_found` are constants of `wire` (`wire.header_mismatch`), compared with `==`.
@@ -19,15 +19,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stdio.serve` takes the allocator before the `Io`: `serve(gpa, io, &server, in, out, .{})`.
 - `stdio.Channel.start` and the field `client` are gone: the first request starts the reading of the server's output for the client that makes it, and is `ConcurrencyUnavailable` where the `Io` has no task to read on. A notification sent first starts none.
 - `stdio.Channel.end` takes how long it waits for a message being written, and returns false where one still is; `endWithin` is gone.
+- `http.Endpoint.Options.hosts` and `http.SseEndpoint.Options.hosts` are an `http.Hosts`, and the option `loopback` is gone: `.loopback` (the default), `.{ .named = &.{"mcp.example"} }`, `.{ .loopback_and = &.{...} }` or `.any`, which serves whatever host a request names. An empty list serves none: write `.any` where `loopback = false` stood alone. An `Origin` of this machine's is served where its hosts are.
+- `http.Access` lets a request in before its body is read: `admitFn(access, io, arena, request)` returns an `http.Admission`, `.admitted` with an `http.Pass` on `arena` or `.refused`. What a message needs is asked of the pass, `Pass.needsFn(pass, arena, message)`, once for each message, each of a batch. `Access.checkFn`, `Access.check` and `Endpoint.Verdict` are gone.
 
 ### Added
 
 - `Server.addToolFor`, `addPromptFor`, `addResourceFor` and `addTemplateFor` take a context the handler is given at every call: `addToolFor(io, .{ .name = "add" }, &counter, Counter.add)`, where `Counter.add` is `fn (*Counter, *Call, Args) E!Out`. The context outlives the entry.
 - `Server.removeTemplate` removes a resource template, as `removeResource` removes a resource.
 - `ToolSpec.listed = false` adds a tool that is called by its name and is in no list.
+- `parley.http` names `Hosts`, `Access`, `Admission`, `Pass`, `Refusal`, and `uplink`, the library its signatures take.
 
 ### Changed
 
+- A request without credentials is answered 401 whatever its body or method: an access is asked before either is looked at, by `http.Endpoint` and `http.SseEndpoint` alike. A POST to another principal's HTTP+SSE session is a 404 before its body is read.
+- `oauth.Guard` checks a request's token once, and holds the scopes each message needs to what it granted. An element of a batch that is no message needs no scope.
 - The last page of a list a `Server.Filter` shapes has no `nextCursor`, where what is left of the list is hidden.
 - `stdio.serve` refuses a message longer than it reads under the request's own id, where it is a string or an integer of at most 128 bytes, and under null otherwise.
 - A batch where one message is taken is refused with `a batch, where one message was asked for`.

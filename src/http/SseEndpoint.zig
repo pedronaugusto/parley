@@ -39,17 +39,15 @@ handling: uplink.server.Handler = .{ .handleFn = handled },
 sessions: aegis.BlockingGuarded(std.ArrayList(*Session)) = .init(.empty),
 
 pub const Options = struct {
-    /// As `Endpoint.Options.loopback`.
-    loopback: bool = true,
     /// As `Endpoint.Options.hosts`.
-    hosts: []const []const u8 = &.{},
+    hosts: guard.Hosts = .loopback,
     /// As `Endpoint.Options.origins`.
     origins: []const []const u8 = &.{},
     /// How often a quiet stream is kept open with a comment, and how soon
     /// a client gone from one is noticed.
     keep_alive: Io.Duration = .fromSeconds(15),
-    /// As `Endpoint.Options.access`: the GET is held to it, and each message
-    /// POSTed. Outlives the endpoint.
+    /// As `Endpoint.Options.access`: the GET and each POST are let in by it,
+    /// and each message POSTed has what it needs. Outlives the endpoint.
     access: ?*guard.Access = null,
     /// Sessions open at once: a GET past it is refused (503), as each holds
     /// a stream.
@@ -146,25 +144,23 @@ const Session = struct {
     }
 };
 
-fn served(e: *const SseEndpoint) guard.Served {
-    return .{ .loopback = e.options.loopback, .hosts = e.options.hosts, .origins = e.options.origins };
-}
-
 fn handle(e: *SseEndpoint, io: Io, request: *Request, response: *Response) anyerror!void {
     var arena_state: std.heap.ArenaAllocator = .init(e.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    if (!guard.served(e.served(), request))
+    if (!guard.served(e.options.hosts, e.options.origins, request))
         return refuse(io, response, .forbidden, null, .invalid_request, guard.not_served);
+    // Before the body is read, and whatever the request is.
+    const pass = try guard.admitted(e.options.access, io, arena, request, response) orelse return;
     if (std.mem.eql(u8, request.method.name, "GET")) {
-        const admitted = try guard.checkAccess(e.options.access, io, arena, request, response, null) orelse return;
+        if (!try guard.granted(pass, io, arena, response, null)) return;
         const accept = request.headers.get("Accept") orelse "";
         if (std.mem.find(u8, accept, "text/event-stream") == null and std.mem.find(u8, accept, "*/*") == null)
             return refuse(io, response, .not_acceptable, null, .invalid_request, "Accept must list text/event-stream");
-        return e.open(io, request, response, admitted.principal);
+        return e.open(io, request, response, pass.principal);
     }
-    if (std.mem.eql(u8, request.method.name, "POST")) return e.post(io, arena, request, response);
+    if (std.mem.eql(u8, request.method.name, "POST")) return e.post(io, arena, request, response, pass);
     try response.header("Allow", "GET, POST");
     return refuse(io, response, .method_not_allowed, null, .invalid_request, "The HTTP+SSE endpoint takes GET for a session's stream and POST for its messages");
 }
@@ -252,8 +248,9 @@ fn announce(io: Io, request: *Request, response: *Response, session: *Session) a
 /// Why a POST naming no session of its sender's is refused.
 const no_session = "Session not found: open a stream again";
 
-/// POST: a message for the session it names, answered on its stream.
-fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: *Response) anyerror!void {
+/// POST: a message for the session it names, which `pass`'s principal opened,
+/// answered on its stream.
+fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: *Response, pass: *guard.Pass) anyerror!void {
     const id = sessionOf(request.query) orelse
         return refuse(io, response, .bad_request, null, .invalid_request, "A POST names its session: the endpoint event's sessionId");
     if (!guard.isJson(request.headers.get("Content-Type")))
@@ -261,6 +258,9 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
     const session = e.lookup(io, id) orelse
         return refuse(io, response, .not_found, null, .invalid_request, no_session);
     defer e.release(session);
+    // Another's session is not told apart from none.
+    if (!guard.samePrincipal(session.principal, pass.principal))
+        return refuse(io, response, .not_found, null, .invalid_request, no_session);
     // The server's message limit bounds the body, read onto `gpa`: the
     // connection keeps it while it is answered.
     const body = request.collect(e.gpa, io, .limited(e.server.options.limits.message.raw())) catch |err| switch (err) {
@@ -271,11 +271,9 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
         // This request's until the connection takes it, whatever stops it
         // before: a refusal that cannot be written among them.
         errdefer e.gpa.free(body);
-        if (e.options.access != null) {
-            if (!try e.admitsBody(io, arena, request, response, session, body)) {
-                e.gpa.free(body);
-                return;
-            }
+        if (!try e.grantsBody(io, arena, response, pass, body)) {
+            e.gpa.free(body);
+            return;
         }
         _ = try session.opened.wait(io);
     }
@@ -289,39 +287,29 @@ fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: 
     return response.end(io);
 }
 
-/// Whether each message `body` holds passes the endpoint's access, from the
-/// principal who opened `session`; a refusal is written. A body that does
-/// not decode is held to the access as a request without a message, and is
-/// then the connection's to refuse, on the stream, as any other.
-fn admitsBody(e: *SseEndpoint, io: Io, arena: Allocator, request: *const Request, response: *Response, session: *const Session, body: []const u8) anyerror!bool {
+/// Whether `pass` has what each message `body` holds needs; a refusal is
+/// written. A body that does not decode holds none, and is the connection's to
+/// refuse, on the stream.
+fn grantsBody(e: *SseEndpoint, io: Io, arena: Allocator, response: *Response, pass: *guard.Pass, body: []const u8) anyerror!bool {
+    // The connection decodes it again, as it keeps it: decoded here only
+    // where something is asked of it.
+    if (pass.needsFn == null) return true;
     const limits = e.server.jsonLimits();
     if (wire.isBatch(body)) {
         const elements = wire.decodeBatch(arena, body, .{ .limits = limits }) catch |err| switch (err) {
             error.OutOfMemory => return err,
-            error.Malformed, error.Invalid => return e.admits(io, arena, request, response, session, null),
+            error.Malformed, error.Invalid => return true,
         };
-        var checked = false;
         for (elements) |element| if (element.read == .message) {
-            if (!try e.admits(io, arena, request, response, session, element.read.message)) return false;
-            checked = true;
+            if (!try guard.granted(pass, io, arena, response, element.read.message)) return false;
         };
-        return checked or try e.admits(io, arena, request, response, session, null);
+        return true;
     }
     const message = wire.decode(arena, body, .{ .limits = limits }) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        error.Malformed, error.Invalid => return e.admits(io, arena, request, response, session, null),
+        error.Malformed, error.Invalid => return true,
     };
-    return e.admits(io, arena, request, response, session, message);
-}
-
-/// Whether `request`, holding `message`, passes the endpoint's access, from
-/// the principal who opened `session`; a refusal is written.
-fn admits(e: *SseEndpoint, io: Io, arena: Allocator, request: *const Request, response: *Response, session: *const Session, message: ?wire.Message) anyerror!bool {
-    const sender = try guard.checkAccess(e.options.access, io, arena, request, response, message) orelse return false;
-    if (guard.samePrincipal(session.principal, sender.principal)) return true;
-    // Another's session is not told apart from none.
-    try refuse(io, response, .not_found, null, .invalid_request, no_session);
-    return false;
+    return guard.granted(pass, io, arena, response, message);
 }
 
 /// The session a query names.
