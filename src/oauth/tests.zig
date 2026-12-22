@@ -59,7 +59,7 @@ const Provider = struct {
         p.* = .{ .gpa = testing.allocator, .http = undefined, .listener = undefined, .serving = undefined };
         p.listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
         p.base = try std.mem.print(&p.base_buffer, "http://127.0.0.1:{d}", .{p.listener.socket.address.getPort()});
-        p.http = .init(testing.allocator, .{}, &p.handling);
+        p.http = .init(testing.allocator, &p.handling, .{});
         p.serving = io.concurrent(uplink.Server.serve, .{ &p.http, io, &p.listener }) catch return error.SkipZigTest;
     }
 
@@ -358,7 +358,7 @@ const Guarded = struct {
         errdefer g.router.deinit();
         try g.router.add("/mcp", g.endpoint.handler());
         try g.router.add(g.location[std.mem.find(u8, g.location, "/.well-known").?..], g.metadata.handler());
-        g.server = .init(gpa, .{}, g.router.handler());
+        g.server = .init(gpa, g.router.handler(), .{});
         errdefer g.server.deinit(io);
         g.serving = io.concurrent(uplink.Server.serve, .{ &g.server, io, &g.listener }) catch return error.SkipZigTest;
     }

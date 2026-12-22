@@ -77,7 +77,7 @@ const Harness = struct {
         try h.router.add("/mcp", h.endpoint.handler());
         h.sse = .init(testing.allocator, &h.core, .{ .keep_alive = serving.sse_keep_alive });
         try h.router.add("/sse", h.sse.handler());
-        h.http = .init(testing.allocator, .{}, h.router.handler());
+        h.http = .init(testing.allocator, h.router.handler(), .{});
         h.listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
         h.port = h.listener.socket.address.getPort();
         h.serving = try io.concurrent(uplink.Server.serve, .{ &h.http, serving.io orelse io, &h.listener });
@@ -332,7 +332,7 @@ const Scripted = struct {
         s.ready = .init(false);
         s.called = .init(0);
         s.reopened = .init(0);
-        s.http = .init(testing.allocator, .{}, &s.handler);
+        s.http = .init(testing.allocator, &s.handler, .{});
         s.listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
         s.serving = try io.concurrent(uplink.Server.serve, .{ &s.http, io, &s.listener });
         s.web = .init(testing.allocator, .{});

@@ -532,7 +532,7 @@ pub fn main(init: std.process.Init) !void {
     var router: uplink.server.Router = .init(gpa);
     defer router.deinit();
     try router.add("/mcp", endpoint.handler());
-    var web: uplink.Server = .init(gpa, .{}, router.handler());
+    var web: uplink.Server = .init(gpa, router.handler(), .{});
     defer web.deinit(io);
     var listener = try (try Io.net.IpAddress.parse("127.0.0.1", port)).listen(io, .{ .reuse_address = true });
     defer listener.deinit(io);

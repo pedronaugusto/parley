@@ -125,7 +125,7 @@ defer endpoint.deinit();
 var router: uplink.server.Router = .init(gpa);
 defer router.deinit();
 try router.add("/mcp", endpoint.handler());
-var web: uplink.Server = .init(gpa, .{}, router.handler());
+var web: uplink.Server = .init(gpa, router.handler(), .{});
 defer web.deinit(io);
 var listener = try (try std.Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
 defer listener.deinit(io);

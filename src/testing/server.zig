@@ -87,7 +87,6 @@ pub fn main(init: std.process.Init) !void {
     defer init.gpa.destroy(runtime);
     try runtime.init(init.gpa, .{ .environ = init.minimal.environ, .report_after = null });
     defer runtime.deinit();
-    try runtime.start();
     try serve(init.gpa, runtime.io(), arguments);
 }
 
@@ -117,7 +116,7 @@ fn serve(gpa: std.mem.Allocator, io: Io, arguments: Arguments) !void {
         var sse: http.SseEndpoint = .init(gpa, &server, .{});
         defer sse.deinit();
         try router.add("/sse", sse.handler());
-        var web: uplink.Server = .init(gpa, .{}, router.handler());
+        var web: uplink.Server = .init(gpa, router.handler(), .{});
         defer web.deinit(io);
         var listener = try (try Io.net.IpAddress.parse("127.0.0.1", port)).listen(io, .{ .reuse_address = true });
         defer listener.deinit(io);
