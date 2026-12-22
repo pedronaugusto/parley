@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Pins uplink 0.12.1, clearance 0.6.0 and strand-schema 0.1.2.
+
 ### Fixed
 
 - The state a handler keeps across rounds is bound to the call's arguments too, however the client spells them: a retry with others is `-32602`. State sealed before the upgrade no longer opens. `parley.state.Binding` gains `arguments`, which `parley.state.digest` makes.
