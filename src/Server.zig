@@ -158,7 +158,9 @@ const Lists = struct {
 pub const Filter = struct {
     /// Whether the request may see and use the item of `list` named `name`
     /// (a tool or prompt name, a resource URI or template). A list a filter
-    /// shapes is private to its caller.
+    /// shapes is private to its caller. A URI to read or to watch is asked
+    /// about as what answers it: the resource, else the first template it
+    /// matches; one that is neither, as a resource.
     admitFn: *const fn (f: *Filter, request: *const Context, which: List, name: []const u8) bool,
 
     pub fn admit(f: *Filter, request: *const Context, which: List, name: []const u8) bool {
@@ -918,6 +920,18 @@ fn discover(s: *Server, io: Io, arena: Allocator, context: *const Context) Build
 fn admitted(s: *const Server, context: *const Context, which: List, name: []const u8) bool {
     const f = s.options.filter orelse return true;
     return f.admit(context, which, name);
+}
+
+/// Whether the filter lets the request read `uri`, and so hear that it
+/// changed.
+pub fn mayRead(s: *Server, io: Io, context: *const Context, uri: []const u8) Io.Cancelable!bool {
+    if (s.options.filter == null) return true;
+    var held = try s.lists.acquire(io);
+    defer held.deinit(io);
+    const l = held.value();
+    for (l.resources.items) |res| if (std.mem.eql(u8, res.uri, uri)) return s.admitted(context, .resources, uri);
+    for (l.templates.items) |t| if (matches(t.uri_template, uri)) return s.admitted(context, .templates, t.uri_template);
+    return s.admitted(context, .resources, uri);
 }
 
 fn parseParams(s: *const Server, comptime T: type, arena: Allocator, params: ?[]const u8) Allocator.Error!?T {
@@ -1792,6 +1806,11 @@ fn has(object: []const u8, name: []const u8, limits: strand.core.Limits) bool {
 fn complete(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
     const completer = s.completer orelse return failure(.method_not_found, "Method not found");
     const p = try s.parseParams(types.CompleteParams, arena, request.params) orelse return failure(.invalid_params, "params are not what the schema says");
+    const admits = switch (p.ref) {
+        .prompt => |prompt| s.admitted(context, .prompts, prompt.name),
+        .resource => |resource| try s.mayRead(io, context, resource.uri),
+    };
+    if (!admits) return failure(.invalid_params, "nothing to complete there");
     var call = s.newCall(io, arena, request, context, sink, .{ .responses = null, .state = null });
     const completion: types.Completion = completer.complete(&call, p) catch |err| switch (err) {
         error.NotFound => return failure(.invalid_params, "nothing to complete there"),
@@ -1832,12 +1851,17 @@ fn listen(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: 
         agreed.resources_list_changed = true;
     }
     if (p.notifications.resource_subscriptions) |uris| if (caps.resources != null) {
-        for (uris) |uri| listener.watch(io, s.gpa, .resource, uri, s.options.limits.watched) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.Canceled => return error.Canceled,
-            error.TooMany => return failure(.invalid_params, "more resources than one stream may watch"),
-        };
-        agreed.resource_subscriptions = uris;
+        var held: std.ArrayList([]const u8) = .empty;
+        for (uris) |uri| {
+            if (!try s.mayRead(io, context, uri)) continue;
+            listener.watch(io, s.gpa, .resource, uri, s.options.limits.watched) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+                error.TooMany => return failure(.invalid_params, "more resources than one stream may watch"),
+            };
+            try held.append(arena, uri);
+        }
+        agreed.resource_subscriptions = held.items;
     };
     if (p.notifications.task_ids) |ids| if (s.task_table) |*table| {
         // Task statuses go only to a client that declared the extension

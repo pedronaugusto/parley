@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Server.Filter` is asked about every URI a client watches, as `resources/read` asks: one it hides is left out of what `subscriptions/listen` acknowledges, and a session's `resources/subscribe` answers it as not found. A completion for a prompt or resource it hides has nothing to complete. `Server.mayRead` asks it.
 - `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments, which they leaked.
 - `Server.Options.logging = false` sends no log line, whatever level a request or a session asks for; a session's `logging/setLevel` is then a method the server does not have.
 - What a handler gives that JSON cannot hold (text that is not UTF-8, a `Raw` that does not read), and a task's answer past the message limit, are internal errors that say so, where they were said to be out of memory. A log line or progress message that cannot be written fails its call `HandlerFailed`.

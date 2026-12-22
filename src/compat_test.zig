@@ -302,6 +302,54 @@ test "a server that does no logging sends no log line, and has no level to set" 
     }
 }
 
+/// A filter that hides every name that begins with `secret`.
+const Hides = struct {
+    filter: parley.Server.Filter = .{ .admitFn = admit },
+
+    fn admit(_: *parley.Server.Filter, _: *const parley.Context, _: parley.Server.List, name: []const u8) bool {
+        return !std.mem.startsWith(u8, name, "secret");
+    }
+};
+
+fn completeAny(_: *parley.Server.Completer, _: *Call, _: parley.types.CompleteParams) Call.Error!parley.types.Completion {
+    return .{ .values = &.{"found"} };
+}
+
+fn readNothing(_: *parley.ReadHandler, _: *Call, _: []const u8) Call.Error!parley.ReadResult {
+    return error.NotFound;
+}
+
+test "what the filter hides is not watched and completes nothing, over a session" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    var hides: Hides = .{};
+    server.options.filter = &hides.filter;
+    var completer: parley.Server.Completer = .{ .completeFn = completeAny };
+    server.setCompleter(&completer);
+    var reader: parley.ReadHandler = .{ .readFn = readNothing };
+    try server.addTemplate(io, .{ .uri_template = "secret-{id}://plan", .name = "plans" }, &reader);
+    const input =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}
+        \\{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"secret://plan"}}
+        \\{"jsonrpc":"2.0","id":3,"method":"resources/subscribe","params":{"uri":"secret-1://plan"}}
+        \\{"jsonrpc":"2.0","id":4,"method":"resources/subscribe","params":{"uri":"open://plan"}}
+        \\{"jsonrpc":"2.0","id":5,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"secret"},"argument":{"name":"a","value":""}}}
+        \\{"jsonrpc":"2.0","id":6,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"secret-{id}://plan"},"argument":{"name":"id","value":""}}}
+        \\{"jsonrpc":"2.0","id":7,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"open"},"argument":{"name":"a","value":""}}}
+        \\
+    ;
+    var in: std.Io.Reader = .fixed(input);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try stdio.serve(io, testing.allocator, &server, .causeless(&in), .causeless(&out.writer), .{});
+    const lines = out.written();
+    for ([_][2][]const u8{
+        .{ "\"id\":2,", "\"code\":-32002" }, .{ "\"id\":3,", "\"code\":-32002" }, .{ "\"id\":4,", "\"result\":{}" },
+        .{ "\"id\":5,", "\"code\":-32602" }, .{ "\"id\":6,", "\"code\":-32602" }, .{ "\"id\":7,", "\"found\"" },
+    }) |case| try expectContains(answerTo(lines, case[0]).?, case[1]);
+}
+
 /// Asks the user to open two pages.
 fn authorize(call: *Call) Call.Error!parley.ToolResult {
     const first = try call.elicit("first", .{ .url = .{ .message = "Sign in", .url = "https://example.com/a" } });

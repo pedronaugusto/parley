@@ -137,20 +137,7 @@ pub const Session = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.Malformed => return failure(.invalid_params, "params or _meta are not what the schema says"),
         };
-        const context: Context = blk: {
-            var guard = s.held.acquireUncancelable(io);
-            defer guard.deinit(io);
-            const h = guard.value();
-            break :blk .{
-                .revision = h.revision,
-                .client = h.client,
-                .client_info = h.client_info,
-                .log_level = s.server.logLevel(h.log_level),
-                .progress_token = m.progress_token,
-                .meta = m.raw,
-                .principal = s.principal,
-            };
-        };
+        const context = s.contextOf(io, m);
         var current = request;
         var rounds: u8 = 0;
         while (true) {
@@ -169,6 +156,23 @@ pub const Session = struct {
             };
             current.params = try withInput(arena, s.server.jsonLimits(), current.params, responses, ir.state);
         }
+    }
+
+    /// What a request with the `_meta` `m` is answered in: what the
+    /// handshake gave, and its own.
+    fn contextOf(s: *Session, io: Io, m: meta.Meta) Context {
+        var guard = s.held.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const h = guard.value();
+        return .{
+            .revision = h.revision,
+            .client = h.client,
+            .client_info = h.client_info,
+            .log_level = s.server.logLevel(h.log_level),
+            .progress_token = m.progress_token,
+            .meta = m.raw,
+            .principal = s.principal,
+        };
     }
 
     /// An answer from the client to one of the server's requests.
@@ -309,6 +313,12 @@ pub const Session = struct {
             else => return failure(.invalid_params, "uri is missing"),
         };
         if (on) {
+            const m = meta.read(arena, request.params, s.server.jsonLimits()) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Malformed => return failure(.invalid_params, "params or _meta are not what the schema says"),
+            };
+            const context = s.contextOf(io, m);
+            if (!try s.server.mayRead(io, &context, p.uri)) return failure(.resource_not_found, "Resource not found");
             s.listener.watch(io, s.gpa, .resource, p.uri, s.server.options.limits.watched) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Canceled => return error.Canceled,

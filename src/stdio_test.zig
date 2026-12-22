@@ -219,6 +219,43 @@ test "a stream ends by its client's cancellation, and by the end of input, unans
     } else |err| return err;
 }
 
+fn hideSecret(_: *parley.Server.Filter, _: *const parley.Context, _: parley.Server.List, name: []const u8) bool {
+    return !std.mem.startsWith(u8, name, "secret:");
+}
+
+fn readNothing(_: *parley.ReadHandler, _: *Call, _: []const u8) Call.Error!parley.ReadResult {
+    return error.NotFound;
+}
+
+test "a stream watches the resources its filter lets it read, and hears of no other" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    var filter: parley.Server.Filter = .{ .admitFn = hideSecret };
+    server.options.filter = &filter;
+    var reader: parley.ReadHandler = .{ .readFn = readNothing };
+    try server.addResource(io, .{ .uri = "secret://plan", .name = "secret" }, &reader);
+    try server.addResource(io, .{ .uri = "open://plan", .name = "open" }, &reader);
+    var in_storage: [4096]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [4096]u8 = undefined;
+    var out_read: [4096]u8 = undefined;
+    var out_write: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_read, &out_write);
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"subscriptions/listen\",\"params\":{\"notifications\":{\"resourceSubscriptions\":[\"secret://plan\",\"open://plan\"]}," ++ meta ++ "}}\n");
+    try testing.expect(std.mem.find(u8, try readLine(&out), "\"resourceSubscriptions\":[\"open://plan\"]") != null);
+    server.resourceUpdated(io, "secret://plan");
+    server.resourceUpdated(io, "open://plan");
+    const updated = try readLine(&out);
+    try testing.expect(std.mem.find(u8, updated, "notifications/resources/updated") != null);
+    try testing.expect(std.mem.find(u8, updated, "open://plan") != null);
+    in.close();
+}
+
 test "a message past strand's defaults, within the message limit, is read and answered" {
     var server = try newServer(testing.io);
     defer server.deinit(testing.io);
