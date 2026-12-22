@@ -202,8 +202,7 @@ pub fn deinit(s: *Server, io: Io) void {
     for (l.resources.items) |r| s.freeEntry(r);
     for (l.templates.items) |t| s.freeEntry(t);
     for (l.prompts.items) |p| {
-        for (p.required) |r| s.gpa.free(r);
-        s.gpa.free(p.required);
+        freeNames(s.gpa, p.required);
         s.freeEntry(p);
     }
     l.tools.deinit(s.gpa);
@@ -375,14 +374,27 @@ fn addPromptWith(s: *Server, io: Io, spec: registry.PromptSpec, arguments: []con
     errdefer s.gpa.free(name);
     const listed = try registry.listPrompt(s.gpa, s.jsonLimits(), spec, arguments);
     errdefer s.gpa.free(listed);
-    var required: std.ArrayList([]const u8) = .empty;
-    errdefer {
-        for (required.items) |r| s.gpa.free(r);
-        required.deinit(s.gpa);
-    }
-    for (arguments) |a| if (a.required orelse false) try required.append(s.gpa, try s.gpa.dupe(u8, a.name));
-    prompt.* = .{ .name = name, .listed = listed, .required = try required.toOwnedSlice(s.gpa), .handling = handling };
+    const required = try requiredNames(s.gpa, arguments);
+    errdefer freeNames(s.gpa, required);
+    prompt.* = .{ .name = name, .listed = listed, .required = required, .handling = handling };
     try s.insert(io, .prompts, prompt, name);
+}
+
+/// The names of the arguments a call must give, each on `gpa`.
+fn requiredNames(gpa: Allocator, arguments: []const types.PromptArgument) Allocator.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (names.items) |name| gpa.free(name);
+        names.deinit(gpa);
+    }
+    try names.ensureTotalCapacity(gpa, arguments.len);
+    for (arguments) |a| if (a.required orelse false) names.appendAssumeCapacity(try gpa.dupe(u8, a.name));
+    return try names.toOwnedSlice(gpa);
+}
+
+fn freeNames(gpa: Allocator, names: []const []const u8) void {
+    for (names) |name| gpa.free(name);
+    gpa.free(names);
 }
 
 /// Removes the prompt named `name`, as `removeTool` removes a tool: from
@@ -471,10 +483,7 @@ fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*con
 
 /// Frees an entry no list holds and no call runs.
 fn destroyEntry(s: *Server, comptime which: List, entry: anytype) void {
-    if (which == .prompts) {
-        for (entry.required) |r| s.gpa.free(r);
-        s.gpa.free(entry.required);
-    }
+    if (which == .prompts) freeNames(s.gpa, entry.required);
     s.freeEntry(entry);
 }
 

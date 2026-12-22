@@ -331,6 +331,26 @@ test "prompts: arguments from the handler's struct, a missing required one refus
     try expectContains(without, "Missing required argument: code");
 }
 
+test "a prompt that is not added keeps nothing: a duplicate, and one there is no memory for" {
+    const io = testing.io;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var s = try Server.init(failing.allocator(), io, .{ .info = .{ .name = "test", .version = "1" }, .validator = null });
+        defer s.deinit(io);
+        failing.fail_index = failing.alloc_index + index;
+        const added = s.addPrompt(io, .{ .name = "review" }, review);
+        failing.fail_index = std.math.maxInt(usize);
+        if (failing.has_induced_failure) {
+            try expect.failure(error.OutOfMemory, added);
+            continue;
+        }
+        try added;
+        try expect.failure(error.Duplicate, s.addPrompt(io, .{ .name = "review" }, review));
+        break;
+    }
+}
+
 test "what every 2026-07-28 request must carry, and versions not served" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

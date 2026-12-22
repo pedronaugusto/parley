@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Server.addPrompt` and `addDynamicPrompt` that fail (`Duplicate` among them) free the names of the prompt's required arguments, which they leaked.
 - `Server.Options.logging = false` sends no log line, whatever level a request or a session asks for; a session's `logging/setLevel` is then a method the server does not have.
 - What a handler gives that JSON cannot hold (text that is not UTF-8, a `Raw` that does not read), and a task's answer past the message limit, are internal errors that say so, where they were said to be out of memory. A log line or progress message that cannot be written fails its call `HandlerFailed`.
 - `Client.list` of `tools/list` that runs out of memory leaves the client whole, the tools' output schemas it had learned or the new ones; it could free a tool's name twice, and says `OutOfMemory` where it said `Protocol` or `Refused`.
