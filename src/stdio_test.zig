@@ -330,6 +330,29 @@ fn serveOn(io: std.Io, server: *parley.Server, in: *std.Io.Reader, out: *std.Io.
     return stdio.serve(io, testing.allocator, server, .causeless(in), .causeless(out), .{});
 }
 
+test "a message there is no memory to take is freed: a request, a session's first and a batch" {
+    var server = try newServer(testing.io);
+    defer server.deinit(testing.io);
+    // Every message on this task: what fails is the same each time.
+    var serial: Serial = .init(testing.io, 0);
+    const input =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}
+        \\{"jsonrpc":"2.0","id":2,"method":"ping"}
+        \\[{"jsonrpc":"2.0","id":3,"method":"ping"},{"jsonrpc":"1.0","id":4,"method":"ping"}]
+        \\
+    ;
+    var allowed: usize = 0;
+    while (true) : (allowed += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = allowed });
+        var in: std.Io.Reader = .fixed(input);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        stdio.serve(serial.io(), failing.allocator(), &server, .causeless(&in), .causeless(&out.writer), .{}) catch |err| try expect.equal(error.OutOfMemory, err);
+        try expect.equal(failing.allocated_bytes, failing.freed_bytes);
+        if (!failing.has_induced_failure) break;
+    }
+}
+
 test "a request answered on serve's own task, canceled there, ends serve Canceled, unanswered" {
     var server = try newServer(testing.io);
     defer server.deinit(testing.io);

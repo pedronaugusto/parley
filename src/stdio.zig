@@ -345,14 +345,21 @@ pub const Connection = struct {
             .request => |request| {
                 job.request = request;
                 if (std.mem.eql(u8, request.method, "initialize") and c.session == null and sessionEra(job)) {
-                    const session = try c.gpa.create(compat.Session);
+                    const session = c.gpa.create(compat.Session) catch |err| {
+                        job.destroy();
+                        return err;
+                    };
                     session.* = .init(c.gpa, c.server, c.options.session);
                     session.principal = c.principal;
                     c.session = session;
                 }
                 // Which era answers it is decided here, in reading order.
                 job.session = if (c.session) |session| (if (sessionEra(job)) session else null) else null;
-                if (!try c.admit(io, job)) {
+                const admitted = c.admit(io, job) catch |err| {
+                    job.destroy();
+                    return err;
+                };
+                if (!admitted) {
                     // The id the refusal names is the job's.
                     defer job.destroy();
                     return c.writeFailure(io, request.id, .internal_error, "the server is answering as many requests as it takes at once");
@@ -407,7 +414,10 @@ pub const Connection = struct {
         };
         // The batch holds the line its messages point into until its last
         // answer is written.
-        const batch = try c.gpa.create(Batch);
+        const batch = c.gpa.create(Batch) catch |err| {
+            job.destroy();
+            return err;
+        };
         batch.* = .{ .conn = c, .source = job };
         const taken = c.takeBatch(io, batch, session, elements);
         // The reader's hold: let go whatever came of the elements.
@@ -437,7 +447,11 @@ pub const Connection = struct {
                     member.request = request;
                     member.session = session;
                     member.batch = batch;
-                    if (!try c.admit(io, member)) {
+                    const admitted = c.admit(io, member) catch |err| {
+                        member.destroy();
+                        return err;
+                    };
+                    if (!admitted) {
                         member.destroy();
                         try batch.addFailure(io, request.id, .internal_error, "the server is answering as many requests as it takes at once");
                         continue;
