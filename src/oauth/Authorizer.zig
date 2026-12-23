@@ -21,10 +21,10 @@
 //! and the user signs in.
 //!
 //! A refresh token sent is spent, and the server's answer holds the next
-//! one, so nothing loses that answer: a cancel that lands once the token is
-//! sent waits until the new tokens are in use and saved (`Options.exchange`
-//! bounds it), and new tokens the store fails to save stay in use, with the
-//! store's error in `failure`.
+//! one, so neither a cancel nor the store loses that answer: a cancel that
+//! lands once the token is sent waits until the new tokens are in use and
+//! saved (`Options.exchange` bounds the wait for the server), and new tokens
+//! the store fails to save stay in use, with the store's error in `failure`.
 //!
 //! The grant (`Options.grant`): the user signing in (the authorization code
 //! flow), the client on its own behalf (client credentials), MCP's
@@ -76,12 +76,21 @@ pub const Options = struct {
     /// How long a refresh may take from its request to its answer, and so
     /// how long a cancel waits for it, beside the store's own time. A
     /// negative one is zero. `fetch`'s timeout ends a refresh sooner, never
-    /// later. One ended so is `TimedOut`, and the tokens stay as they were.
+    /// later.
+    ///
+    /// One ended so is `TimedOut`, and the tokens stay as they were. Nobody
+    /// knows then whether the server took the refresh token: the next refusal
+    /// sends it again, and a server that did take it may refuse it, which
+    /// costs a sign-in.
     ///
     /// Null is no limit of its own: `fetch`'s timeout alone ends a refresh,
     /// and with none there a cancel waits for as long as the server takes.
     /// It is for an `Io` with no task to spare, which cannot keep a timeout
     /// and refuses a refresh that has one with `ConcurrencyUnavailable`.
+    ///
+    /// A name looked up by a libc that cannot be interrupted
+    /// (`std.Io.Threaded` on macOS) is waited for past the limit, with
+    /// nothing sent.
     exchange: ?Io.Duration = .fromSeconds(30),
     /// Ask for tokens bound to this key (RFC 9449): every token request and
     /// every request a bound token goes on carries a proof of it, and a nonce
