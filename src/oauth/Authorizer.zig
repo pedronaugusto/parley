@@ -24,7 +24,8 @@
 //! one, so neither a cancel nor the store loses that answer: a cancel that
 //! lands once the token is sent waits until the new tokens are in use and
 //! saved (`Options.exchange` bounds the wait for the server), and new tokens
-//! the store fails to save stay in use, with the store's error in `failure`.
+//! the store fails to save stay in use and are saved again by later requests
+//! (`Options.store`), with the store's error in `failure` until they are.
 //!
 //! The grant (`Options.grant`): the user signing in (the authorization code
 //! flow), the client on its own behalf (client credentials), MCP's
@@ -68,9 +69,16 @@ pub const Options = struct {
     /// Clients registered beforehand, each with its authorization server.
     registered: []const Credentials = &.{},
     /// Where tokens are kept between runs, by the server and resource;
-    /// null: in this process's memory. Outlives the authorizer. Tokens it
-    /// fails to save stay in use, and `failure` gives its error; the next
-    /// renewal saves its own.
+    /// null: in this process's memory. Outlives the authorizer.
+    ///
+    /// Tokens it fails to save stay in use, and `failure` gives its error
+    /// until they are saved: by the next request, before it is sent, or else
+    /// by the first one 30 seconds or more after the last such try ended. A
+    /// store that keeps failing is so asked by requests at most once in 30
+    /// seconds, for one load and one save, beside the save of each renewal.
+    /// That request, and those that begin meanwhile, wait for as long as the
+    /// store takes; no other does. What another program saved in their place
+    /// stays, and ends the tries.
     store: ?*oauth.TokenStore = null,
     fetch: oauth.fetch.Options = .{},
     /// How long a refresh may take from its request to its answer, and so
@@ -217,9 +225,32 @@ const Held = struct {
     issuer: ?[]u8 = null,
     /// The client registered with it now, owned.
     registered: ?Registered = null,
-    /// Why the last refusal stood, or why the store did not save the tokens
-    /// in use; null once a renewal succeeds and is saved.
+    /// The store failed to save the tokens in use; null where it holds them,
+    /// or there are none.
+    unsaved: ?Unsaved = null,
+    /// Why the last refusal stood; null once a renewal succeeds.
     failure: ?anyerror = null,
+
+    /// The tokens in use are the store's, or no tokens are: nothing is left
+    /// to save.
+    fn settle(h: *Held) void {
+        if (h.unsaved) |*unsaved| if (unsaved.before) |*set| set.deinit();
+        h.unsaved = null;
+    }
+};
+
+/// What is known of a store that failed to save the tokens in use.
+const Unsaved = struct {
+    /// The store's error, of the last try.
+    failure: anyerror,
+    /// The set the store held before them; null: none.
+    before: ?TokenSet,
+    /// When a request tries again; null: the next one does.
+    again: ?Io.Clock.Timestamp = null,
+
+    /// From the end of one request's try to the next, as `Options.store`
+    /// says.
+    const interval: Io.Clock.Duration = .{ .raw = .fromSeconds(30), .clock = .awake };
 };
 
 /// A client registered with the server now, owned.
@@ -249,6 +280,7 @@ pub fn init(gpa: Allocator, web: *uplink.Client, resource: []const u8, options: 
 
 pub fn deinit(a: *Authorizer) void {
     const h = a.held.teardown();
+    h.settle();
     if (h.active) |*set| set.deinit();
     if (h.issuer) |i| a.gpa.free(i);
     if (h.registered) |*r| r.deinit(a.gpa);
@@ -257,12 +289,14 @@ pub fn deinit(a: *Authorizer) void {
 }
 
 /// Why the last refusal stood (a server that cannot be discovered, a
-/// sign-in refused), or why the store did not save the tokens now in use;
-/// null once a renewal succeeds and is saved.
+/// sign-in refused), or else why the store did not save the tokens now in
+/// use; null once a renewal succeeds and its tokens are saved.
 pub fn failure(a: *Authorizer, io: Io) ?anyerror {
     var held = a.held.acquireUncancelable(io);
     defer held.deinit(io);
-    return held.value().failure;
+    const h = held.value();
+    if (h.failure) |err| return err;
+    return if (h.unsaved) |unsaved| unsaved.failure else null;
 }
 
 /// The authorizer as the HTTP transport's `authorization`. The authorizer
@@ -281,6 +315,7 @@ fn credentials(auth: *http.Transport.Authorization, io: Io, arena: Allocator, me
     defer held.deinit(io);
     const h = held.value();
     const set = if (h.active) |*active| active else return null;
+    try a.saveAgain(h, io, arena);
     if (set.token_type != .dpop) return .{ .authorization = try std.mem.concat(arena, u8, &.{ "Bearer ", set.access_token }), .kept = h.kept };
     // A bound token goes with its proof or not at all: the server's refusal
     // then starts what would get another.
@@ -315,7 +350,7 @@ fn refused(auth: *http.Transport.Authorization, io: Io, sent: ?[]const u8, statu
     }
     var arena_state: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena_state.deinit();
-    const unsaved = a.renew(h, io, arena_state.allocator(), status, challenges) catch |err| switch (err) {
+    a.renew(h, io, arena_state.allocator(), status, challenges) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -324,7 +359,7 @@ fn refused(auth: *http.Transport.Authorization, io: Io, sent: ?[]const u8, statu
             return false;
         },
     };
-    h.failure = if (unsaved) |err| err else null;
+    h.failure = null;
     return true;
 }
 
@@ -350,9 +385,9 @@ const RenewError = oauth.DiscoverError || oauth.RefreshError || oauth.RegisterEr
 };
 
 /// New tokens, as MCP's authorization asks, for a request refused with
-/// `status` and `challenges`. They are in use once this returns: with the
-/// store's error where it did not save them, else null.
-fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challenges: []const []const u8) RenewError!?oauth.store.SaveError {
+/// `status` and `challenges`. They are in use once this returns, saved or
+/// not (`Held.unsaved`).
+fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challenges: []const []const u8) RenewError!void {
     // A resource that takes DPoP-bound tokens challenges with `DPoP` (RFC
     // 9449 §7.1), whose parameters are a Bearer challenge's and `algs`.
     const challenge = (try oauth.challenge.read(arena, challenges)) orelse
@@ -378,7 +413,7 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
     if (h.active == null) if (try a.store().load(a.gpa, io, key)) |kept| {
         h.active = kept;
         h.kept = true;
-        if (covers(kept.scope, challenge.scope) and !kept.expiresWithin(Io.Clock.real.now(io), .zero)) return null;
+        if (covers(kept.scope, challenge.scope) and !kept.expiresWithin(Io.Clock.real.now(io), .zero)) return;
     };
     const registered = try a.registeredWith(as);
     // Refused tokens that can be refreshed, and no more scope asked for:
@@ -386,7 +421,7 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
     // if it is refused.
     if (h.active) |*set| if (set.refresh_token != null and covers(set.scope, challenge.scope)) if (a.clientOfSet(h, set, registered)) |client| {
         switch (try a.refresh(h, io, key, as, client, set, resource)) {
-            .kept => |unsaved| return unsaved,
+            .kept => return,
             .refused => {},
         }
     };
@@ -408,10 +443,9 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
     }
 }
 
-const Refreshed = union(enum) {
-    /// New tokens are in use, with the store's error where it did not save
-    /// them.
-    kept: ?oauth.store.SaveError,
+const Refreshed = enum {
+    /// New tokens are in use.
+    kept,
     /// The server refused the refresh token.
     refused,
 };
@@ -426,10 +460,13 @@ fn refresh(a: *Authorizer, h: *Held, io: Io, key: []const u8, as: *const oauth.m
     defer _ = io.swapCancelProtection(protection);
     var bounded = a.options.fetch;
     bounded.timeout = a.deadline(io);
-    return switch (try oauth.refresh(a.gpa, io, a.web, as, client, set, .{ .resources = &.{resource}, .dpop = a.options.dpop, .fetch = bounded })) {
-        .tokens => |renewed| .{ .kept = a.keep(h, io, key, renewed) },
-        .refused => .refused,
-    };
+    switch (try oauth.refresh(a.gpa, io, a.web, as, client, set, .{ .resources = &.{resource}, .dpop = a.options.dpop, .fetch = bounded })) {
+        .tokens => |renewed| {
+            a.keep(h, io, key, renewed);
+            return .kept;
+        },
+        .refused => return .refused,
+    }
 }
 
 /// When a refresh that begins now is given up: `Options.exchange` from now,
@@ -493,26 +530,72 @@ fn enterpriseGrant(a: *Authorizer, io: Io, arena: Allocator, as: *const oauth.me
     return oauth.redeemIdJag(a.gpa, io, a.web, as, client, grant, resource, .{ .fetch = a.options.fetch, .dpop = a.options.dpop });
 }
 
-/// Takes `set`, new from the server, as the tokens in use, then saves it. The
-/// store's error leaves it in use and is returned; a cancel waits for the
-/// store.
-fn keep(a: *Authorizer, h: *Held, io: Io, key: []const u8, set: TokenSet) ?oauth.store.SaveError {
-    if (h.active) |*old| old.deinit();
+/// Takes `set`, new from the server, as the tokens in use, then saves it.
+/// Where the store fails to, they are in use all the same, and `saveAgain`'s
+/// to save. A cancel waits for the store.
+fn keep(a: *Authorizer, h: *Held, io: Io, key: []const u8, set: TokenSet) void {
+    var old = h.active;
     h.active = set;
     h.kept = false;
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
     a.store().save(io, key, &h.active.?) catch |err| {
         std.log.scoped(.parley_oauth).warn("new tokens are in use and not saved: {t}", .{err});
-        return err;
+        if (h.unsaved) |*unsaved| {
+            // The store holds what it held before `old`, and is asked again
+            // no sooner for a set it failed to save since.
+            unsaved.failure = err;
+            if (old) |*o| o.deinit();
+        } else h.unsaved = .{ .failure = err, .before = old };
+        return;
     };
-    return null;
+    if (old) |*o| o.deinit();
+    h.settle();
+}
+
+/// Saves the tokens in use where the store failed to and a request may try
+/// again. The store's error is kept for `failure`, and the next try waits
+/// `Unsaved.interval` from the end of this one, a canceled one too.
+fn saveAgain(a: *Authorizer, h: *Held, io: Io, arena: Allocator) (Allocator.Error || Io.Cancelable)!void {
+    const unsaved = if (h.unsaved) |*unsaved| unsaved else return;
+    if (unsaved.again) |again| if (Io.Clock.Timestamp.now(io, .awake).compare(.lt, again)) return;
+    const key = try a.storeKey(h, arena);
+    const saved = a.saveInPlaceOf(io, key, &h.active.?, if (unsaved.before) |*before| before else null);
+    unsaved.again = .fromNow(io, Unsaved.interval);
+    saved catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => {
+            std.log.scoped(.parley_oauth).warn("the tokens in use are still not saved: {t}", .{err});
+            unsaved.failure = err;
+            return;
+        },
+    };
+    h.settle();
+}
+
+/// Saves `set` where the store holds `before` or nothing. Another set there
+/// is one another program saved since, and stays.
+fn saveInPlaceOf(a: *Authorizer, io: Io, key: []const u8, set: *const TokenSet, before: ?*const TokenSet) (oauth.store.LoadError || oauth.store.SaveError)!void {
+    if (try a.store().load(a.gpa, io, key)) |found| {
+        var stored = found;
+        defer stored.deinit();
+        if (!sameTokens(&stored, before orelse return)) return;
+    }
+    try a.store().save(io, key, set);
+}
+
+/// Whether two sets hold one refresh token, or where neither has one, one
+/// access token.
+fn sameTokens(x: *const TokenSet, y: *const TokenSet) bool {
+    if (x.refresh_token) |refresh_token| return std.mem.eql(u8, refresh_token, y.refresh_token orelse return false);
+    return y.refresh_token == null and std.mem.eql(u8, x.access_token, y.access_token);
 }
 
 /// Forgets the server: its tokens, here and kept, and the client it
 /// registered.
 fn forgetServer(a: *Authorizer, h: *Held, io: Io, arena: Allocator) (Allocator.Error || Io.Cancelable)!void {
     try a.store().forget(io, try a.storeKey(h, arena));
+    h.settle();
     if (h.active) |*set| set.deinit();
     h.active = null;
     h.kept = false;

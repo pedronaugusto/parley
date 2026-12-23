@@ -206,8 +206,11 @@ that, the client registers and the user signs in. A refresh token sent is spent
 and its answer holds the next one, so from the request until the new tokens are
 in use and saved a cancel waits, `Options.exchange` and the store's own time at
 most (the server's own where `exchange` is null); new tokens the store fails to
-save stay in use, and `Authorizer.failure` is the store's error. What a grant
-needs is in the grant (`Authorizer.Grant`), so none is without it. A server that changes is a
+save stay in use, with the store's error in `Authorizer.failure`, and are saved
+by the next request, or while that fails by one request in 30 seconds, so a
+store that keeps failing holds up no others; what another program saved in
+their place stays. What a grant needs is in the grant (`Authorizer.Grant`), so
+none is without it. A server that changes is a
 new start: nothing the old one issued goes to it. `parley.oauth.Guard` is a
 server's side, an endpoint's `access`: every request held to a bearer token
 for this resource (a JWT checked against the authorization server's keys, or

@@ -585,6 +585,15 @@ fn keepExpired(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []cons
     try store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url }), &set);
 }
 
+/// Keeps in `store` what another program that shares it got for the set there:
+/// the access token `other`, which expires at `expires_at`, and `rt-other`.
+fn keepOther(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const u8, expires_at: ?i64) !void {
+    var key_buffer: [160]u8 = undefined;
+    var set = try oauth.TokenSet.init(testing.allocator, .{ .access_token = "other", .refresh_token = "rt-other", .expires_at = expires_at, .scope = "mcp:read", .client_id = "registered-1" });
+    defer set.deinit();
+    try store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url }), &set);
+}
+
 /// The refresh token `store` keeps for `url` is `expected`.
 fn expectKept(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const u8, expected: []const u8) !void {
     var key_buffer: [160]u8 = undefined;
@@ -731,6 +740,8 @@ const Unwritable = struct {
     store: oauth.TokenStore = .{ .loadFn = load, .saveFn = save, .forgetFn = forget },
     memory: *oauth.store.Memory,
     down: bool = true,
+    /// Saves asked of it, failed or not.
+    saves: u32 = 0,
 
     fn load(s: *oauth.TokenStore, gpa: std.mem.Allocator, io: Io, key: []const u8) oauth.store.LoadError!?oauth.TokenSet {
         const u: *Unwritable = @fieldParentPtr("store", s);
@@ -739,6 +750,7 @@ const Unwritable = struct {
 
     fn save(s: *oauth.TokenStore, io: Io, key: []const u8, set: *const oauth.TokenSet) oauth.store.SaveError!void {
         const u: *Unwritable = @fieldParentPtr("store", s);
+        u.saves += 1;
         if (u.down) return error.Unavailable;
         return u.memory.store.save(io, key, set);
     }
@@ -793,6 +805,110 @@ test "new tokens the store fails to save stay in use, and the authorizer's failu
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
     try expect.equal(@as(u32, 1), provider.sign_ins);
+}
+
+/// A client whose kept tokens have expired and are refreshed on a clock only
+/// the test moves, with a store that saves nothing until the test says so.
+const Unsaved = struct {
+    provider: Provider,
+    clock: shakedown.Clock,
+    web: uplink.Client,
+    verifying: uplink.Client,
+    mcp: Guarded,
+    memory: oauth.store.Memory,
+    kept: Unwritable,
+    authorizer: Authorizer,
+    arena: std.heap.ArenaAllocator,
+
+    /// The authorizer has refreshed the tokens kept, `rt`, and the store has
+    /// failed to save the new ones, `rt-1`.
+    fn start(u: *Unsaved, io: Io) !void {
+        const gpa = testing.allocator;
+        try u.provider.start(io);
+        errdefer u.provider.stop(io);
+        u.clock = .init(io, .{});
+        const timed = u.clock.io();
+        u.web = .init(gpa, .{});
+        errdefer u.web.deinit(timed);
+        u.verifying = .init(gpa, .{});
+        errdefer u.verifying.deinit(io);
+        try u.mcp.start(gpa, io, &u.verifying, u.provider.base);
+        errdefer u.mcp.stop(io);
+        u.provider.scope = "mcp:read";
+        u.provider.resource = u.mcp.url;
+        u.memory = .init(gpa);
+        errdefer u.memory.deinit();
+        try keepExpired(timed, &u.memory.store, u.provider.base, u.mcp.url);
+        u.kept = .{ .memory = &u.memory };
+        u.authorizer = .init(gpa, &u.web, u.mcp.url, .{
+            .grant = .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
+            .store = &u.kept.store,
+        });
+        errdefer u.authorizer.deinit();
+        u.arena = .init(gpa);
+        errdefer u.arena.deinit();
+        try testing.expect(try u.authorizer.authorization().refused(timed, null, 401, &.{"Bearer"}));
+        try expect.equal(@as(u32, 1), u.kept.saves);
+    }
+
+    fn stop(u: *Unsaved, io: Io) void {
+        u.arena.deinit();
+        u.authorizer.deinit();
+        u.memory.deinit();
+        u.mcp.stop(io);
+        u.verifying.deinit(io);
+        u.web.deinit(u.clock.io());
+        u.provider.stop(io);
+    }
+
+    /// Begins a request, which carries the tokens in use: the store has been
+    /// asked for `saves` in all, and the authorizer's failure is `failure`.
+    fn expectRequest(u: *Unsaved, saves: u32, failure: ?anyerror) !void {
+        const timed = u.clock.io();
+        const sent = (try u.authorizer.authorization().credentials(timed, u.arena.allocator(), "POST", u.mcp.url)).?;
+        try testing.expect(!std.mem.eql(u8, sent.authorization, "Bearer expired"));
+        try expect.equal(saves, u.kept.saves);
+        try expect.equal(failure, u.authorizer.failure(timed));
+    }
+
+    fn expectStored(u: *Unsaved, refresh_token: []const u8) !void {
+        try expectKept(u.clock.io(), &u.memory.store, u.provider.base, u.mcp.url, refresh_token);
+    }
+};
+
+test "tokens the store failed to save are saved by the next request, and while that fails by one request in 30 seconds" {
+    const io = testing.io;
+    var u: Unsaved = undefined;
+    try u.start(io);
+    defer u.stop(io);
+    try u.expectRequest(2, error.Unavailable);
+    // However many requests there are, the store is asked no sooner.
+    for (0..3) |_| try u.expectRequest(2, error.Unavailable);
+    u.clock.advance(.fromSeconds(29));
+    try u.expectRequest(2, error.Unavailable);
+    u.clock.advance(.fromSeconds(1));
+    try u.expectRequest(3, error.Unavailable);
+    try u.expectStored("rt");
+
+    u.kept.down = false;
+    try u.expectRequest(3, error.Unavailable);
+    u.clock.advance(.fromSeconds(30));
+    try u.expectRequest(4, null);
+    try u.expectStored("rt-1");
+    // Saved, they are saved no more.
+    u.clock.advance(.fromSeconds(30));
+    try u.expectRequest(4, null);
+}
+
+test "tokens the store failed to save are not saved over the set another program saved since" {
+    const io = testing.io;
+    var u: Unsaved = undefined;
+    try u.start(io);
+    defer u.stop(io);
+    try keepOther(u.clock.io(), &u.memory.store, u.provider.base, u.mcp.url, null);
+    u.kept.down = false;
+    try u.expectRequest(1, null);
+    try u.expectStored("rt-other");
 }
 
 test "a client signs in when the server asks, and steps up for a tool that needs more scope" {

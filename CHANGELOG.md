@@ -47,7 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `oauth.Authorizer` keeps the new refresh token when the request is canceled while the server answers a refresh: from the refresh's request until the new tokens are in use and saved, a cancel waits. The user does not sign in again.
-- `oauth.Authorizer` keeps new tokens in use when the store fails to save them, and sends the request again with them. `Authorizer.failure` is then the store's error, until a renewal is saved.
+- `oauth.Authorizer` keeps new tokens in use when the store fails to save them, and sends the request again with them. `Authorizer.failure` is then the store's error, until they are saved: by the next request, and while that fails by one request in 30 seconds, unless another program has saved its own there since.
 - `Client.callTool` and `Client.getPrompt` take their arguments as a `std.json.Value`, and `Call.log` its data. An object of more than 128 members is written wherever a program or a peer gives one: arguments, a tool's structured result, a schema, a `_meta`, an answer to what the server asked, a finished task's result and a log line's data. Arguments of either kind and every such object were `OutOfMemory`; such data did not compile.
 - A resource's read holds the resource, or the template that matched, until it is answered: a remove of it from outside any call waits.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
