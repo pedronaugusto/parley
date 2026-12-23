@@ -21,6 +21,13 @@ pub fn writeOptions(limits: strand.core.Limits) strand.json.WriteOptions {
     return .{ .nulls = .omit, .limits = limits };
 }
 
+/// `writeOptions` for a value of a program's own, which may be of any type and
+/// size: what the write holds of a `std.json.Value` or a wide map is on `gpa`,
+/// and given back before it returns.
+pub fn valueOptions(gpa: std.mem.Allocator, limits: strand.core.Limits) strand.json.WriteOptions {
+    return .{ .gpa = gpa, .nulls = .omit, .limits = limits };
+}
+
 /// How every MCP value is read: members a type does not name passed over, so
 /// a newer peer's additions do not break an older reader, within `limits`
 /// (`wire.limitsFor` the message limit).

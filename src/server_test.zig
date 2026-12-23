@@ -259,6 +259,38 @@ test "what a handler gives that is not JSON is an internal error of its own, not
     try expect.equal(@as(usize, 0), recorder.messages.items.len);
 }
 
+/// An object of more members than strand checks without memory of its own.
+fn wideObject(arena: std.mem.Allocator) std.mem.Allocator.Error!strand.json.Value {
+    const members = try arena.alloc(strand.core.Pair([]const u8, strand.json.Value), 200);
+    for (members, 0..) |*m, i| m.* = .{ .key = try arena.print("member-{d}", .{i}), .value = .{ .number = "1" } };
+    return .{ .object = members };
+}
+
+fn wideCounts(call: *Call) Call.Error!struct { counts: strand.json.Value } {
+    const counts = try wideObject(call.arena);
+    try call.log(.info, null, counts);
+    return .{ .counts = counts };
+}
+
+test "an object of hundreds of members is a tool's result and a log line's data" {
+    const io = testing.io;
+    var s = try newServer(io);
+    defer s.deinit(io);
+    try s.addTool(io, .{ .name = "wide" }, wideCounts);
+    var recorder: Recorder = .{ .gpa = testing.allocator };
+    defer recorder.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const params =
+        \\{"name":"wide","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/logLevel":"debug"}}
+    ;
+    const reply = try s.serve(io, a, .{ .id = .{ .integer = 1 }, .method = "tools/call", .params = params }, null, recorder.sink());
+    try expectContains(try reply.result.whole(a), "\"member-199\":1}}");
+    try expect.equal(@as(usize, 1), recorder.messages.items.len);
+    try expectContains(recorder.messages.items[0], "\"member-199\":1}}");
+}
+
 test "input across rounds: asked, retried with the answer and the sealed state, completed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

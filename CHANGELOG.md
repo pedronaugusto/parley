@@ -45,6 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Client.callTool` and `Client.getPrompt` take their arguments as a `std.json.Value`, and an object of more than 128 members is written as arguments, as a tool's structured result and as `Call.log`'s data. Each was `OutOfMemory`.
 - A resource's read holds the resource, or the template that matched, until it is answered: a remove of it from outside any call waits.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 

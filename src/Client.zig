@@ -1007,7 +1007,7 @@ fn argumentsJson(arena: Allocator, limits: strand.core.Limits, arguments: anytyp
     const T = @TypeOf(arguments);
     if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return "{}";
     var out: Writer.Allocating = .init(arena);
-    strand.json.write(&out.writer, arguments, types.writeOptions(limits)) catch |err| return switch (err) {
+    strand.json.write(&out.writer, arguments, types.valueOptions(arena, limits)) catch |err| return switch (err) {
         error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
         else => error.Protocol,
     };

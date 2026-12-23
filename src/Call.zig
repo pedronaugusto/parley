@@ -180,7 +180,7 @@ pub fn progress(call: *Call, done: f64, total: ?f64, message: ?[]const u8) Error
     call.progress_sent = done;
     var out: std.Io.Writer.Allocating = .init(call.arena);
     const Params = struct { progressToken: types.Token, progress: f64, total: ?f64, message: ?[]const u8 };
-    writeNotification(&out.writer, call.limits, "notifications/progress", Params{ .progressToken = token, .progress = done, .total = total, .message = message }) catch |err| return unwritten(err);
+    writeNotification(&out.writer, types.valueOptions(call.arena, call.limits), "notifications/progress", Params{ .progressToken = token, .progress = done, .total = total, .message = message }) catch |err| return unwritten(err);
     try call.sink.send(call.io, out.written());
 }
 
@@ -191,7 +191,7 @@ pub fn log(call: *Call, level: types.LoggingLevel, logger: ?[]const u8, data: an
     if (!level.reaches(minimum)) return;
     var out: std.Io.Writer.Allocating = .init(call.arena);
     const Params = struct { level: types.LoggingLevel, logger: ?[]const u8, data: @TypeOf(data) };
-    writeNotification(&out.writer, call.limits, "notifications/message", Params{ .level = level, .logger = logger, .data = data }) catch |err| return unwritten(err);
+    writeNotification(&out.writer, types.valueOptions(call.arena, call.limits), "notifications/message", Params{ .level = level, .logger = logger, .data = data }) catch |err| return unwritten(err);
     try call.sink.send(call.io, out.written());
 }
 
@@ -202,11 +202,11 @@ fn unwritten(err: anytype) Error {
     };
 }
 
-fn writeNotification(w: *std.Io.Writer, limits: strand.core.Limits, method: []const u8, params: anytype) !void {
+fn writeNotification(w: *std.Io.Writer, options: strand.json.WriteOptions, method: []const u8, params: anytype) !void {
     try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":");
     try wire.writeString(w, method);
     try w.writeAll(",\"params\":");
-    try strand.json.write(w, params, types.writeOptions(limits));
+    try strand.json.write(w, params, options);
     try w.writeByte('}');
 }
 

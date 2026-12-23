@@ -193,6 +193,33 @@ test "a Raw's arguments: laid out over lines they are one message, and ones that
     wiring.to_server.close();
 }
 
+test "arguments held as a std.json.Value are sent as they stand" {
+    const io = testing.io;
+    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "s", .version = "1" }, .validator = null });
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "clean" }, clean);
+
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var task = try io.concurrent(serveTask, .{ io, &server, &wiring.to_server, &wiring.from_server });
+    defer task.cancel(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .timeout = .fromSeconds(10) });
+    defer client.deinit();
+    defer channel.deinit(io);
+    try client.connect(io);
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const arguments = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"path\":\"/var\"}", .{});
+    const called = try client.callTool(io, a, "clean", arguments, null);
+    try testing.expectEqualStrings("/var", called.content[0].text.text);
+    wiring.to_server.close();
+}
+
 /// Runs as a task and asks who is there, as the task's input.
 fn knock(call: *Call) Call.Error!parley.ToolResult {
     _ = try call.runAsTask();

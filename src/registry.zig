@@ -586,7 +586,7 @@ fn toolResult(arena: Allocator, limits: strand.core.Limits, value: anytype) Call
     // Structured: the value, and the same JSON as text for a client that
     // reads only content (2025-06-18 tools: SHOULD).
     var out: std.Io.Writer.Allocating = .init(arena);
-    strand.json.write(&out.writer, value, types.writeOptions(limits)) catch |err| return switch (err) {
+    strand.json.write(&out.writer, value, types.valueOptions(arena, limits)) catch |err| return switch (err) {
         error.WriteFailed, error.OutOfMemory => error.OutOfMemory,
         else => .failure(@errorName(err)),
     };
