@@ -349,7 +349,7 @@ fn fixtureModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
     const over_http = http(package) orelse return null;
     const uplink = package.builder.dependencyLazy("uplink", .{ .target = target, .optimize = optimize }) catch return null;
-    const reactor = uplink.builder.dependencyLazy("reactor", .{ .target = target, .optimize = optimize }) catch return null;
+    const reactor = uplink.builder.dependency("reactor", .{ .target = target, .optimize = optimize });
     return b.createModule(.{
         .root_source_file = package.path("src/testing/server.zig"),
         .target = target,
@@ -374,7 +374,7 @@ fn benchImports(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.l
     const p = package.builder;
     const conduit = p.dependency("conduit", .{ .target = target, .optimize = optimize });
     const uplink = p.dependency("uplink", .{ .target = target, .optimize = optimize });
-    const server = fixtureModule(b, target, optimize).?; // the configure pass reaching benchmarks has fetched uplink and reactor
+    const server = fixtureModule(b, target, optimize).?; // the configure pass reaching benchmarks has fetched uplink, and reactor with it
     return b.allocator.dupe(std.Build.Module.Import, &.{
         .{ .name = "parley", .module = package.module("parley") },
         .{ .name = "conduit", .module = conduit.module("conduit") },
