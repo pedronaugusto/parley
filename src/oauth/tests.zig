@@ -52,6 +52,8 @@ const Provider = struct {
     /// The client that last asked for a refresh, refused or not.
     refreshed_as_buffer: [32]u8 = undefined,
     refreshed_as: []const u8 = "",
+    /// A refresh token spent already, refused as `invalid_grant`.
+    spent: ?[]const u8 = null,
     /// The secret a client is given when it registers, and authenticates
     /// with from then on; null: clients are public. Set before the first
     /// request.
@@ -231,6 +233,10 @@ const Provider = struct {
         if (p.secret) |secret| if (!std.mem.eql(u8, field(arena, body, "client_secret") orelse "", secret)) {
             response.status = .unauthorized;
             return response.send(io, "{\"error\":\"invalid_client\"}");
+        };
+        if (refreshing) if (p.spent) |spent| if (std.mem.eql(u8, spent, p.refreshed_with)) {
+            response.status = .bad_request;
+            return response.send(io, "{\"error\":\"invalid_grant\"}");
         };
         if (refreshing) p.refreshes += 1 else {
             const verifier = field(arena, body, "code_verifier") orelse "";
@@ -594,6 +600,15 @@ fn keepOther(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const 
     try store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url }), &set);
 }
 
+/// Keeps tokens for `url` in `store` that do not expire: the access token
+/// `live`, and the refresh token `rt`.
+fn keepLive(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const u8) !void {
+    var key_buffer: [160]u8 = undefined;
+    var set = try oauth.TokenSet.init(testing.allocator, .{ .access_token = "live", .refresh_token = "rt", .scope = "mcp:read", .client_id = "registered-1" });
+    defer set.deinit();
+    try store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url }), &set);
+}
+
 /// The refresh token `store` keeps for `url` is `expected`.
 fn expectKept(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const u8, expected: []const u8) !void {
     var key_buffer: [160]u8 = undefined;
@@ -740,11 +755,14 @@ const Unwritable = struct {
     store: oauth.TokenStore = .{ .loadFn = load, .saveFn = save, .forgetFn = forget },
     memory: *oauth.store.Memory,
     down: bool = true,
+    /// Whether it cannot be read either.
+    unreadable: bool = false,
     /// Saves asked of it, failed or not.
     saves: u32 = 0,
 
     fn load(s: *oauth.TokenStore, gpa: std.mem.Allocator, io: Io, key: []const u8) oauth.store.LoadError!?oauth.TokenSet {
         const u: *Unwritable = @fieldParentPtr("store", s);
+        if (u.unreadable) return error.Unavailable;
         return u.memory.store.load(gpa, io, key);
     }
 
@@ -909,6 +927,94 @@ test "tokens the store failed to save are not saved over the set another program
     u.kept.down = false;
     try u.expectRequest(1, null);
     try u.expectStored("rt-other");
+}
+
+test "tokens the store failed to save are refused: the older set the store still holds is not taken for another program's" {
+    const io = testing.io;
+    var u: Unsaved = undefined;
+    try u.start(io);
+    defer u.stop(io);
+    const timed = u.clock.io();
+    const auth = u.authorizer.authorization();
+    const sent = (try auth.credentials(timed, u.arena.allocator(), "POST", u.mcp.url)).?;
+    u.provider.spent = "rt-1";
+    try testing.expect(!try auth.refused(timed, sent.authorization, 401, &.{"Bearer"}));
+    try expect.equal(@as(?anyerror, error.Declined), u.authorizer.failure(timed));
+    try u.provider.expectRefreshedWith(io, "rt-1");
+}
+
+test "a refresh token refused because another program renewed it: the set that program saved is used, and a user signs in only without one" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const Case = struct {
+        /// What the store holds once the server refuses `rt`.
+        stored: enum { live, expired, the_refused, none, unreadable },
+        /// Whether the request is sent again; if not, the failure.
+        failure: ?anyerror,
+        /// The refresh token the server saw last.
+        refreshed_with: []const u8,
+    };
+    const cases = [_]Case{
+        .{ .stored = .live, .failure = null, .refreshed_with = "rt" },
+        .{ .stored = .expired, .failure = null, .refreshed_with = "rt-other" },
+        .{ .stored = .the_refused, .failure = error.Declined, .refreshed_with = "rt" },
+        .{ .stored = .none, .failure = error.Declined, .refreshed_with = "rt" },
+        .{ .stored = .unreadable, .failure = error.Unavailable, .refreshed_with = "rt" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("the store: {t}\n", .{case.stored});
+        var provider: Provider = undefined;
+        try provider.start(io);
+        defer provider.stop(io);
+        provider.spent = "rt";
+        // The authorizer's time, which stands still.
+        var clock: shakedown.Clock = .init(io, .{});
+        const timed = clock.io();
+        var web: uplink.Client = .init(gpa, .{});
+        defer web.deinit(timed);
+        var verifying: uplink.Client = .init(gpa, .{});
+        defer verifying.deinit(io);
+        var mcp: Guarded = undefined;
+        try mcp.start(gpa, io, &verifying, provider.base);
+        defer mcp.stop(io);
+        provider.scope = "mcp:read";
+        provider.resource = mcp.url;
+        var memory: oauth.store.Memory = .init(gpa);
+        defer memory.deinit();
+        var kept: Unwritable = .{ .memory = &memory, .down = false };
+        var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
+            .grant = .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
+            .store = &kept.store,
+        });
+        defer authorizer.deinit();
+        const auth = authorizer.authorization();
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        // This program takes the set both start from.
+        try keepLive(timed, &memory.store, provider.base, mcp.url);
+        try testing.expect(try auth.refused(timed, null, 401, &.{"Bearer"}));
+        const first = (try auth.credentials(timed, arena, "POST", mcp.url)).?;
+        try testing.expectEqualStrings("Bearer live", first.authorization);
+        switch (case.stored) {
+            .live => try keepOther(timed, &memory.store, provider.base, mcp.url, null),
+            .expired => try keepOther(timed, &memory.store, provider.base, mcp.url, 1),
+            .the_refused => {},
+            .none => try memory.store.forget(timed, try arena.print("{s} {s}", .{ provider.base, mcp.url })),
+            .unreadable => kept.unreadable = true,
+        }
+
+        try expect.equal(case.failure == null, try auth.refused(timed, first.authorization, 401, &.{"Bearer"}));
+        try expect.equal(case.failure, authorizer.failure(timed));
+        try provider.expectRefreshedWith(io, case.refreshed_with);
+        const then = (try auth.credentials(timed, arena, "POST", mcp.url)).?;
+        switch (case.stored) {
+            .live => try testing.expectEqualStrings("Bearer other", then.authorization),
+            .expired => try expectKept(timed, &memory.store, provider.base, mcp.url, "rt-1"),
+            .the_refused, .none, .unreadable => try testing.expectEqualStrings("Bearer live", then.authorization),
+        }
+    }
 }
 
 test "a client signs in when the server asks, and steps up for a tool that needs more scope" {

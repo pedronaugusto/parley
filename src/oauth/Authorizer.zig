@@ -20,6 +20,10 @@
 //! secret is not kept. Where the server refuses that, the client registers
 //! and the user signs in.
 //!
+//! Programs may share a store. Where the server refuses a refresh token, the
+//! store is read again: what another program saved there since is used, and
+//! refreshed in its turn, before a user is asked to sign in.
+//!
 //! A refresh token sent is spent, and the server's answer holds the next
 //! one, so neither a cancel nor the store loses that answer: a cancel that
 //! lands once the token is sent waits until the new tokens are in use and
@@ -70,6 +74,11 @@ pub const Options = struct {
     registered: []const Credentials = &.{},
     /// Where tokens are kept between runs, by the server and resource;
     /// null: in this process's memory. Outlives the authorizer.
+    ///
+    /// Read when the server first refuses a request, and again when it
+    /// refuses a refresh token, for the set another program saved since. A
+    /// store that cannot be read then leaves the refusal standing, with its
+    /// error in `failure`: no one signs in for what it may hold.
     ///
     /// Tokens it fails to save stay in use, and `failure` gives its error
     /// until they are saved: by the next request, before it is sent, or else
@@ -218,8 +227,8 @@ pub const SignInError = error{ Declined, Canceled, OutOfMemory };
 const Held = struct {
     /// The tokens requests carry, once there are some.
     active: ?TokenSet = null,
-    /// Whether they are the store's, from before: the server may take them
-    /// no more.
+    /// Whether they are the store's, from before or another program's: the
+    /// server may take them no more.
     kept: bool = false,
     /// The authorization server they came from, owned.
     issuer: ?[]u8 = null,
@@ -413,18 +422,22 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
     if (h.active == null) if (try a.store().load(a.gpa, io, key)) |kept| {
         h.active = kept;
         h.kept = true;
-        if (covers(kept.scope, challenge.scope) and !kept.expiresWithin(Io.Clock.real.now(io), .zero)) return;
+        if (usable(&kept, io, challenge.scope)) return;
     };
     const registered = try a.registeredWith(as);
     // Refused tokens that can be refreshed, and no more scope asked for:
     // a refresh first, before any client is registered, and a sign-in only
-    // if it is refused.
-    if (h.active) |*set| if (set.refresh_token != null and covers(set.scope, challenge.scope)) if (a.clientOfSet(h, set, registered)) |client| {
+    // if it is refused and the store holds no other program's since.
+    while (h.active) |*set| {
+        if (set.refresh_token == null or !covers(set.scope, challenge.scope)) break;
+        const client = a.clientOfSet(h, set, registered) orelse break;
         switch (try a.refresh(h, io, key, as, client, set, resource)) {
             .kept => return,
             .refused => {},
         }
-    };
+        if (!try a.takeOthers(h, io, key)) break;
+        if (usable(&h.active.?, io, challenge.scope)) return;
+    }
     const scope = try a.scopeFor(h, arena, challenge.scope, prm.value.scopes_supported, as);
     const response = switch (a.options.grant) {
         .authorization_code => |*code| try a.signIn(io, arena, as, code, registered orelse try a.clientFor(h, io, as, code), scope, resource),
@@ -584,6 +597,26 @@ fn saveInPlaceOf(a: *Authorizer, io: Io, key: []const u8, set: *const TokenSet, 
     try a.store().save(io, key, set);
 }
 
+/// Takes the set the store holds in place of the tokens in use, whose refresh
+/// token the server refused. False, and nothing taken, where it holds none,
+/// or no other than those or the set they came in place of while unsaved.
+fn takeOthers(a: *Authorizer, h: *Held, io: Io, key: []const u8) oauth.store.LoadError!bool {
+    var found = (try a.store().load(a.gpa, io, key)) orelse return false;
+    var known = sameTokens(&found, &h.active.?);
+    if (h.unsaved) |*unsaved| if (unsaved.before) |*before| {
+        if (sameTokens(&found, before)) known = true;
+    };
+    if (known) {
+        found.deinit();
+        return false;
+    }
+    h.active.?.deinit();
+    h.active = found;
+    h.kept = true;
+    h.settle();
+    return true;
+}
+
 /// Whether two sets hold one refresh token, or where neither has one, one
 /// access token.
 fn sameTokens(x: *const TokenSet, y: *const TokenSet) bool {
@@ -718,6 +751,12 @@ fn scopeFor(a: *const Authorizer, h: *const Held, arena: Allocator, challenged: 
         out.writer.writeAll("offline_access") catch return error.OutOfMemory;
     }
     return if (out.written().len == 0) null else out.written();
+}
+
+/// Whether a request can carry `set` as it is: it has every scope of
+/// `needed`, and has not expired.
+fn usable(set: *const TokenSet, io: Io, needed: ?[]const u8) bool {
+    return covers(set.scope, needed) and !set.expiresWithin(Io.Clock.real.now(io), .zero);
 }
 
 /// Whether `granted` holds every scope of `needed` (none needed: yes).

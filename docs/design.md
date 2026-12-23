@@ -202,7 +202,10 @@ tokens were kept from an earlier run and the server takes them no more: they are
 what the refresh starts from. Tokens are refreshed as the client they were
 given to, and no other: kept ones whose client was registered in an earlier run
 as that client, public, since its secret is not kept; where the server refuses
-that, the client registers and the user signs in. A refresh token sent is spent
+that, the client registers and the user signs in. Programs may share a store:
+where the server refuses a refresh token the store is read again, and the set
+another program saved there since is used, and refreshed in its turn, before
+anyone is asked to sign in. A refresh token sent is spent
 and its answer holds the next one, so from the request until the new tokens are
 in use and saved a cancel waits, `Options.exchange` and the store's own time at
 most (the server's own where `exchange` is null); new tokens the store fails to
