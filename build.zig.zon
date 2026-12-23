@@ -26,8 +26,8 @@
         },
 
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.1#77aa2a51792e651fe74135257894cc9b9f64f65c",
-            .hash = "strand-0.16.1-8LNWVm5zJwD60l37Fxj7RuKwnpMSOsjaAVuI_fLEzUos",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.2#9d79523260da3c3ceac2eb670c17651ef39d316e",
+            .hash = "strand-0.16.2-8LNWVgnXJwCVOB1XcowXouHSNxRlq8E1YbWf2ge4nXaS",
         },
 
         .strand_schema = .{
@@ -37,8 +37,8 @@
         },
 
         .uplink = .{
-            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.12.1#6525c4c52778cc8b417f359c678188b8bf5f204d",
-            .hash = "uplink-0.12.1-0eVSJvPBIwC-jGHBybiFuQWyH8apLaLiXyoEamWjbbgi",
+            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.12.3#8fa38073f8306e6903c53ddfe99981e8e4ea05e3",
+            .hash = "uplink-0.12.3-0eVSJtIEJACOzJGlz_VWm2zRZzx0qLQpdjNEhfuLUUsK",
             .lazy = true,
         },
 
@@ -56,8 +56,8 @@
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.0#b92eb37a348af71e193068369c13ad9ff45f7d5f",
-            .hash = "shakedown-0.8.0-BR8U402uHQCxCM_tR_VVDF3Ub8vARHbSZtM_MGNyRZG4",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.3#6f72708d7d75a810dc9b33bd6d8ebba476647ab9",
+            .hash = "shakedown-0.8.3-BR8U4zqoIADizT7FXO9_DKEk-XIkExhQkcpBoZRGcwCO",
         },
     },
     .tools = .{
