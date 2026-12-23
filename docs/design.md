@@ -202,7 +202,11 @@ tokens were kept from an earlier run and the server takes them no more: they are
 what the refresh starts from. Tokens are refreshed as the client they were
 given to, and no other: kept ones whose client was registered in an earlier run
 as that client, public, since its secret is not kept; where the server refuses
-that, the client registers and the user signs in. What a grant needs is in the
+that, the client registers and the user signs in. A refresh token sent is spent
+and its answer holds the next one, so from the request until the new tokens are
+in use and saved a cancel waits, `Options.exchange` and the store's own time at
+most; new tokens the store fails to save stay in use, and `Authorizer.failure`
+is the store's error. What a grant needs is in the
 grant (`Authorizer.Grant`), so none is without it. A server that changes is a
 new start: nothing the old one issued goes to it. `parley.oauth.Guard` is a
 server's side, an endpoint's `access`: every request held to a bearer token

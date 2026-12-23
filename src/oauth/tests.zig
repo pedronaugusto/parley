@@ -14,7 +14,8 @@ const Guard = @import("parley.oauth").Guard;
 const ResourceMetadata = @import("parley.oauth").ResourceMetadata;
 
 const testing = std.testing;
-const expect = @import("shakedown").expect;
+const shakedown = @import("shakedown");
+const expect = shakedown.expect;
 const Io = std.Io;
 const form = uplink.wire.form;
 
@@ -45,6 +46,9 @@ const Provider = struct {
     application_type_named: bool = false,
     sign_ins: u32 = 0,
     refreshes: u32 = 0,
+    /// The refresh token last presented.
+    refreshed_with_buffer: [32]u8 = undefined,
+    refreshed_with: []const u8 = "",
     /// The client that last asked for a refresh, refused or not.
     refreshed_as_buffer: [32]u8 = undefined,
     refreshed_as: []const u8 = "",
@@ -62,6 +66,12 @@ const Provider = struct {
     nonces_asked: u32 = 0,
     exchanges: u32 = 0,
 
+    /// Set when the token endpoint is asked, which answers once `go` is set.
+    /// A test that keeps the answers back unsets `go` before the first
+    /// request.
+    asked: Io.Event = .unset,
+    go: Io.Event = .is_set,
+
     fn start(p: *Provider, io: Io) !void {
         p.* = .{ .gpa = testing.allocator, .http = undefined, .listener = undefined, .serving = undefined };
         p.listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
@@ -71,11 +81,19 @@ const Provider = struct {
     }
 
     fn stop(p: *Provider, io: Io) void {
+        // However the test ends, no answer is kept back from the server's end.
+        p.go.set(io);
         p.http.shutdown(io);
         // serve ends with the shutdown; its result is not what the test checks
         p.serving.await(io) catch {};
         p.http.deinit(io);
         p.listener.deinit(io);
+    }
+
+    fn expectRefreshedWith(p: *Provider, io: Io, refresh_token: []const u8) !void {
+        p.mutex.lockUncancelable(io);
+        defer p.mutex.unlock(io);
+        try testing.expectEqualStrings(refresh_token, p.refreshed_with);
     }
 
     fn handled(h: *uplink.server.Handler, io: Io, request: *uplink.server.Request, response: *uplink.server.Response) anyerror!void {
@@ -176,9 +194,11 @@ const Provider = struct {
     }
 
     /// A JWT access token for the scope the sign-in asked, its audience the
-    /// resource it named.
+    /// resource it named, and the refresh token `rt-<n>` after n refreshes.
     fn token(p: *Provider, io: Io, arena: std.mem.Allocator, request: *uplink.server.Request, response: *uplink.server.Response) !void {
         const body = try request.collect(arena, io, .limited(8192));
+        p.asked.set(io);
+        try p.go.wait(io);
         p.mutex.lockUncancelable(io);
         defer p.mutex.unlock(io);
         var jkt: ?[]const u8 = null;
@@ -204,7 +224,10 @@ const Provider = struct {
         const grant = field(arena, body, "grant_type") orelse "";
         if (std.mem.eql(u8, grant, "urn:ietf:params:oauth:grant-type:jwt-bearer")) return jwtBearer(p, io, arena, request, body, response);
         const refreshing = std.mem.eql(u8, grant, "refresh_token");
-        if (refreshing) p.refreshed_as = try std.mem.print(&p.refreshed_as_buffer, "{s}", .{field(arena, body, "client_id") orelse ""});
+        if (refreshing) {
+            p.refreshed_as = try std.mem.print(&p.refreshed_as_buffer, "{s}", .{field(arena, body, "client_id") orelse ""});
+            p.refreshed_with = try std.mem.print(&p.refreshed_with_buffer, "{s}", .{field(arena, body, "refresh_token") orelse ""});
+        }
         if (p.secret) |secret| if (!std.mem.eql(u8, field(arena, body, "client_secret") orelse "", secret)) {
             response.status = .unauthorized;
             return response.send(io, "{\"error\":\"invalid_client\"}");
@@ -224,7 +247,7 @@ const Provider = struct {
             return response.send(io, try arena.print("{{\"access_token\":\"{s}\",\"token_type\":\"DPoP\",\"expires_in\":600}}", .{jwt.written()}));
         }
         try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = p.resource, .sub = "user-1", .client_id = "registered-1", .scope = p.scope, .exp = now + 600, .iat = now, .jti = "j" });
-        return response.send(io, try arena.print("{{\"access_token\":\"{s}\",\"token_type\":\"Bearer\",\"expires_in\":600,\"refresh_token\":\"rt\",\"scope\":\"{s}\"}}", .{ jwt.written(), p.scope }));
+        return response.send(io, try arena.print("{{\"access_token\":\"{s}\",\"token_type\":\"Bearer\",\"expires_in\":600,\"refresh_token\":\"rt-{d}\",\"scope\":\"{s}\"}}", .{ jwt.written(), p.refreshes, p.scope }));
     }
 };
 
@@ -551,6 +574,225 @@ test "tokens kept for another client than the one registered beforehand are not 
     try testing.expectEqualStrings("", provider.refreshed_as);
     try expect.equal(@as(u32, 1), provider.registrations);
     try expect.equal(@as(u32, 2), provider.sign_ins);
+}
+
+/// Keeps tokens for `url` in `store` that have expired, with the refresh
+/// token `rt`.
+fn keepExpired(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const u8) !void {
+    var key_buffer: [160]u8 = undefined;
+    var set = try oauth.TokenSet.init(testing.allocator, .{ .access_token = "expired", .refresh_token = "rt", .expires_at = 1, .scope = "mcp:read", .client_id = "registered-1" });
+    defer set.deinit();
+    try store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url }), &set);
+}
+
+/// The refresh token `store` keeps for `url` is `expected`.
+fn expectKept(io: Io, store: *oauth.TokenStore, issuer: []const u8, url: []const u8, expected: []const u8) !void {
+    var key_buffer: [160]u8 = undefined;
+    var set = (try store.load(testing.allocator, io, try std.mem.print(&key_buffer, "{s} {s}", .{ issuer, url }))) orelse return error.NothingKept;
+    defer set.deinit();
+    try testing.expectEqualStrings(expected, set.refresh_token.?);
+}
+
+/// A request's refusal handed to an authorizer, on a task of its own.
+const Refusal = struct {
+    /// Whether the request is sent again.
+    again: http.Transport.Authorization.Error!bool = false,
+
+    fn hand(r: *Refusal, io: Io, auth: *http.Transport.Authorization) void {
+        r.again = auth.refused(io, null, 401, &.{"Bearer"});
+    }
+};
+
+/// Cancels a task from one of its own, which waits as long as the cancel does.
+const Cancel = struct {
+    over: Io.Event = .unset,
+
+    fn run(c: *Cancel, io: Io, task: *Io.Future(void)) void {
+        task.cancel(io);
+        c.over.set(io);
+    }
+
+    /// Fails if the canceled task has ended: a cancel it met ends it well
+    /// within this.
+    fn expectWaiting(c: *Cancel, io: Io) !void {
+        try expect.failure(error.Timeout, c.over.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }));
+    }
+};
+
+test "a cancel while the server answers a refresh waits until the new tokens are in use and saved" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    provider.go = .unset;
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    provider.scope = "mcp:read";
+    provider.resource = mcp.url;
+    var kept: oauth.store.Memory = .init(gpa);
+    defer kept.deinit();
+    try keepExpired(io, &kept.store, provider.base, mcp.url);
+    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
+        .grant = .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
+        .store = &kept.store,
+    });
+    defer authorizer.deinit();
+    const auth = authorizer.authorization();
+
+    var refusal: Refusal = .{};
+    var refreshing = io.concurrent(Refusal.hand, .{ &refusal, io, auth }) catch return error.SkipZigTest;
+    defer refreshing.cancel(io); // canceled below, unless the test ended before
+    var cancel: Cancel = .{};
+    var canceling: ?Io.Future(void) = null;
+    defer if (canceling) |*task| task.await(io);
+    defer provider.go.set(io); // before the waits for both, however the test ends
+    try provider.asked.wait(io);
+    canceling = io.concurrent(Cancel.run, .{ &cancel, io, &refreshing }) catch return error.SkipZigTest;
+    try cancel.expectWaiting(io);
+    provider.go.set(io);
+    canceling.?.await(io);
+
+    try testing.expect(try refusal.again);
+    try expect.equal(@as(?anyerror, null), authorizer.failure(io));
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const sent = (try auth.credentials(io, arena_state.allocator(), "POST", mcp.url)).?;
+    try testing.expect(!std.mem.eql(u8, sent.authorization, "Bearer expired"));
+    try expectKept(io, &kept.store, provider.base, mcp.url, "rt-1");
+}
+
+test "a token endpoint that never answers costs a refresh its exchange, or the shorter fetch timeout, a cancel pending" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // In seconds: `Options.exchange`, `Options.fetch`'s timeout, and when
+    // the refresh ends.
+    const cases = [_]struct { exchange: ?i64, fetch: ?i64, ends: i64 }{
+        .{ .exchange = 20, .fetch = null, .ends = 20 },
+        .{ .exchange = 20, .fetch = 5, .ends = 5 },
+        .{ .exchange = 20, .fetch = 60, .ends = 20 },
+        .{ .exchange = null, .fetch = 60, .ends = 60 },
+    };
+    for (cases) |case| {
+        var provider: Provider = undefined;
+        try provider.start(io);
+        defer provider.stop(io);
+        provider.go = .unset;
+        // The authorizer's time, which only this test moves.
+        var clock: shakedown.Clock = .init(io, .{});
+        const timed = clock.io();
+        var web: uplink.Client = .init(gpa, .{});
+        defer web.deinit(timed);
+        var verifying: uplink.Client = .init(gpa, .{});
+        defer verifying.deinit(io);
+        var mcp: Guarded = undefined;
+        try mcp.start(gpa, io, &verifying, provider.base);
+        defer mcp.stop(io);
+        var kept: oauth.store.Memory = .init(gpa);
+        defer kept.deinit();
+        try keepExpired(timed, &kept.store, provider.base, mcp.url);
+        var options: Authorizer.Options = .{
+            .grant = .{ .authorization_code = .{ .sign_in = &declines, .client_name = "parley-test" } },
+            .store = &kept.store,
+            .exchange = if (case.exchange) |seconds| .fromSeconds(seconds) else null,
+        };
+        if (case.fetch) |seconds| options.fetch.timeout = .{ .duration = .{ .raw = .fromSeconds(seconds), .clock = .awake } };
+        var authorizer: Authorizer = .init(gpa, &web, mcp.url, options);
+        defer authorizer.deinit();
+
+        var refusal: Refusal = .{};
+        var refreshing = io.concurrent(Refusal.hand, .{ &refusal, timed, authorizer.authorization() }) catch return error.SkipZigTest;
+        defer refreshing.cancel(io); // canceled below, unless the test ended before
+        var cancel: Cancel = .{};
+        var canceling: ?Io.Future(void) = null;
+        defer if (canceling) |*task| task.await(io);
+        defer provider.go.set(io); // before the waits for both, however the test ends
+        try provider.asked.wait(io);
+        canceling = io.concurrent(Cancel.run, .{ &cancel, io, &refreshing }) catch return error.SkipZigTest;
+        try cancel.expectWaiting(io);
+        // A second short of its end the refresh still waits, with a timer set.
+        clock.advance(.fromSeconds(case.ends - 1));
+        try clock.awaitArmed(1, .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } });
+        clock.advance(.fromSeconds(1));
+        canceling.?.await(io);
+
+        try testing.expect(!try refusal.again);
+        try expect.equal(@as(?anyerror, error.TimedOut), authorizer.failure(io));
+        try expectKept(timed, &kept.store, provider.base, mcp.url, "rt");
+    }
+}
+
+/// A store in memory that can be read, and written only while it is not
+/// `down`.
+const Unwritable = struct {
+    store: oauth.TokenStore = .{ .loadFn = load, .saveFn = save, .forgetFn = forget },
+    memory: *oauth.store.Memory,
+    down: bool = true,
+
+    fn load(s: *oauth.TokenStore, gpa: std.mem.Allocator, io: Io, key: []const u8) oauth.store.LoadError!?oauth.TokenSet {
+        const u: *Unwritable = @fieldParentPtr("store", s);
+        return u.memory.store.load(gpa, io, key);
+    }
+
+    fn save(s: *oauth.TokenStore, io: Io, key: []const u8, set: *const oauth.TokenSet) oauth.store.SaveError!void {
+        const u: *Unwritable = @fieldParentPtr("store", s);
+        if (u.down) return error.Unavailable;
+        return u.memory.store.save(io, key, set);
+    }
+
+    fn forget(s: *oauth.TokenStore, io: Io, key: []const u8) Io.Cancelable!void {
+        const u: *Unwritable = @fieldParentPtr("store", s);
+        return u.memory.store.forget(io, key);
+    }
+};
+
+test "new tokens the store fails to save stay in use, and the authorizer's failure is the store's until some are saved" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    var memory: oauth.store.Memory = .init(gpa);
+    defer memory.deinit();
+    var kept: Unwritable = .{ .memory = &memory };
+    var browser: Browser = .{ .web = &web };
+    var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{
+        .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } },
+        .store = &kept.store,
+    });
+    defer authorizer.deinit();
+    const auth = authorizer.authorization();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // A sign-in's tokens, then a refresh's: each is what the next refresh
+    // starts from, saved or not.
+    try testing.expect(try auth.refused(io, null, 401, &.{"Bearer"}));
+    try expect.equal(@as(?anyerror, error.Unavailable), authorizer.failure(io));
+    const signed_in = (try auth.credentials(io, arena, "POST", mcp.url)).?;
+    try testing.expect(try auth.refused(io, signed_in.authorization, 401, &.{"Bearer"}));
+    try provider.expectRefreshedWith(io, "rt-0");
+    try expect.equal(@as(?anyerror, error.Unavailable), authorizer.failure(io));
+    try expect.failure(error.NothingKept, expectKept(io, &memory.store, provider.base, mcp.url, ""));
+
+    kept.down = false;
+    const refreshed = (try auth.credentials(io, arena, "POST", mcp.url)).?;
+    try testing.expect(try auth.refused(io, refreshed.authorization, 401, &.{"Bearer"}));
+    try provider.expectRefreshedWith(io, "rt-1");
+    try expect.equal(@as(?anyerror, null), authorizer.failure(io));
+    try expectKept(io, &memory.store, provider.base, mcp.url, "rt-2");
+    provider.mutex.lockUncancelable(io);
+    defer provider.mutex.unlock(io);
+    try expect.equal(@as(u32, 1), provider.sign_ins);
 }
 
 test "a client signs in when the server asks, and steps up for a tool that needs more scope" {
