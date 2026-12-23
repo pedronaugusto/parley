@@ -734,7 +734,6 @@ fn rawMember(object: ?[]const u8, name: []const u8, limits: strand.core.Limits) 
     return null;
 }
 
-/// A string member of `params`, or null.
 /// `tasks/get`, `tasks/update` and `tasks/cancel`, the methods that name a
 /// task (the tasks extension, Streamable HTTP routing headers).
 fn taskMethod(method: []const u8) bool {
@@ -742,6 +741,7 @@ fn taskMethod(method: []const u8) bool {
     return false;
 }
 
+/// A string member of `params`, or null.
 fn member(arena: Allocator, params: ?[]const u8, name: []const u8, limits: strand.core.Limits) ?[]const u8 {
     const bytes = params orelse return null;
     var members: strand.json.Members = undefined;
