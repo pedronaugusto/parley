@@ -311,10 +311,15 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    // A project that depends on parley by path for `parley` alone, with
-    // nothing to fetch from: it asks for no lazy dependency, since its build
-    // calls none of the functions above.
-    tools.preflight.addConsumerCheck(b, p, .{ .package = "parley", .program = p.path("ci/consumer.zig"), .modules = &.{"parley"} });
+    // A project that depends on parley by path, with nothing to fetch from:
+    // it takes `parley`, and each module over it from the function that makes
+    // it. What those need is fetched already, as all were asked for first.
+    tools.preflight.addConsumerCheck(b, p, .{
+        .package = "parley",
+        .program = p.path("ci/consumer.zig"),
+        .modules = &.{"parley"},
+        .functions = &.{ "http", "process", "oauth", "validation" },
+    });
 }
 
 /// The tests run in the `parley` module itself, which gets shakedown for
