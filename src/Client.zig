@@ -537,7 +537,7 @@ fn hasMember(object: []const u8, limits: strand.core.Limits, name: []const u8) b
 
 fn encode(arena: Allocator, limits: strand.core.Limits, value: anytype) error{WriteFailed}![]const u8 {
     var out: Writer.Allocating = .init(arena);
-    strand.json.write(&out.writer, value, types.writeOptions(limits)) catch return error.WriteFailed;
+    strand.json.write(&out.writer, value, types.valueOptions(arena, limits)) catch return error.WriteFailed;
     return out.written();
 }
 

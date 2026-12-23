@@ -450,7 +450,7 @@ pub fn listPrompt(gpa: Allocator, limits: strand.core.Limits, spec: PromptSpec, 
 fn encode(gpa: Allocator, limits: strand.core.Limits, value: anytype) (Allocator.Error || error{InvalidSchema})![]const u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    strand.json.write(&out.writer, value, types.writeOptions(limits)) catch |err| return switch (err) {
+    strand.json.write(&out.writer, value, types.valueOptions(gpa, limits)) catch |err| return switch (err) {
         error.WriteFailed, error.OutOfMemory => error.OutOfMemory,
         // A `_meta` or schema given that is not JSON.
         else => error.InvalidSchema,

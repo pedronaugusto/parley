@@ -259,7 +259,7 @@ test "what a handler gives that is not JSON is an internal error of its own, not
     try expect.equal(@as(usize, 0), recorder.messages.items.len);
 }
 
-/// An object of more members than strand checks without memory of its own.
+/// An object of more members than strand checks with no allocator.
 fn wideObject(arena: std.mem.Allocator) std.mem.Allocator.Error!strand.json.Value {
     const members = try arena.alloc(strand.core.Pair([]const u8, strand.json.Value), 200);
     for (members, 0..) |*m, i| m.* = .{ .key = try arena.print("member-{d}", .{i}), .value = .{ .number = "1" } };
@@ -289,6 +289,36 @@ test "an object of hundreds of members is a tool's result and a log line's data"
     try expectContains(try reply.result.whole(a), "\"member-199\":1}}");
     try expect.equal(@as(usize, 1), recorder.messages.items.len);
     try expectContains(recorder.messages.items[0], "\"member-199\":1}}");
+}
+
+/// The schema of an object of hundreds of properties.
+fn wideSchema(arena: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "{\"type\":\"object\",\"properties\":{");
+    for (0..200) |i| try out.appendSlice(arena, try arena.print("{s}\"member-{d}\":{{\"type\":\"string\"}}", .{ if (i == 0) "" else ",", i }));
+    try out.appendSlice(arena, "}}");
+    return out.items;
+}
+
+fn askWide(_: *parley.ToolHandler, call: *Call, _: ?[]const u8) Call.Error!parley.ToolResult {
+    _ = try call.elicit("wide", .{ .form = .{ .message = "Which?", .requested_schema = .{ .bytes = try wideSchema(call.arena) } } });
+    return error.InputRequired;
+}
+
+test "a schema of hundreds of properties is listed with its tool, and asked with" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s = try newServer(io);
+    defer s.deinit(io);
+    var r: Recorder = .{ .gpa = testing.allocator };
+    defer r.deinit();
+    const schema = try wideSchema(a);
+    var handler: parley.ToolHandler = .{ .callFn = askWide };
+    try s.addDynamicTool(io, .{ .name = "wide", .input_schema = schema }, &handler);
+    try expectContains(try ask(&s, a, &r, "tools/list", "{" ++ meta ++ "}"), try a.print("\"inputSchema\":{s}", .{schema}));
+    try expectContains(try ask(&s, a, &r, "tools/call", "{\"name\":\"wide\"," ++ meta ++ "}"), try a.print("\"requestedSchema\":{s}", .{schema}));
 }
 
 test "input across rounds: asked, retried with the answer and the sealed state, completed" {

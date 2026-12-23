@@ -21,10 +21,11 @@ pub fn writeOptions(limits: strand.core.Limits) strand.json.WriteOptions {
     return .{ .nulls = .omit, .limits = limits };
 }
 
-/// `writeOptions` for a value of a program's own, which may be of any type and
-/// size: what the write holds of a `std.json.Value` or a wide map is on `gpa`,
-/// and given back before it returns.
-pub fn valueOptions(gpa: std.mem.Allocator, limits: strand.core.Limits) strand.json.WriteOptions {
+/// `writeOptions` for a value of a program's own or a peer's, which may be of
+/// any type and size: what the write holds of a `std.json.Value`, or of a map
+/// or a `Raw` of more than 128 names, is on `gpa`, and given back before it
+/// returns. With no `gpa` such a value is `error.OutOfMemory`.
+pub fn valueOptions(gpa: ?std.mem.Allocator, limits: strand.core.Limits) strand.json.WriteOptions {
     return .{ .gpa = gpa, .nulls = .omit, .limits = limits };
 }
 

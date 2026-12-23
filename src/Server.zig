@@ -599,7 +599,8 @@ pub const Reply = union(enum) {
 /// A result object, as the transport writes it. Most are made whole; a
 /// tool's result and a resource's contents, which may be as large as a
 /// message, are written from what the handler returned as the transport
-/// writes them, so the answer never holds a copy of them.
+/// writes them, so the answer holds no copy of them; one whose JSON takes
+/// memory to check (an object of more than 128 members) is made whole.
 pub const Body = union(enum) {
     /// The JSON, made whole.
     json: []const u8,
@@ -657,20 +658,34 @@ pub const Content = struct {
     };
 
     /// A body for `of`, counted: `TooLong` past the server's message limit.
+    /// One that takes memory to write is made whole here: the transport's
+    /// write has none.
     fn body(s: *const Server, arena: Allocator, revision: Revision, of: Of) BuildError!Body {
         const c = try arena.create(Content);
         c.* = .{ .server = s, .revision = revision, .of = of };
         var buffer: [256]u8 = undefined;
         var counter: Writer.Discarding = .init(&buffer);
-        try c.write(&counter.writer);
+        c.write(&counter.writer) catch |err| switch (err) {
+            error.OutOfMemory => {
+                var r: Result = .begin(s, arena, revision);
+                try c.members(&r);
+                return r.body();
+            },
+            else => |e| return e,
+        };
         c.len = std.math.cast(usize, counter.fullCount()) orelse return error.TooLong;
         if (Bytes.fromRaw(c.len).compare(s.jsonLimits().output_bytes) == .gt) return error.TooLong;
         return .{ .content = c };
     }
 
     fn write(c: *const Content, w: *Writer) BuildError!void {
+        var r: Result = .over(c.server, w, c.revision);
+        return c.members(&r);
+    }
+
+    /// The whole object, into `r`.
+    fn members(c: *const Content, r: *Result) BuildError!void {
         const s = c.server;
-        var r: Result = .over(s, w, c.revision);
         switch (c.of) {
             .tool => |t| {
                 if (t.result.text) |text| {
@@ -835,6 +850,9 @@ const Result = struct {
     revision: Revision,
     /// The server's: no answer is longer than its message limit.
     limits: strand.core.Limits,
+    /// What a value's write holds: the arena it is made whole on. With none,
+    /// a value that needs memory is `OutOfMemory`.
+    gpa: ?Allocator,
     /// Whether the object's brace is written, and whether a member is.
     opened: bool = false,
     members: bool = false,
@@ -842,11 +860,11 @@ const Result = struct {
     items: bool = false,
 
     fn begin(s: *const Server, arena: Allocator, revision: Revision) Result {
-        return .{ .made = .init(arena), .target = null, .revision = revision, .limits = s.jsonLimits() };
+        return .{ .made = .init(arena), .target = null, .revision = revision, .limits = s.jsonLimits(), .gpa = arena };
     }
 
     fn over(s: *const Server, target: *Writer, revision: Revision) Result {
-        return .{ .made = null, .target = target, .revision = revision, .limits = s.jsonLimits() };
+        return .{ .made = null, .target = target, .revision = revision, .limits = s.jsonLimits(), .gpa = null };
     }
 
     fn w(r: *Result) *Writer {
@@ -884,7 +902,7 @@ const Result = struct {
     }
 
     fn value(r: *Result, v: anytype) BuildError!void {
-        strand.json.write(r.w(), v, types.writeOptions(r.limits)) catch |err| return unwritten(err);
+        strand.json.write(r.w(), v, types.valueOptions(r.gpa, r.limits)) catch |err| return unwritten(err);
     }
 
     /// Before a member: the object's brace (and `resultType`), or a comma.
@@ -1144,7 +1162,7 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named
     // writes them in its own form.
     var buffer: [256]u8 = undefined;
     var tried: Writer.Discarding = .init(&buffer);
-    for (call.pending.items) |p| strand.json.write(&tried.writer, p.request, types.writeOptions(s.jsonLimits())) catch |err| return unwritten(err);
+    for (call.pending.items) |p| strand.json.write(&tried.writer, p.request, types.valueOptions(arena, s.jsonLimits())) catch |err| return unwritten(err);
     var sealed: ?[]const u8 = null;
     if (call.state_out) |payload| {
         const size: aegis.units.Bytes(u32) = .fromRaw(std.math.cast(u32, payload.len) orelse std.math.maxInt(u32));
@@ -1181,7 +1199,7 @@ pub fn inputRequiredJson(s: *const Server, arena: Allocator, ir: InputRequired) 
             if (i != 0) w.writeByte(',') catch return error.OutOfMemory;
             wire.writeString(w, p.key) catch return error.OutOfMemory;
             w.writeByte(':') catch return error.OutOfMemory;
-            strand.json.write(w, p.request, types.writeOptions(s.jsonLimits())) catch return error.OutOfMemory;
+            strand.json.write(w, p.request, types.valueOptions(arena, s.jsonLimits())) catch return error.OutOfMemory;
         }
         w.writeByte('}') catch return error.OutOfMemory;
     }
@@ -1593,7 +1611,7 @@ fn recordOutcome(s: *Server, table: *tasks.Table, h: *tasks.Table.Held, run: *Ru
             const asked = try a.alloc(tasks.Asked, call.pending.items.len);
             for (asked, call.pending.items) |*x, pending| {
                 var out: Writer.Allocating = .init(a);
-                strand.json.write(&out.writer, pending.request, types.writeOptions(s.jsonLimits())) catch |failed| {
+                strand.json.write(&out.writer, pending.request, types.valueOptions(a, s.jsonLimits())) catch |failed| {
                     try failUnwritten(table, h, task, at, unwritten(failed));
                     return false;
                 };
@@ -2085,7 +2103,7 @@ pub fn notify(s: *const Server, io: Io, arena: Allocator, sink: Sink, method: []
     wire.writeString(w, method) catch return error.OutOfMemory;
     w.writeAll(",\"params\":") catch return error.OutOfMemory;
     const at = out.written().len;
-    strand.json.write(w, params, types.writeOptions(s.jsonLimits())) catch return error.OutOfMemory;
+    strand.json.write(w, params, types.valueOptions(arena, s.jsonLimits())) catch return error.OutOfMemory;
     if (tag.len != 0) {
         // Into the params object, before its closing brace.
         const empty = out.written().len - at == 2;
