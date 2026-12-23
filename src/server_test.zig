@@ -291,6 +291,30 @@ test "an object of hundreds of members is a tool's result and a log line's data"
     try expectContains(recorder.messages.items[0], "\"member-199\":1}}");
 }
 
+fn logDynamic(call: *Call) Call.Error!void {
+    const data = std.json.parseFromSliceLeaky(std.json.Value, call.arena, "{\"disk\":[93,null]}", .{}) catch return error.HandlerFailed;
+    try call.log(.warning, "disks", data);
+}
+
+test "a log line's data may be a std.json.Value" {
+    const io = testing.io;
+    var s = try newServer(io);
+    defer s.deinit(io);
+    try s.addTool(io, .{ .name = "disks" }, logDynamic);
+    var r: Recorder = .{ .gpa = testing.allocator };
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const params =
+        \\{"name":"disks","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/logLevel":"debug"}}
+    ;
+    try expectContains(try ask(&s, arena.allocator(), &r, "tools/call", params), "\"content\":[]");
+    try expect.equal(@as(usize, 1), r.messages.items.len);
+    try testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","logger":"disks","data":{"disk":[93,null]}}}
+    , r.messages.items[0]);
+}
+
 /// The schema of an object of hundreds of properties.
 fn wideSchema(arena: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;

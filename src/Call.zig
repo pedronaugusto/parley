@@ -185,13 +185,13 @@ pub fn progress(call: *Call, done: f64, total: ?f64, message: ?[]const u8) Error
 }
 
 /// A log line about this request, sent when the client asked for lines at
-/// `level` or below: `data` is any value strand writes.
+/// `level` or below: `data` is any value strand writes, a `std.json.Value`
+/// among them.
 pub fn log(call: *Call, level: types.LoggingLevel, logger: ?[]const u8, data: anytype) Error!void {
     const minimum = call.context.log_level orelse return;
     if (!level.reaches(minimum)) return;
     var out: std.Io.Writer.Allocating = .init(call.arena);
-    const Params = struct { level: types.LoggingLevel, logger: ?[]const u8, data: @TypeOf(data) };
-    writeNotification(&out.writer, types.valueOptions(call.arena, call.limits), "notifications/message", Params{ .level = level, .logger = logger, .data = data }) catch |err| return unwritten(err);
+    writeLog(&out.writer, types.valueOptions(call.arena, call.limits), level, logger, data) catch |err| return unwritten(err);
     try call.sink.send(call.io, out.written());
 }
 
@@ -207,6 +207,17 @@ fn writeNotification(w: *std.Io.Writer, options: strand.json.WriteOptions, metho
     try wire.writeString(w, method);
     try w.writeAll(",\"params\":");
     try strand.json.write(w, params, options);
+    try w.writeByte('}');
+}
+
+/// `data` is written as a value of its own, not as a struct's field: strand
+/// takes a `std.json.Value` only so.
+fn writeLog(w: *std.Io.Writer, options: strand.json.WriteOptions, level: types.LoggingLevel, logger: ?[]const u8, data: anytype) !void {
+    const Named = struct { level: types.LoggingLevel, logger: ?[]const u8 };
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":");
+    var params = try strand.json.writeObjectOpen(w, Named{ .level = level, .logger = logger }, options);
+    try params.member("data", data);
+    try params.close();
     try w.writeByte('}');
 }
 
