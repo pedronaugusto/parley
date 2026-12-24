@@ -118,13 +118,19 @@ pub fn init(gpa: Allocator, http: *uplink.Client, url: []const u8, options: Opti
 /// 9449 §9). A refusal that stands is the answer, for the caller to read.
 fn send(t: *Transport, io: Io, arena: Allocator, req: uplink.Request) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
     var until: Io.Timeout = undefined;
-    return t.sendWithin(io, arena, req, &until);
+    return t.sendWithin(io, arena, req, .renewed, &until);
 }
 
-/// `send`, and in `until` when the time of the request that was answered
-/// is over. Each send has the whole of `req.timeout`: what the user takes to
-/// sign in between two is not the server's.
-fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, until: *Io.Timeout) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
+/// Which credentials a request the server refuses has besides those it was
+/// sent with: better ones the authorization gets, or none, where it is not
+/// worth a renewal or the user's signing in.
+const Renewal = enum { renewed, held };
+
+/// `send`, with better credentials as `renewal` says, and in `until` when
+/// the time of the request that was answered is over. Each send has the
+/// whole of `req.timeout`: what the user takes to sign in between two is not
+/// the server's.
+fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, renewal: Renewal, until: *Io.Timeout) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
     var asked = req;
     const auth = t.options.authorization orelse {
         until.* = req.timeout.toDeadline(io);
@@ -166,6 +172,7 @@ fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, unti
             response.deinit(io);
             continue;
         }
+        if (renewal == .held) return response;
         if (tried) {
             const kept = if (sent) |carried| carried.kept else false;
             if (!kept or kept_tried) return response;
@@ -442,8 +449,15 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
     };
 }
 
+const GivenUp = union(enum) {
+    told: Client.RequestError!void,
+    over: Io.Cancelable!void,
+};
+
 /// Tells the server that the request `id` is given up, with a short wait of
-/// its own that a cancel does not end.
+/// its own that a cancel does not end. It goes with the credentials there
+/// are: the wait is over for the lock on them too, which another request
+/// holds while its user signs in, and no one signs in for a notice.
 fn giveUp(t: *Transport, io: Io, id: wire.Id) void {
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
@@ -451,8 +465,15 @@ fn giveUp(t: *Transport, io: Io, id: wire.Id) void {
     var w: Io.Writer = .fixed(&buffer);
     // The client's ids are numbers.
     wire.writeCancelled(&w, id) catch return;
+    var ends: [2]GivenUp = undefined;
+    var select: Io.Select(GivenUp) = .init(io, &ends);
+    // Both tasks have ended before the notice's memory goes.
+    defer select.cancelDiscard();
+    // With no task to spare nothing keeps the wait, and nothing is told.
+    select.concurrent(.over, Io.sleep, .{ io, notice_wait, .awake }) catch return;
+    select.concurrent(.told, post, .{ t, io, w.buffered(), .none, .held }) catch return;
     // A server that does not take it answers a request nobody waits for.
-    notify(&t.transporting, io, w.buffered(), .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch {};
+    _ = select.await() catch return;
 }
 
 fn exchanged(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, initializes: bool) Client.RequestError![]const u8 {
@@ -475,7 +496,7 @@ fn exchanged(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange
         .headers = fields.items,
         .body = .{ .bytes = exchange.message },
         .timeout = .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } },
-    }, &until) catch |err| return sendError(err);
+    }, .renewed, &until) catch |err| return sendError(err);
     defer response.deinit(io);
 
     if (initializes) if (response.headers.get(headers.session_id)) |id| {
@@ -607,6 +628,11 @@ fn postAnswer(t: *Transport, io: Io, arena: Allocator, revision: parley.Revision
 
 fn notify(ct: *Client.Transport, io: Io, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
+    return t.post(io, message, timeout, .renewed);
+}
+
+/// Posts a notification on the session, taken within `timeout`.
+fn post(t: *Transport, io: Io, message: []const u8, timeout: Io.Timeout, renewal: Renewal) Client.RequestError!void {
     var arena: std.heap.ArenaAllocator = .init(t.gpa);
     defer arena.deinit();
     var fields: std.ArrayList(std.http.Header) = .empty;
@@ -617,7 +643,8 @@ fn notify(ct: *Client.Transport, io: Io, message: []const u8, timeout: Io.Timeou
     // The session's version, agreed on before `opened` gave its client.
     if (t.client) |client| try fields.append(arena.allocator(), .{ .name = headers.protocol_version, .value = client.revision.text() });
     if (t.session) |id| try fields.append(arena.allocator(), .{ .name = headers.session_id, .value = id });
-    var response = t.send(io, arena.allocator(), .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = aegis.units.clampTimeout(timeout) }) catch |err| return sendError(err);
+    var until: Io.Timeout = undefined;
+    var response = t.sendWithin(io, arena.allocator(), .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = aegis.units.clampTimeout(timeout) }, renewal, &until) catch |err| return sendError(err);
     defer response.deinit(io);
     const code = @backingInt(response.status);
     if (code < 400) return;

@@ -1051,6 +1051,90 @@ test "a session's call over HTTP that times out, or is canceled, is stopped at t
     }
 }
 
+/// Admits everyone, until it is shut.
+const Shutting = struct {
+    access: http.Access = .{ .admitFn = admit },
+    shut: std.atomic.Value(bool) = .init(false),
+
+    fn admit(a: *http.Access, _: Io, arena: std.mem.Allocator, _: *const uplink.server.Request) http.Access.Error!http.Admission {
+        const s: *const Shutting = @alignCast(@fieldParentPtr("access", a));
+        if (s.shut.load(.acquire)) return .{ .refused = .{ .status = .unauthorized, .challenge = "Bearer" } };
+        const pass = try arena.create(http.Pass);
+        pass.* = .{ .principal = null };
+        return .{ .admitted = pass };
+    }
+};
+
+/// Has no credentials, and gets none: the user it asks to sign in does not
+/// answer, and, while it is `held`, nor does asking for what there are.
+const Unanswered = struct {
+    authorizing: Transport.Authorization = .{ .vtable = &.{ .credentials = credentials, .nonce = nonce, .refused = refused } },
+    held: std.atomic.Value(bool) = .init(false),
+    waiting: std.atomic.Value(bool) = .init(false),
+    /// How often the user was asked.
+    asked: std.atomic.Value(u32) = .init(0),
+
+    fn of(a: *Transport.Authorization) *Unanswered {
+        return @alignCast(@fieldParentPtr("authorizing", a));
+    }
+
+    fn wait(u: *Unanswered, io: Io) error{Canceled}!void {
+        u.waiting.store(true, .release);
+        return io.sleep(.fromSeconds(60), .awake);
+    }
+
+    fn credentials(a: *Transport.Authorization, io: Io, _: std.mem.Allocator, _: []const u8, _: []const u8) Transport.Authorization.Error!?Transport.Authorization.Credentials {
+        const u = of(a);
+        if (u.held.load(.acquire)) try u.wait(io);
+        return null;
+    }
+
+    fn nonce(_: *Transport.Authorization, _: Io, _: []const u8, _: []const u8) void {}
+
+    fn refused(a: *Transport.Authorization, io: Io, _: ?[]const u8, _: u16, _: []const []const u8) Transport.Authorization.Error!bool {
+        const u = of(a);
+        _ = u.asked.fetchAdd(1, .acq_rel);
+        try u.wait(io);
+        return false;
+    }
+};
+
+test "a session's call canceled as its user is asked to sign in ends then, and the notice of it asks nobody" {
+    const io = testing.io;
+    var shutting: Shutting = .{};
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    h.endpoint.options.access = &shutting.access;
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    // The call's own sign-in is waited for, or another's, which has the
+    // credentials meanwhile.
+    for ([_]bool{ false, true }) |held| {
+        shutting.shut.store(false, .release);
+        var auth: Unanswered = .{};
+        var remote: Transport = .init(testing.allocator, &h.client, url, .{ .authorization = &auth.authorizing });
+        defer remote.deinit();
+        defer remote.close(io);
+        var client: parley.Client = .init(testing.allocator, remote.transport(), .{
+            .info = .{ .name = "c", .version = "1" },
+            .validator = null,
+            .revisions = &.{.@"2025-11-25"},
+        });
+        defer client.deinit();
+        try client.connect(io);
+        shutting.shut.store(true, .release);
+        auth.held.store(held, .release);
+        var calling = try io.concurrent(callStall, .{ &client, io });
+        defer if (calling.cancel(io)) |_| {} else |_| {};
+        try Stall.until(&auth.waiting);
+        const canceled = Io.Clock.awake.now(io);
+        try expect.failure(@as(parley.Client.CallError, error.Canceled), calling.cancel(io));
+        try testing.expect(canceled.untilNow(io, .awake).toSeconds() < 30);
+        try expect.equal(@as(u32, if (held) 0 else 1), auth.asked.load(.acquire));
+    }
+}
+
 /// A tool whose answer becomes an event stream at once (a log line before
 /// its result), then runs until it is stopped.
 const StallStreaming = struct {
