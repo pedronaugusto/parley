@@ -3,6 +3,7 @@
 //! token, and where its notifications go. A 2026-07-28 request carries all
 //! of it in `_meta`; under an earlier revision the session holds it.
 const std = @import("std");
+const aegis = @import("aegis");
 const types = @import("types.zig");
 const Revision = @import("revision.zig").Revision;
 const subscriptions = @import("subscriptions.zig");
@@ -66,4 +67,47 @@ pub const Sink = struct {
     /// A sink that drops everything: for a request whose notifications have
     /// nowhere to go.
     pub const none: Sink = .{ .target = null };
+};
+
+/// One request's way to a stream it shares with others, shut when its client
+/// cancels it: a message being sent goes out whole, and none after it. A
+/// cancel of the task sending would cut the message instead, and a stream that
+/// does not go on after a cut one (an HTTP response) is lost to the requests
+/// it is shared with. What stops the whole server still stops the send. It
+/// must not move once `sink` is given out.
+pub const Gate = struct {
+    to: Sink,
+    /// Private: held while a message is sent.
+    state: aegis.BlockingGuarded(State) = .init(.open),
+    target: Sink.Target = .{ .sendFn = pass, .keepAliveFn = keep },
+
+    const State = enum { open, shut };
+
+    pub fn sink(g: *Gate) Sink {
+        return .{ .target = &g.target, .keep_alive = g.to.keep_alive, .end = g.to.end };
+    }
+
+    /// Returns between two messages: whatever is sent from here on is
+    /// `Closed`.
+    pub fn shut(g: *Gate, io: std.Io) std.Io.Cancelable!void {
+        var held = try g.state.acquire(io);
+        defer held.deinit(io);
+        held.value().* = .shut;
+    }
+
+    fn pass(t: *Sink.Target, io: std.Io, message: []const u8) Sink.SendError!void {
+        const g: *Gate = @alignCast(@fieldParentPtr("target", t));
+        var held = try g.state.acquire(io);
+        defer held.deinit(io);
+        if (held.value().* == .shut) return error.Closed;
+        return g.to.send(io, message);
+    }
+
+    fn keep(t: *Sink.Target, io: std.Io) Sink.SendError!void {
+        const g: *Gate = @alignCast(@fieldParentPtr("target", t));
+        var held = try g.state.acquire(io);
+        defer held.deinit(io);
+        if (held.value().* == .shut) return error.Closed;
+        return g.to.keepAlive(io);
+    }
 };

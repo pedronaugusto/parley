@@ -22,6 +22,7 @@ const subscriptions = @import("subscriptions.zig");
 const Client = @import("Client.zig");
 const meta = @import("meta.zig");
 const Sink = @import("context.zig").Sink;
+const Gate = @import("context.zig").Gate;
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -66,6 +67,11 @@ pub const Out = struct {
     /// Keeps a quiet stream open (a comment, on HTTP+SSE); null where
     /// nothing needs it.
     keepAliveFn: ?*const fn (o: *Out) Error!void = null,
+    /// Whether a message whose writing task was canceled partway can be
+    /// written on by another. Where it cannot (an HTTP response takes
+    /// nothing after such a write), a request its client cancels is stopped
+    /// once the message it is writing is whole.
+    resumes: bool = true,
 
     /// `Canceled`: the writing task was. `WriteFailed`: the stream broke.
     pub const Error = error{ WriteFailed, Canceled };
@@ -178,6 +184,8 @@ pub const Connection = struct {
     server: *Server,
     /// Private: where messages go, one at a time.
     out: aegis.BlockingGuarded(Writing),
+    /// Private: `Out.resumes`.
+    resumes: bool,
     options: Options,
     /// Private: one message taken at a time, in the order they come; once
     /// ended, no more are.
@@ -204,7 +212,7 @@ pub const Connection = struct {
     };
 
     pub fn init(gpa: Allocator, server: *Server, out: *Out, options: Options) Connection {
-        return .{ .gpa = gpa, .server = server, .out = .init(.{ .out = out }), .options = options };
+        return .{ .gpa = gpa, .server = server, .out = .init(.{ .out = out }), .resumes = out.resumes, .options = options };
     }
 
     /// Takes no more messages; stops what is still answering, its streams
@@ -724,17 +732,18 @@ const Job = struct {
     }
 
     fn respond(job: *Job, io: Io) Io.Cancelable!void {
+        var gate: Gate = .{ .to = .{ .target = &job.target, .end = &job.end } };
         var buffer: [2]Outcome = undefined;
         var select: Io.Select(Outcome) = .init(io, &buffer);
         // Every task of the select has ended before the job's memory goes:
         // a task still finishing would write into what is freed. What they
         // return lives in the job's arena.
         defer select.cancelDiscard();
-        select.concurrent(.done, answer, .{ job, io }) catch {
+        select.concurrent(.done, answer, .{ job, io, gate.sink() }) catch {
             // No task to spare for watching: answered here, where a cancel
             // the handler meets is this task's (its client's cancel reaches
             // it only through its sink, as `Closed`).
-            return job.finish(io, answer(job, io));
+            return job.finish(io, job.answer(io, gate.sink()));
         };
         select.concurrent(.canceled, waitCancel, .{ &job.cancel, io }) catch {
             const result = try select.await();
@@ -744,14 +753,14 @@ const Job = struct {
             .done => |result| return job.finish(io, result),
             // Canceled by its client: the request's task ends; nothing is
             // answered.
-            .canceled => {},
+            .canceled => if (!job.conn.resumes) try gate.shut(io),
         }
     }
 
-    fn answer(job: *Job, io: Io) Server.HandleError!Server.Reply {
+    fn answer(job: *Job, io: Io, sink: Sink) Server.HandleError!Server.Reply {
         const c = job.conn;
-        if (job.session) |session| return session.handle(io, job.arena.allocator(), job.request, job.sink());
-        return c.server.serve(io, job.arena.allocator(), job.request, c.principal, job.sink());
+        if (job.session) |session| return session.handle(io, job.arena.allocator(), job.request, sink);
+        return c.server.serve(io, job.arena.allocator(), job.request, c.principal, sink);
     }
 
     fn waitCancel(cancel: *const aegis.Signal(void), io: Io) Io.Cancelable!void {
@@ -784,10 +793,6 @@ const Job = struct {
         // It goes to the stream as it is written: a result is never copied
         // into a message first.
         return wentOut(c.sendAnswer(io, job.request.id, out));
-    }
-
-    fn sink(job: *Job) Sink {
-        return .{ .target = &job.target, .end = &job.end };
     }
 
     fn sendFn(t: *Sink.Target, io: Io, message: []const u8) Sink.SendError!void {

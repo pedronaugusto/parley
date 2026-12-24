@@ -103,8 +103,9 @@ const Session = struct {
     /// The event being written, between `begin` and `end`.
     event: sse.EventWriter = undefined,
     buffer: [256]u8 = undefined,
-    /// The connection's messages, an event each.
-    out: parley.stdio.Out = .{ .beginFn = begin, .endFn = end, .keepAliveFn = keepAlive },
+    /// The connection's messages, an event each. Once a write to the
+    /// response is canceled it takes no other.
+    out: parley.stdio.Out = .{ .beginFn = begin, .endFn = end, .keepAliveFn = keepAlive, .resumes = false },
 
     /// Lets the POSTs waiting through: the endpoint event is written, or
     /// the stream ended first. Its stream's task alone calls it, once.

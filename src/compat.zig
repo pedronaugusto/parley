@@ -20,6 +20,7 @@ const Server = @import("Server.zig");
 const Revision = @import("revision.zig").Revision;
 const Context = @import("context.zig").Context;
 const Sink = @import("context.zig").Sink;
+const Gate = @import("context.zig").Gate;
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -259,8 +260,9 @@ pub const Session = struct {
 
     /// `handle`, until the client cancels the request (`cancel`): its
     /// handler is stopped then, seeing `error.Canceled`, and the request is
-    /// `Closed`, with nothing to answer. For a transport that keeps no
-    /// requests of its own to cancel.
+    /// `Closed`, with nothing to answer. A message it is sending goes out
+    /// whole first: the stream may be shared with other requests. For a
+    /// transport that keeps no requests of its own to cancel.
     pub fn serve(s: *Session, io: Io, arena: Allocator, request: wire.Request, sink: Sink) Server.HandleError!Server.Reply {
         var running: Running = .{ .id = request.id };
         {
@@ -269,11 +271,12 @@ pub const Session = struct {
             try guard.value().running.append(s.gpa, &running);
         }
         defer s.finished(io, &running);
+        var gate: Gate = .{ .to = sink };
         var buffer: [2]Watched = undefined;
         var select: Io.Select(Watched) = .init(io, &buffer);
         // Both tasks have ended before the request's memory goes.
         defer select.cancelDiscard();
-        select.concurrent(.done, handle, .{ s, io, arena, request, sink }) catch
+        select.concurrent(.done, handle, .{ s, io, arena, request, gate.sink() }) catch
             // No task to spare: answered here, and never stopped.
             return s.handle(io, arena, request, sink);
         select.concurrent(.canceled, Running.waitCancel, .{ &running, io }) catch {
@@ -284,6 +287,7 @@ pub const Session = struct {
             .done => |reply| return reply,
             .canceled => |waited| {
                 try waited;
+                try gate.shut(io);
                 return error.Closed;
             },
         }

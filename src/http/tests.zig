@@ -1172,6 +1172,89 @@ test "a session's request its client cancels is stopped, alone or in a batch, an
     try expect.equal(std.http.Status.accepted, (try postOn(&h, io, arena.allocator(), session, cancel)).status);
 }
 
+/// A tool that does nothing but report progress until it is stopped, and one
+/// that answers once it was.
+const Chatter = struct {
+    var left: std.atomic.Value(bool) = .init(false);
+    const text: [8 << 10]u8 = @splat('p');
+
+    fn handle(call: *Call) Call.Error!parley.ToolResult {
+        defer left.store(true, .release);
+        var done: f64 = 0;
+        while (true) {
+            done += 1;
+            try call.progress(done, null, &text);
+        }
+    }
+
+    fn after(_: *Call) error{TestUnexpectedResult}!parley.ToolResult {
+        Stall.until(&left) catch return error.TestUnexpectedResult;
+        return .ofText("after");
+    }
+
+    fn add(core: *parley.Server, io: Io) !void {
+        left.store(false, .release);
+        try core.addTool(io, .{ .name = "chatter" }, handle);
+        try core.addTool(io, .{ .name = "after" }, after);
+    }
+
+    const cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":9}}";
+    const calls = [_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"chatter\",\"_meta\":{\"progressToken\":\"p\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"after\"}}",
+    };
+};
+
+test "a request canceled as it writes to a stream it shares leaves the others their answers: a batch over HTTP" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try Chatter.add(&h.core, io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try openSession(&h, io, a, "2025-03-26");
+    var url_buffer: [64]u8 = undefined;
+    var streamed = try h.client.send(io, .{ .method = .post, .url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port}), .headers = &.{
+        .{ .name = "Content-Type", .value = "application/json" },
+        .{ .name = "Accept", .value = "application/json, text/event-stream" },
+        .{ .name = "Mcp-Session-Id", .value = session },
+    }, .body = .{ .bytes = "[" ++ Chatter.calls[0] ++ "," ++ Chatter.calls[1] ++ "]" } });
+    defer streamed.deinit(io);
+    const data = try a.alloc(u8, 1 << 16);
+    var events: uplink.wire.sse.Reader = .init(streamed.readEnd(io), data);
+    try expectContains((try events.next()).?.data, "notifications/progress");
+    try expect.equal(std.http.Status.accepted, (try postOn(&h, io, a, session, Chatter.cancel)).status);
+    const last = while (try events.next()) |event| {
+        if (std.mem.find(u8, event.data, "notifications/progress") == null) break event.data;
+    } else return error.TestNoAnswer;
+    try expectContains(last, "\"id\":10,\"result\"");
+    try testing.expect(try events.next() == null);
+}
+
+test "a request canceled as it writes to a stream it shares leaves the others their answers: HTTP+SSE" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try Chatter.add(&h.core, io);
+    var c: SseClient = undefined;
+    try c.open(&h, io);
+    defer c.close(io);
+    try expect.equal(std.http.Status.accepted, try c.post(io, initialize_2024));
+    _ = try c.next();
+    for (Chatter.calls) |call| try expect.equal(std.http.Status.accepted, try c.post(io, call));
+    try expectContains(try c.next(), "notifications/progress");
+    try expect.equal(std.http.Status.accepted, try c.post(io, Chatter.cancel));
+    while (true) {
+        const event = try c.next();
+        if (std.mem.find(u8, event, "notifications/progress") != null) continue;
+        try expectContains(event, "\"id\":10,\"result\"");
+        break;
+    }
+}
+
 /// Admits everyone, as the principal their `X-Name` names; or, where a name
 /// is required, those that have one.
 const ByName = struct {
