@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ToolSpec.listed = false` adds a tool that is called by its name and is in no list.
 - `stdio.Out.resumes`: whether a message whose writing task was canceled can be written on by another task. An `Out` of a program's own that cannot says `false`.
 - `wire.writeCancelled` writes the notice that a request is given up.
+- `state.Sealer.openKept` opens state this process kept itself, which does not expire.
 - `Server.Answer` is a reply as the message that answers its request, made by `Server.answerOf`; `compat.Answers` gathers a batch's.
 - `parley.http` names `Hosts`, `Access`, `Admission`, `Pass`, `Refusal`, and `uplink`, the library its signatures take.
 - `oauth.Authorizer.Options.exchange`, 30 seconds: how long a refresh may take, and so how long a cancel waits for one. On an `Io` with no task to spare, which can keep no timeout, a refresh is refused with `ConcurrencyUnavailable`: write `.exchange = null` there, for no limit but the timeout in `fetch`.
@@ -60,6 +61,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task's `createdAt`, and the `ttl` it is kept for, count from `Call.runAsTask`, not from the call's arrival: a call that worked longer than that before it became a task answered with one its client could not find. The call answers with the task as it began, even where the task has ended and been let go since.
 - The answers to a batch (2025-03-26 and 2024-11-05) are together no longer than the server's message limit, on every transport: an answer the others leave no room for is an error under its request's id, and a batch that asks for more answers than would fit even so is refused whole, over HTTP with 413. A batch was held to the limit as it came in, and its answers to none.
 - A request a client cancels while it writes to a stream shared with others (progress of a batch over HTTP, anything over HTTP+SSE) is stopped once that message is out. Its handler was stopped in the write, after which the stream took nothing more, and the other requests' answers were lost.
+- A handler's state no longer expires while a session's client is asked for input: `Server.Options.request_state.ttl` is how long a 2026-07-28 client may keep what it was given, and a client that took longer to answer than that failed the request. A session takes no `requestState` or `inputResponses` its client sends: its revisions have neither.
 - A prompt's argument of the wrong type is refused by its name (`invalid arguments: ... at code`), as a tool's is; the message spoke of an input response nobody had asked for.
 - `http.Transport` keeps the header marks of the last `tools/list` alone, of the tools that have any; it kept every tool a server ever listed, and searched them one by one for each tool of a page. Names are held to each other in a schema of any number of marks in little more than the time to read it.
 - An entry of a `tools/list` answer that does not read is left out of what `Client.list` returns over HTTP.

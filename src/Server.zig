@@ -100,6 +100,8 @@ pub const RequestState = struct {
     /// The sealing key; null draws one when the server starts, so state
     /// sealed by one process opens only in it.
     key: ?[32]u8 = null,
+    /// How long a client may keep state it was given before it retries with
+    /// it. What a session keeps while its client is asked does not expire.
     ttl: Io.Duration = .fromSeconds(10 * 60),
 };
 
@@ -1194,7 +1196,12 @@ fn round(s: *Server, io: Io, arena: Allocator, context: *const Context, named: N
         result.responses = raw.bytes;
     }
     if (sealed) |text| {
-        result.state = s.sealer.open(io, arena, try named.binding(s, arena, context.principal), text) catch |err| switch (err) {
+        const binding = try named.binding(s, arena, context.principal);
+        // A session keeps its state itself while its client is asked
+        // (`compat.Session`), which may take longer than a client may keep
+        // what it was given.
+        const opened: state.OpenError![]const u8 = if (context.revision.stateless()) s.sealer.open(io, arena, binding, text) else s.sealer.openKept(arena, binding, text);
+        result.state = opened catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Tampered => return .{ .refused = failure(.invalid_params, "requestState is not one this server sealed for this request") },
             error.Expired => return .{ .refused = failure(.invalid_params, "requestState has expired: send the request again without it") },

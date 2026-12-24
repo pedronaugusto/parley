@@ -69,8 +69,10 @@ retries with the answers. What the handler keeps between rounds
 (`Call.setState`) travels with the client sealed with XChaCha20-Poly1305 under
 the server's key, bound to who asked, the method, the tool, prompt or
 resource with the arguments given it (however they are spelled), and an
-expiry: it can be neither read, changed nor replayed on another request. Asking a client for what it did not declare is `-32021`,
-naming the capability.
+expiry: it can be neither read, changed nor replayed on another request. A
+session keeps the state itself while its client is asked, however long that
+takes, and takes none from the client. Asking a client for what it did not
+declare is `-32021`, naming the capability.
 
 **Tasks.** A server given `Options.tasks` serves the tasks extension
 (`io.modelcontextprotocol/tasks`). A tool registered with `.task = .optional`

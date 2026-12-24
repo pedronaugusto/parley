@@ -234,6 +234,9 @@ pub const Session = struct {
         };
         const context = s.contextOf(io, m);
         var current = request;
+        // What only the later revision's retry carries is not the session's
+        // client's to give: input is asked of it here, and state kept.
+        if (givesInput(request.params, s.server.jsonLimits())) current.params = try withInput(arena, s.server.jsonLimits(), request.params, null, null);
         var rounds: u8 = 0;
         while (true) {
             const reply = try s.server.handle(io, arena, current, &context, sink);
@@ -643,9 +646,18 @@ fn writeParams(io: Io, w: *Writer, request: types.InputRequest, options: strand.
     }
 }
 
-/// `params` with `inputResponses` and `requestState` (when there is one)
-/// set, as a 2026-07-28 client's retry carries them.
-fn withInput(arena: Allocator, limits: strand.core.Limits, params: ?[]const u8, responses: []const u8, state: ?[]const u8) Allocator.Error![]const u8 {
+/// Whether `params` has what a 2026-07-28 client's retry carries.
+fn givesInput(params: ?[]const u8, limits: strand.core.Limits) bool {
+    var members: strand.json.Members = undefined;
+    members.init(params orelse return false, .{ .limits = limits });
+    while (members.next() catch null) |m| if (m.is("inputResponses") or m.is("requestState")) return true;
+    return false;
+}
+
+/// `params` with `inputResponses` and `requestState` as given, in place of
+/// any there are, as a 2026-07-28 client's retry carries them; without the
+/// one that is null.
+fn withInput(arena: Allocator, limits: strand.core.Limits, params: ?[]const u8, responses: ?[]const u8, state: ?[]const u8) Allocator.Error![]const u8 {
     var out: Writer.Allocating = .init(arena);
     const w = &out.writer;
     w.writeByte('{') catch return error.OutOfMemory;
@@ -660,11 +672,15 @@ fn withInput(arena: Allocator, limits: strand.core.Limits, params: ?[]const u8, 
             w.writeAll(object[m.start..m.valueEnd()]) catch return error.OutOfMemory;
         }
     }
-    if (!first) w.writeByte(',') catch return error.OutOfMemory;
-    w.writeAll("\"inputResponses\":") catch return error.OutOfMemory;
-    w.writeAll(responses) catch return error.OutOfMemory;
+    if (responses) |object| {
+        if (!first) w.writeByte(',') catch return error.OutOfMemory;
+        first = false;
+        w.writeAll("\"inputResponses\":") catch return error.OutOfMemory;
+        w.writeAll(object) catch return error.OutOfMemory;
+    }
     if (state) |sealed| {
-        w.writeAll(",\"requestState\":") catch return error.OutOfMemory;
+        if (!first) w.writeByte(',') catch return error.OutOfMemory;
+        w.writeAll("\"requestState\":") catch return error.OutOfMemory;
         wire.writeString(w, sealed) catch return error.OutOfMemory;
     }
     w.writeByte('}') catch return error.OutOfMemory;

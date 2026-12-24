@@ -25,6 +25,18 @@ fn greet(call: *Call) Call.Error!parley.ToolResult {
     return .ofText(answer.content.?.bytes);
 }
 
+/// Answers with the state it kept while its question was put.
+fn remembers(call: *Call) Call.Error!parley.ToolResult {
+    _ = try call.elicit("go", .{ .form = .{
+        .message = "Go on?",
+        .requested_schema = .{ .bytes = "{\"type\":\"object\"}" },
+    } }) orelse {
+        try call.setState("kept");
+        return error.InputRequired;
+    };
+    return .ofText(call.state() orelse "forgotten");
+}
+
 fn chatty(call: *Call) Call.Error!parley.ToolResult {
     try call.log(.info, null, "hello");
     try call.log(.debug, null, "too fine");
@@ -578,5 +590,36 @@ test "input the handler asks for goes to the client as the server's request, and
     try in.write(answer);
     const done = try readLine(&out);
     try expectContains(done, "\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"name\\\":\\\"ada\\\"}\"}]}");
+    in.close();
+}
+
+test "a session keeps a handler's state for as long as its client takes to answer, and takes none from the client" {
+    const io = testing.io;
+    // State given to a client is of no use to it from the start.
+    var server = try parley.Server.init(testing.allocator, io, .{ .info = .{ .name = "legacy", .version = "0" }, .validator = null, .request_state = .{ .ttl = .zero } });
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "remembers" }, remembers);
+    var in_storage: [4096]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [4096]u8 = undefined;
+    var out_read: [4096]u8 = undefined;
+    var out_write: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_read, &out_write);
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{}}}}\n");
+    _ = try readLine(&out);
+    try in.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+    // A later revision's members, which mean nothing in a session.
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"remembers\",\"requestState\":\"theirs\",\"inputResponses\":{\"go\":{\"action\":\"accept\",\"content\":{}}}}}\n");
+    const asked = try readLine(&out);
+    try expectContains(asked, "\"method\":\"elicitation/create\"");
+    const id_start = std.mem.find(u8, asked, "\"id\":").? + 5;
+    const id_end = std.mem.findScalarPos(u8, asked, id_start, ',').?;
+    var answer_buffer: [256]u8 = undefined;
+    try in.write(try std.mem.print(&answer_buffer, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{{\"action\":\"accept\",\"content\":{{}}}}}}\n", .{asked[id_start..id_end]}));
+    try expectContains(try readLine(&out), "\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}");
     in.close();
 }

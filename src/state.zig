@@ -70,6 +70,21 @@ pub const Sealer = struct {
     /// The payload `sealed` holds, when it was sealed by this key for this
     /// request and has not expired.
     pub fn open(s: *const Sealer, io: Io, arena: Allocator, binding: Binding, sealed: []const u8) OpenError![]const u8 {
+        const plain = try s.decrypted(arena, binding, sealed);
+        const expiry: Expiry = .fromRaw(std.mem.readInt(i64, plain[0..8], .big));
+        const now = Expiry.fromTimestampClamped(Io.Timestamp.now(io, .real), .down);
+        if (now.compare(expiry) != .lt) return error.Expired;
+        return plain[8..];
+    }
+
+    /// `open` for state this process kept itself and gave to nobody: it
+    /// does not expire.
+    pub fn openKept(s: *const Sealer, arena: Allocator, binding: Binding, sealed: []const u8) OpenKeptError![]const u8 {
+        return (try s.decrypted(arena, binding, sealed))[8..];
+    }
+
+    /// What `sealed` holds: eight bytes of expiry, then the payload.
+    fn decrypted(s: *const Sealer, arena: Allocator, binding: Binding, sealed: []const u8) OpenKeptError![]const u8 {
         const len = base64.Decoder.calcSizeForSlice(sealed) catch return error.Tampered;
         if (len < overhead) return error.Tampered;
         const raw = try arena.alloc(u8, len);
@@ -81,10 +96,7 @@ pub const Sealer = struct {
         const plain = try arena.alloc(u8, cipher.len);
         var ad: AssociatedData = .{};
         Aead.decrypt(plain, cipher, tag.*, ad.of(binding), nonce.*, s.key.expose().*) catch return error.Tampered;
-        const expiry: Expiry = .fromRaw(std.mem.readInt(i64, plain[0..8], .big));
-        const now = Expiry.fromTimestampClamped(Io.Timestamp.now(io, .real), .down);
-        if (now.compare(expiry) != .lt) return error.Expired;
-        return plain[8..];
+        return plain;
     }
 };
 
@@ -96,7 +108,10 @@ const Expiry = aegis.units.Instant(.real, .millisecond, i64);
 
 /// `Tampered`: not sealed by this key for this request (changed, forged, or
 /// from another request or principal). `Expired`: sealed, but too long ago.
-pub const OpenError = error{ Tampered, Expired, OutOfMemory };
+pub const OpenError = OpenKeptError || error{Expired};
+
+/// `OpenError`, for state that does not expire.
+pub const OpenKeptError = error{ Tampered, OutOfMemory };
 
 /// What a seal is bound to.
 pub const Binding = struct {
