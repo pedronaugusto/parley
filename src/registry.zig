@@ -202,7 +202,7 @@ pub fn headerParams(gpa: Allocator, schema: []const u8, limits: strand.core.Limi
         found.deinit(gpa);
     }
     try collectHeaders(gpa, &found, root, &.{});
-    if (!marksBelowProperties(root, false)) return error.InvalidSchema;
+    if (!marksThroughProperties(root, .root)) return error.InvalidSchema;
     for (found.items, 0..) |a, i| for (found.items[0..i]) |b| {
         if (std.ascii.eqlIgnoreCase(a.name, b.name)) return error.InvalidSchema;
     };
@@ -260,25 +260,30 @@ fn collectHeaders(gpa: Allocator, found: *std.ArrayList(HeaderParam), schema: st
     }
 }
 
-/// Whether every `x-mcp-header` in `schema` is reached through
-/// `properties` alone (`under` says whether `schema` itself was).
-fn marksBelowProperties(schema: strand.json.Value, under: bool) bool {
+/// How a schema is reached from the root: the root itself, `properties`
+/// alone, or anything else on the way (`items`, `oneOf`, `$defs`).
+const Reached = enum { root, properties, otherwise };
+
+/// Whether every `x-mcp-header` in `schema`, `reached` so, is on a schema
+/// reached through `properties` alone.
+fn marksThroughProperties(schema: strand.json.Value, reached: Reached) bool {
     switch (schema) {
         .object => |object| {
             for (object) |m| {
-                if (std.mem.eql(u8, m.key, "x-mcp-header") and !under) return false;
+                if (std.mem.eql(u8, m.key, "x-mcp-header") and reached != .properties) return false;
                 if (std.mem.eql(u8, m.key, "properties")) {
+                    const below: Reached = if (reached == .otherwise) .otherwise else .properties;
                     if (m.value == .object) for (m.value.object) |p| {
-                        if (!marksBelowProperties(p.value, true)) return false;
+                        if (!marksThroughProperties(p.value, below)) return false;
                     };
                     continue;
                 }
-                if (!marksBelowProperties(m.value, false)) return false;
+                if (!marksThroughProperties(m.value, .otherwise)) return false;
             }
             return true;
         },
         .array => |items| {
-            for (items) |item| if (!marksBelowProperties(item, false)) return false;
+            for (items) |item| if (!marksThroughProperties(item, .otherwise)) return false;
             return true;
         },
         else => return true,

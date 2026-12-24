@@ -176,6 +176,20 @@ const schema_examples = [_][]const u8{
     "{\"type\":\"object\",\"items\":{\"x-mcp-header\":\"I\"},\"properties\":{}}",
 };
 
+test "a mark reached other than through properties alone is refused, however deep" {
+    const gpa = std.testing.allocator;
+    const marked = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"A\"}}}";
+    const below = try registry.headerParams(gpa, "{\"type\":\"object\",\"properties\":{\"in\":" ++ marked ++ "}}", wire_limits);
+    defer registry.freeHeaderParams(gpa, below);
+    try shake.expect.equal(@as(usize, 1), below.len);
+    for ([_][]const u8{
+        "{\"type\":\"object\",\"x-mcp-header\":\"R\"}",
+        "{\"type\":\"object\",\"properties\":{\"list\":{\"type\":\"array\",\"items\":" ++ marked ++ "}}}",
+        "{\"type\":\"object\",\"oneOf\":[" ++ marked ++ "]}",
+        "{\"type\":\"object\",\"$defs\":{\"d\":" ++ marked ++ "}}",
+    }) |schema| try shake.expect.failure(error.InvalidSchema, registry.headerParams(gpa, schema, wire_limits));
+}
+
 /// The `x-mcp-header` marks of any input schema (a client reads them from
 /// any server): found or refused, never more than once a name, each a
 /// token naming a property's place; nothing kept when refused.
