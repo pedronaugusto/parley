@@ -151,6 +151,34 @@ test "a session keeps nothing of an initialize it refuses, however many come" {
     try expectContains(reply.result.json, "\"protocolVersion\":\"2025-11-25\"");
 }
 
+test "a request the session fails to ask its client for want of memory leaves nothing of it in the session" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    // The client answers nothing: a request that was asked fails at once.
+    var session: parley.compat.Session = .init(testing.allocator, &server, .{ .input_timeout = .zero });
+    defer session.deinit();
+    var opening: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer opening.deinit();
+    const opened = try session.handle(io, opening.allocator(), .{ .id = .{ .integer = 1 }, .method = "initialize", .params = "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{}}}" }, .none);
+    try testing.expect(opened == .result);
+    var allowed: usize = 0;
+    while (true) : (allowed += 1) {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var failing: testing.FailingAllocator = .init(arena.allocator(), .{ .fail_index = allowed });
+        const handled = session.handle(io, failing.allocator(), .{ .id = .{ .integer = 2 }, .method = "tools/call", .params = "{\"name\":\"greet\"}" }, .none);
+        {
+            var held = session.held.acquireUncancelable(io);
+            defer held.deinit(io);
+            try expect.equal(@as(usize, 0), held.value().outgoing.items.len);
+        }
+        if (failing.has_induced_failure) continue;
+        try testing.expectEqualStrings("the client did not give the input the request needs", (try handled).failure.message);
+        break;
+    }
+}
+
 test "2025-03-26 and 2024-11-05 are answered as asked, and a later session's handshake as before" {
     for ([_][]const u8{ "2025-03-26", "2024-11-05", "2025-11-25" }) |version| {
         var server = try newServer(testing.io);

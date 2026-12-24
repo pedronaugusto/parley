@@ -525,6 +525,9 @@ pub const Session = struct {
     fn ask(s: *Session, io: Io, arena: Allocator, requests: []const @import("Call.zig").Pending, sink: Sink) AskError![]const u8 {
         var pending: std.ArrayList(*Outgoing) = .empty;
         defer for (pending.items) |o| s.retire(io, o);
+        // Each is retired once it is among the session's: nothing may fail
+        // between the two.
+        try pending.ensureTotalCapacity(arena, requests.len);
         for (requests) |r| {
             const o = try arena.create(Outgoing);
             o.* = .{ .id = s.next_id.fetchAddWrapping(.fromRaw(1), .monotonic).raw() };
@@ -534,7 +537,7 @@ pub const Session = struct {
                 if (guard.value().ended) return error.Refused;
                 try guard.value().outgoing.append(s.gpa, o);
             }
-            try pending.append(arena, o);
+            pending.appendAssumeCapacity(o);
             var out: Writer.Allocating = .init(arena);
             const w = &out.writer;
             w.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":", .{ o.id, r.request.method() }) catch return error.OutOfMemory;
