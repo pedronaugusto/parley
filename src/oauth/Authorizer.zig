@@ -268,10 +268,16 @@ const Registered = struct {
     /// Erased as it is freed.
     secret: ?aegis.SecretBytes,
     method: Method,
+    /// When its secret stops being one, in Unix seconds; null: never.
+    secret_expires_at: ?i64,
 
     /// The client, borrowed.
     fn client(r: *const Registered) oauth.Client {
         return .{ .id = r.id, .credentials = withSecret(r.method, if (r.secret) |*s| s.expose() else "") };
+    }
+
+    fn expired(r: *const Registered, io: Io) bool {
+        return Io.Clock.real.now(io).toSeconds() >= r.secret_expires_at orelse return false;
     }
 
     fn deinit(r: *Registered, gpa: Allocator) void {
@@ -426,6 +432,7 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
         if (a.usable(&kept, io, challenge.scope)) return;
     };
     const registered = try a.registeredWith(as);
+    if (h.registered) |*r| if (r.expired(io)) a.forgetClient(h);
     // Refused tokens that can be refreshed, and no more scope asked for:
     // a refresh first, before any client is registered, and a sign-in only
     // if it is refused and the store holds no other program's since.
@@ -452,6 +459,8 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
         .tokens => |set| return a.keep(h, io, key, set),
         .refused => |e| {
             std.log.scoped(.parley_oauth).warn("the token endpoint refused: {f}", .{e});
+            // The next renewal registers anew.
+            if (registered == null and e.code == .invalid_client) a.forgetClient(h);
             return error.TokenRefused;
         },
     }
@@ -479,7 +488,12 @@ fn refresh(a: *Authorizer, h: *Held, io: Io, key: []const u8, as: *const oauth.m
             a.keep(h, io, key, renewed);
             return .kept;
         },
-        .refused => return .refused,
+        .refused => |e| {
+            // The server knows the client no more: signing in as it would
+            // be refused too, so one is registered anew for that.
+            if (h.registered) |*r| if (e.code == .invalid_client and std.mem.eql(u8, r.id, client.id)) a.forgetClient(h);
+            return .refused;
+        },
     }
 }
 
@@ -633,10 +647,16 @@ fn forgetServer(a: *Authorizer, h: *Held, io: Io, arena: Allocator) (Allocator.E
     if (h.active) |*set| set.deinit();
     h.active = null;
     h.kept = false;
-    if (h.registered) |*r| r.deinit(a.gpa);
-    h.registered = null;
+    a.forgetClient(h);
     if (h.issuer) |i| a.gpa.free(i);
     h.issuer = null;
+}
+
+/// Forgets the client registered in this run, if one was: the next sign-in
+/// registers another.
+fn forgetClient(a: *Authorizer, h: *Held) void {
+    if (h.registered) |*r| r.deinit(a.gpa);
+    h.registered = null;
 }
 
 /// Where tokens are kept: the server and the resource they are for.
@@ -646,7 +666,7 @@ fn storeKey(a: *const Authorizer, h: *const Held, arena: Allocator) Allocator.Er
 
 /// The client a user signs in to where none was registered beforehand with
 /// `as`: the metadata document's URL where `as` takes one, else one
-/// registered now, once.
+/// registered now, kept until the server refuses it or its secret expires.
 fn clientFor(a: *Authorizer, h: *Held, io: Io, as: *const oauth.metadata.AuthorizationServer, code: *const AuthorizationCode) RenewError!oauth.Client {
     if (code.metadata_url) |url| if (as.client_id_metadata_document_supported) return .{ .id = url };
     if (h.registered == null) h.registered = try a.register(io, as, code);
@@ -730,11 +750,13 @@ fn register(a: *Authorizer, io: Io, as: *const oauth.metadata.AuthorizationServe
             };
             const id = try a.gpa.dupe(u8, r.client_id);
             errdefer a.gpa.free(id);
-            const bytes = given orelse return .{ .id = id, .secret = null, .method = method };
+            const bytes = given orelse return .{ .id = id, .secret = null, .method = method, .secret_expires_at = null };
             var secret: aegis.SecretBytes = try .init(a.gpa, bytes.len);
             errdefer secret.deinit(a.gpa);
             secret.replace(bytes) catch aegis.assert.never("a secret allocated to its length, apart from what it copies, holds it");
-            return .{ .id = id, .secret = secret, .method = method };
+            // 0: it does not expire (RFC 7591 §3.2.1).
+            const expires_at = r.client_secret_expires_at orelse 0;
+            return .{ .id = id, .secret = secret, .method = method, .secret_expires_at = if (expires_at == 0) null else expires_at };
         },
     }
 }

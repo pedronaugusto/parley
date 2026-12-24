@@ -58,6 +58,10 @@ const Provider = struct {
     /// with from then on; null: clients are public. Set before the first
     /// request.
     secret: ?[]const u8 = null,
+    /// When that secret expires, in Unix seconds; 0: never.
+    secret_expires_at: i64 = 0,
+    /// A client the token endpoint knows no more.
+    forgotten: ?[]const u8 = null,
     /// How a client given a secret is registered to authenticate, whatever it
     /// asked for.
     registered_method: []const u8 = "client_secret_post",
@@ -128,7 +132,7 @@ const Provider = struct {
             p.application_type_named = std.mem.find(u8, body, "\"application_type\":\"native\"") != null;
             p.mutex.unlock(io);
             response.status = .created;
-            if (p.secret) |secret| return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"client_secret\":\"{s}\",\"client_secret_expires_at\":0,\"token_endpoint_auth_method\":\"{s}\"}}", .{ count, secret, p.registered_method }));
+            if (p.secret) |secret| return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"client_secret\":\"{s}\",\"client_secret_expires_at\":{d},\"token_endpoint_auth_method\":\"{s}\"}}", .{ count, secret, p.secret_expires_at, p.registered_method }));
             return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"token_endpoint_auth_method\":\"none\"}}", .{count}));
         }
         if (std.mem.eql(u8, path, "/authorize")) return p.authorize(io, arena, request, response);
@@ -234,6 +238,10 @@ const Provider = struct {
             p.refreshed_with = try std.mem.print(&p.refreshed_with_buffer, "{s}", .{field(arena, body, "refresh_token") orelse ""});
         }
         if (p.secret) |secret| if (!std.mem.eql(u8, field(arena, body, "client_secret") orelse "", secret)) {
+            response.status = .unauthorized;
+            return response.send(io, "{\"error\":\"invalid_client\"}");
+        };
+        if (p.forgotten) |id| if (std.mem.eql(u8, field(arena, body, "client_id") orelse "", id)) {
             response.status = .unauthorized;
             return response.send(io, "{\"error\":\"invalid_client\"}");
         };
@@ -588,6 +596,52 @@ test "a second run whose first was given a secret is refused the refresh, regist
     try expect.equal(@as(u32, 0), provider.refreshes);
     try expect.equal(@as(u32, 2), provider.registrations);
     try expect.equal(@as(u32, 2), provider.sign_ins);
+}
+
+test "a client the server knows no more, or whose secret has expired, is registered again in the same run" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const Case = struct { secret: ?[]const u8, expires_at: i64 = 0, forgotten: ?[]const u8 = null, registrations: u32 };
+    for ([_]Case{
+        .{ .secret = null, .forgotten = "registered-1", .registrations = 2 },
+        .{ .secret = "s3cret", .forgotten = "registered-1", .registrations = 2 },
+        .{ .secret = "s3cret", .expires_at = 1, .registrations = 2 },
+        .{ .secret = "s3cret", .expires_at = std.math.maxInt(i64), .registrations = 1 },
+        .{ .secret = "s3cret", .registrations = 1 },
+    }) |case| {
+        var provider: Provider = undefined;
+        try provider.start(io);
+        defer provider.stop(io);
+        provider.secret = case.secret;
+        provider.secret_expires_at = case.expires_at;
+        var web: uplink.Client = .init(gpa, .{});
+        defer web.deinit(io);
+        var mcp: Guarded = undefined;
+        try mcp.start(gpa, io, &web, provider.base);
+        defer mcp.stop(io);
+        var browser: Browser = .{ .web = &web };
+        var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{ .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } } });
+        defer authorizer.deinit();
+        const auth = authorizer.authorization();
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        try testing.expect(try auth.refused(io, null, 401, &.{"Bearer"}));
+        {
+            provider.mutex.lockUncancelable(io);
+            defer provider.mutex.unlock(io);
+            provider.forgotten = case.forgotten;
+        }
+        // The server takes the tokens no more.
+        const sent = (try auth.credentials(io, arena, "POST", mcp.url)).?;
+        try testing.expect(try auth.refused(io, sent.authorization, 401, &.{"Bearer"}));
+        provider.mutex.lockUncancelable(io);
+        defer provider.mutex.unlock(io);
+        try expect.equal(case.registrations, provider.registrations);
+        // Signed in again only as the new client: the one still known refreshes.
+        try expect.equal(case.registrations, provider.sign_ins);
+        try expect.equal(@as(u32, if (case.registrations == 1) 1 else 0), provider.refreshes);
+    }
 }
 
 test "a server that registers the client for a key or a certificate it has none of: the refusal stands, and says so" {
