@@ -195,8 +195,8 @@ pub fn close(t: *Transport, io: Io) void {
 
 pub fn deinit(t: *Transport) void {
     if (t.session) |s| t.gpa.free(s);
-    var marks = t.marks.teardown();
-    freeMarks(t.gpa, &marks);
+    const marks = t.marks.teardown();
+    freeMarks(t.gpa, marks);
 }
 
 fn freeMarks(gpa: Allocator, marks: *Marks) void {
