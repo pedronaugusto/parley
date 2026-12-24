@@ -720,15 +720,19 @@ fn register(a: *Authorizer, io: Io, as: *const oauth.metadata.AuthorizationServe
             // What the server registered, which may differ from what was
             // asked.
             const method = if (r.token_endpoint_auth_method) |m| Method.parse(m) orelse return error.NoAuthMethod else asked;
-            if (method == .private_key_jwt) return error.NoAuthMethod;
-            if (method != .none and r.client_secret == null) return error.RegistrationRefused;
+            const given: ?[]const u8 = switch (method) {
+                .none => null,
+                .client_secret_basic, .client_secret_post, .client_secret_jwt => r.client_secret orelse return error.RegistrationRefused,
+                // A key or a certificate, which a client registered here has
+                // none of.
+                .private_key_jwt, .tls_client_auth, .self_signed_tls_client_auth => return error.NoAuthMethod,
+            };
             const id = try a.gpa.dupe(u8, r.client_id);
             errdefer a.gpa.free(id);
-            if (method == .none) return .{ .id = id, .secret = null, .method = method };
-            const given = r.client_secret.?;
-            var secret: aegis.SecretBytes = try .init(a.gpa, given.len);
+            const bytes = given orelse return .{ .id = id, .secret = null, .method = method };
+            var secret: aegis.SecretBytes = try .init(a.gpa, bytes.len);
             errdefer secret.deinit(a.gpa);
-            secret.replace(given) catch aegis.assert.never("a secret allocated to its length, apart from what it copies, holds it");
+            secret.replace(bytes) catch aegis.assert.never("a secret allocated to its length, apart from what it copies, holds it");
             return .{ .id = id, .secret = secret, .method = method };
         },
     }

@@ -58,6 +58,9 @@ const Provider = struct {
     /// with from then on; null: clients are public. Set before the first
     /// request.
     secret: ?[]const u8 = null,
+    /// How a client given a secret is registered to authenticate, whatever it
+    /// asked for.
+    registered_method: []const u8 = "client_secret_post",
     /// JWT-bearer grants given.
     grants: u32 = 0,
     /// How the token endpoint takes DPoP: not at all, with a proof, or with a
@@ -125,7 +128,7 @@ const Provider = struct {
             p.application_type_named = std.mem.find(u8, body, "\"application_type\":\"native\"") != null;
             p.mutex.unlock(io);
             response.status = .created;
-            if (p.secret) |secret| return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"client_secret\":\"{s}\",\"client_secret_expires_at\":0,\"token_endpoint_auth_method\":\"client_secret_post\"}}", .{ count, secret }));
+            if (p.secret) |secret| return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"client_secret\":\"{s}\",\"client_secret_expires_at\":0,\"token_endpoint_auth_method\":\"{s}\"}}", .{ count, secret, p.registered_method }));
             return response.send(io, try arena.print("{{\"client_id\":\"registered-{d}\",\"token_endpoint_auth_method\":\"none\"}}", .{count}));
         }
         if (std.mem.eql(u8, path, "/authorize")) return p.authorize(io, arena, request, response);
@@ -550,6 +553,32 @@ test "a second run whose first was given a secret is refused the refresh, regist
     try expect.equal(@as(u32, 0), provider.refreshes);
     try expect.equal(@as(u32, 2), provider.registrations);
     try expect.equal(@as(u32, 2), provider.sign_ins);
+}
+
+test "a server that registers the client for a key or a certificate it has none of: the refusal stands, and says so" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    for ([_][]const u8{ "tls_client_auth", "self_signed_tls_client_auth", "private_key_jwt" }) |method| {
+        var provider: Provider = undefined;
+        try provider.start(io);
+        defer provider.stop(io);
+        provider.secret = "s3cret";
+        provider.registered_method = method;
+        var web: uplink.Client = .init(gpa, .{});
+        defer web.deinit(io);
+        var mcp: Guarded = undefined;
+        try mcp.start(gpa, io, &web, provider.base);
+        defer mcp.stop(io);
+        var browser: Browser = .{ .web = &web };
+        var authorizer: Authorizer = .init(gpa, &web, mcp.url, .{ .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } } });
+        defer authorizer.deinit();
+        try testing.expect(!try authorizer.authorization().refused(io, null, 401, &.{"Bearer"}));
+        try expect.equal(@as(?anyerror, error.NoAuthMethod), authorizer.failure(io));
+        provider.mutex.lockUncancelable(io);
+        defer provider.mutex.unlock(io);
+        try expect.equal(@as(u32, 1), provider.registrations);
+        try expect.equal(@as(u32, 0), provider.sign_ins);
+    }
 }
 
 test "tokens kept for another client than the one registered beforehand are not refreshed" {
