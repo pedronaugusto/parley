@@ -746,6 +746,53 @@ test "a session ended to make room for another ends its stream too" {
     _ = try stream.collect(a, io, .limited(1 << 16));
 }
 
+test "a session a request waits on is not idle: opening others neither ends it nor takes its place first" {
+    const io = testing.io;
+    const cases = [_]struct { idle: Io.Duration, max: u32 }{
+        .{ .idle = .fromMilliseconds(50), .max = 1024 },
+        .{ .idle = .fromSeconds(600), .max = 2 },
+    };
+    for (cases) |case| {
+        var h: Harness = undefined;
+        try h.start(io);
+        defer h.stop(io);
+        try h.core.addTool(io, .{ .name = "greet" }, greet);
+        h.endpoint.options.session_idle = case.idle;
+        h.endpoint.options.max_sessions = case.max;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const session = try openSessionAs(&h, io, a, "2025-03-26", "{\"elicitation\":{}}");
+        var url_buffer: [64]u8 = undefined;
+        // The call, whose handler waits for the user's answer.
+        var calling = try h.client.send(io, .{ .method = .post, .url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port}), .headers = &.{
+            .{ .name = "Content-Type", .value = "application/json" },
+            .{ .name = "Accept", .value = "application/json, text/event-stream" },
+            .{ .name = "Mcp-Session-Id", .value = session },
+        }, .body = .{ .bytes = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"greet\"}}" } });
+        defer calling.deinit(io);
+        const data = try a.alloc(u8, 1 << 16);
+        var events: uplink.wire.sse.Reader = .init(calling.readEnd(io), data);
+        const asked = try parley.wire.decode(a, (try events.next()).?.data, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+        try testing.expectEqualStrings("elicitation/create", asked.request.method);
+
+        // Two more sessions, the first idle by the time the second opens.
+        const idle = try openSession(&h, io, a, "2025-03-26");
+        try io.sleep(.fromMilliseconds(100), .awake);
+        _ = try openSession(&h, io, a, "2025-03-26");
+        const ping = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}";
+        try expect.equal(std.http.Status.not_found, (try postOn(&h, io, a, idle, ping)).status);
+
+        const answer = try a.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"action\":\"accept\",\"content\":{{\"name\":\"ada\"}}}}}}", .{asked.request.id.integer});
+        try expect.equal(std.http.Status.accepted, (try postOn(&h, io, a, session, answer)).status);
+        const answered = (try events.next()).?.data;
+        try expectContains(answered, "\"id\":2,\"result\"");
+        try expectContains(answered, "ada");
+        // The end of the call is a use of the session too.
+        try expect.equal(std.http.Status.ok, (try postOn(&h, io, a, session, ping)).status);
+    }
+}
+
 var stream_open: std.atomic.Value(bool) = .init(false);
 
 /// Opens the session's stream and reads it to its end.
@@ -940,9 +987,14 @@ test "a batch whose request is answered on the connection's task, canceled there
 
 /// Opens a session at `version` and returns its id.
 fn openSession(h: *Harness, io: Io, arena: std.mem.Allocator, version: []const u8) ![]const u8 {
+    return openSessionAs(h, io, arena, version, "{}");
+}
+
+/// The same, for a client whose capabilities are `capabilities`.
+fn openSessionAs(h: *Harness, io: Io, arena: std.mem.Allocator, version: []const u8, capabilities: []const u8) ![]const u8 {
     var url_buffer: [64]u8 = undefined;
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
-    const body = try arena.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"{s}\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"t\",\"version\":\"0\"}}}}}}", .{version});
+    const body = try arena.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"{s}\",\"capabilities\":{s},\"clientInfo\":{{\"name\":\"t\",\"version\":\"0\"}}}}}}", .{ version, capabilities });
     var opened = try h.client.send(io, .{ .method = .post, .url = url, .headers = &.{
         .{ .name = "Content-Type", .value = "application/json" },
         .{ .name = "Accept", .value = "application/json, text/event-stream" },

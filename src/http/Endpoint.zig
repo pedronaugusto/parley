@@ -50,8 +50,20 @@ const Entry = struct {
     refs: aegis.Atomic(Holders) = .init(.fromRaw(1)),
     /// Whether its GET stream is open (one at a time).
     streaming: aegis.Atomic(Streaming) = .init(.closed),
-    /// When it was last used.
+    /// When a request on it last came or ended.
     used: aegis.Atomic(Instant),
+
+    /// Whether a request, or its stream, holds it beside the table: asked
+    /// under the table's lock, which every hold is taken under.
+    fn inUse(entry: *const Entry) bool {
+        return entry.refs.load(.acquire).compare(.fromRaw(1)) == .gt;
+    }
+
+    /// The end of a request on it: from now it may be idle.
+    fn done(entry: *Entry, io: Io, gpa: Allocator) void {
+        entry.used.store(now(io), .monotonic);
+        entry.release(gpa);
+    }
 
     fn release(entry: *Entry, gpa: Allocator) void {
         if (!entry.refs.fetchSubWrapping(.fromRaw(1), .acq_rel).eql(.fromRaw(1))) return;
@@ -85,9 +97,11 @@ pub const Options = struct {
     /// is told apart. Outlives the endpoint.
     access: ?*Access = null,
     /// Sessions (2025-11-25 and before) open at once; the one idle longest
-    /// is ended to make room.
+    /// is ended to make room, and where none is idle the one whose last
+    /// request came or ended first.
     max_sessions: u32 = 1024,
-    /// A session unused this long is ended.
+    /// A session idle this long, with no request being answered and no
+    /// stream open, is ended.
     session_idle: Io.Duration = .fromSeconds(10 * 60),
     /// Requests of one batch answered at once (2025-03-26 and 2024-11-05);
     /// the ones past it wait their turn. At least one is.
@@ -163,7 +177,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     // A batch, on a session whose revision has them (2025-03-26 and
     // 2024-11-05); anywhere else the decode refuses it.
     if (wire.isBatch(body)) if (session_id) |id| if (e.lookup(io, id)) |entry| {
-        defer entry.release(e.gpa);
+        defer entry.done(io, e.gpa);
         if (entry.session.revision(io).batches()) return e.serveBatch(io, arena, request, response, entry, pass, body);
     };
 
@@ -177,7 +191,7 @@ fn handle(e: *Endpoint, io: Io, request: *Request, response: *Response) anyerror
     // The session era: a request naming a session, or one opening it.
     if (session_id) |id| {
         const entry = e.lookupFor(io, id, principal) orelse return refuse(io, response, .not_found, idOf(message), .invalid_request, no_session);
-        defer entry.release(e.gpa);
+        defer entry.done(io, e.gpa);
         return e.serveSession(io, arena, request, response, entry, message);
     }
     // `initialize` opens a session, unless it carries a 2026-07-28 `_meta`:
@@ -330,7 +344,8 @@ fn create(e: *Endpoint, io: Io, principal: ?[]const u8) (Allocator.Error || Io.R
 }
 
 /// Adds `entry`, which the table then holds too, ending sessions idle too
-/// long, and the one idle longest when there is no room.
+/// long, and one more when there is no room: the one idle longest, or, where
+/// each is in use, the one used longest ago.
 fn admit(e: *Endpoint, io: Io, entry: *Entry) (Allocator.Error || Io.Cancelable)!void {
     var held = try e.sessions.acquire(io);
     defer held.deinit(io);
@@ -340,17 +355,21 @@ fn admit(e: *Endpoint, io: Io, entry: *Entry) (Allocator.Error || Io.Cancelable)
     var i: usize = 0;
     while (i < sessions.items.len) {
         const old = sessions.items[i];
-        if (old.used.load(.monotonic).saturatingDurationTo(t).compare(idle) == .gt and old.streaming.load(.acquire) == .closed) {
+        if (!old.inUse() and old.used.load(.monotonic).saturatingDurationTo(t).compare(idle) == .gt) {
             _ = sessions.swapRemove(i);
             e.drop(io, old);
         } else i += 1;
     }
     if (sessions.items.len >= e.options.max_sessions) {
         var oldest: usize = 0;
-        for (sessions.items, 0..) |x, k| if (x.used.load(.monotonic).compare(sessions.items[oldest].used.load(.monotonic)) == .lt) {
-            oldest = k;
-        };
-        e.drop(io, sessions.swapRemove(oldest));
+        var idlest: ?usize = null;
+        for (sessions.items, 0..) |x, k| {
+            const used = x.used.load(.monotonic);
+            if (used.compare(sessions.items[oldest].used.load(.monotonic)) == .lt) oldest = k;
+            if (x.inUse()) continue;
+            if (idlest == null or used.compare(sessions.items[idlest.?].used.load(.monotonic)) == .lt) idlest = k;
+        }
+        e.drop(io, sessions.swapRemove(idlest orelse oldest));
     }
     try sessions.append(e.gpa, entry);
     _ = entry.refs.fetchAddWrapping(.fromRaw(1), .acq_rel);
@@ -579,7 +598,7 @@ fn openStream(e: *Endpoint, io: Io, request: *Request, response: *Response, sess
     if (std.mem.find(u8, accept, "text/event-stream") == null)
         return refuse(io, response, .not_acceptable, null, .invalid_request, "Accept must list text/event-stream");
     const entry = e.lookupFor(io, id, principal) orelse return refuse(io, response, .not_found, null, .invalid_request, no_session);
-    defer entry.release(e.gpa);
+    defer entry.done(io, e.gpa);
     if (entry.streaming.swap(.open, .acq_rel) == .open) return refuse(io, response, .conflict, null, .invalid_request, "The session's stream is open already");
     defer entry.streaming.store(.closed, .release);
     var stream: Stream = .init(io, response);

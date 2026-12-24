@@ -55,6 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An answer holds nothing of a handler's context: what a tool, a resource or an input request gives from it is copied before the call lets go of the entry, so once a remove has returned the context may be freed, whatever is still being written. A tool added with `addTool`, which has no context, is answered from what it returned as before.
 - A task's `createdAt`, and the `ttl` it is kept for, count from `Call.runAsTask`, not from the call's arrival: a call that worked longer than that before it became a task answered with one its client could not find. The call answers with the task as it began, even where the task has ended and been let go since.
 - The answers to a batch (2025-03-26 and 2024-11-05) are together no longer than the server's message limit, on every transport: an answer the others leave no room for is an error under its request's id, and a batch that asks for more answers than would fit even so is refused whole, over HTTP with 413. A batch was held to the limit as it came in, and its answers to none.
+- A session of `http.Endpoint` is not idle while one of its requests is being answered, and is idle from when its last request or stream ended: a call that waited for the user longer than `session_idle` lost its session to the next client that opened one. Where there are `max_sessions`, one no request uses makes room first.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 
 ## [0.10.0] - 2026-12-22
