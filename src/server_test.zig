@@ -346,6 +346,29 @@ test "a schema of hundreds of properties is listed with its tool, and asked with
     try expectContains(try ask(&s, a, &r, "tools/call", "{\"name\":\"wide\"," ++ meta ++ "}"), try a.print("\"requestedSchema\":{s}", .{schema}));
 }
 
+fn askLong(call: *Call) Call.Error!parley.ToolResult {
+    const message = try call.arena.alloc(u8, 40 << 10);
+    @memset(message, 'q');
+    _ = try call.elicit("long", .{ .form = .{ .message = message, .requested_schema = .{ .bytes = "{\"type\":\"object\"}" } } });
+    return error.InputRequired;
+}
+
+test "input is asked for with a text of more than half the message limit" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s = try newServer(io);
+    defer s.deinit(io);
+    s.options.limits.message = .literal("64KiB");
+    var r: Recorder = .{ .gpa = testing.allocator };
+    defer r.deinit();
+    try s.addTool(io, .{ .name = "long" }, askLong);
+    const asked = try ask(&s, a, &r, "tools/call", "{\"name\":\"long\"," ++ meta ++ "}");
+    try expectContains(asked, "\"resultType\":\"input_required\"");
+    try testing.expect(asked.len > 40 << 10);
+}
+
 test "input across rounds: asked, retried with the answer and the sealed state, completed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

@@ -1235,7 +1235,10 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named
     if (call.pending.items.len > s.options.limits.input_requests) return failure(.internal_error, "the handler asked for more input than the server allows at once");
     // Written once here, where one that cannot be is refused: the transport
     // writes them in its own form, from a copy, as what the handler asked
-    // with may be its context's, freed once the call lets go of it.
+    // with may be its context's, freed once the call lets go of it. Written
+    // within the server's limits, it is copied within none: a copy counts
+    // each byte of a text as an item, which is not what they count.
+    const copied: strand.core.Limits = .sized(std.math.maxInt(usize));
     var buffer: [256]u8 = undefined;
     var tried: Writer.Discarding = .init(&buffer);
     const requests = try arena.alloc(Call.Pending, call.pending.items.len);
@@ -1243,7 +1246,7 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named
         strand.json.write(&tried.writer, p.request, types.valueOptions(arena, s.jsonLimits())) catch |err| return unwritten(err);
         asked.* = .{
             .key = try arena.dupe(u8, p.key),
-            .request = strand.core.cloneLeaky(arena, p.request, s.jsonLimits()) catch |err| return switch (err) {
+            .request = strand.core.cloneLeaky(arena, p.request, copied) catch |err| return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => error.TooLong,
                 else => error.NotJson,
