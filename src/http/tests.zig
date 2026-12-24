@@ -190,6 +190,56 @@ const Marked = struct {
     }
 };
 
+fn page(arena: std.mem.Allocator, prefix: []const u8, n: usize, mark: []const u8) ![]const u8 {
+    var out: Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    try w.writeAll("{\"tools\":[");
+    for (0..n) |i| {
+        if (i != 0) try w.writeByte(',');
+        try w.print("{{\"name\":\"{s}{d}\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"a\":{{\"type\":\"string\"{s}}}}}}}}}", .{ prefix, i, mark });
+    }
+    try w.writeAll("]}");
+    return out.written();
+}
+
+test "a client keeps the marks of the last listing alone, of the tools that have any, page by page" {
+    const io = testing.io;
+    var http_client: uplink.Client = .init(testing.allocator, .{});
+    defer http_client.deinit(io);
+    var remote: Transport = .init(testing.allocator, &http_client, "http://127.0.0.1:1/mcp", .{});
+    defer remote.deinit();
+    const limits = parley.wire.limitsFor(parley.wire.default_message);
+    const mark = ",\"x-mcp-header\":\"A\"";
+    // Each page, whether it is a listing's first, and the tools whose marks are then known.
+    const Page = struct { prefix: []const u8, mark: []const u8, fresh: bool, known: usize };
+    for ([_]Page{
+        .{ .prefix = "a", .mark = mark, .fresh = true, .known = 1000 },
+        .{ .prefix = "b", .mark = mark, .fresh = true, .known = 1000 },
+        .{ .prefix = "c", .mark = mark, .fresh = false, .known = 2000 },
+        // The same page again, its tools without marks now.
+        .{ .prefix = "c", .mark = "", .fresh = false, .known = 1000 },
+        .{ .prefix = "d", .mark = "", .fresh = true, .known = 0 },
+    }) |p| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const result = try page(arena.allocator(), p.prefix, 1000, p.mark);
+        const seen = try remote.listed(io, limits, arena.allocator(), result, p.fresh);
+        try testing.expectEqualStrings(result, seen);
+        var held = remote.marks.acquireUncancelable(io);
+        defer held.deinit(io);
+        try expect.equal(@as(usize, p.known), @as(usize, held.value().count()));
+    }
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // A tool named twice, and an entry that is no tool: it is not in the list the application sees.
+    const twice = "{\"name\":\"t\",\"inputSchema\":{\"properties\":{\"a\":{\"type\":\"string\"" ++ mark ++ "}}}}";
+    const seen = try remote.listed(io, limits, arena.allocator(), "{\"tools\":[" ++ twice ++ ",7," ++ twice ++ "]}", false);
+    try testing.expectEqualStrings("{\"tools\":[" ++ twice ++ "," ++ twice ++ "]}", seen);
+    var held = remote.marks.acquireUncancelable(io);
+    defer held.deinit(io);
+    try testing.expect(held.value().get("t") != null);
+}
+
 test "a marked integer's header names the argument's very number, however either is written" {
     const io = testing.io;
     var marked: Marked = .{};

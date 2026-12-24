@@ -17,6 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Server.removeResource` takes the call it is made from, or null, and waits as `Server.removeTool` does: `removeResource(io, uri, null)` returns once no read runs the resource's handler.
 - `Client.Transport.VTable.established` takes a `std.Io.Timeout`.
 - `Client.Transport.VTable.notify` and `Client.Transport.notify` take a `std.Io.Timeout` after the message: a notification not taken by then is `TimedOut`. `.none` waits as before.
+- `Client.Transport.VTable.listed` and `http.Transport.listed` take `fresh`, whether the answer is the first page of a listing.
 - `stdio.serve` takes the allocator before the `Io`: `serve(gpa, io, &server, in, out, .{})`.
 - `stdio.Channel.start` and the field `client` are gone: the first request starts the reading of the server's output for the client that makes it, and is `ConcurrencyUnavailable` where the `Io` has no task to read on. A notification sent first starts none.
 - `stdio.Channel.end` takes how long it waits for a message being written, and returns false where one still is; `endWithin` is gone.
@@ -59,6 +60,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task's `createdAt`, and the `ttl` it is kept for, count from `Call.runAsTask`, not from the call's arrival: a call that worked longer than that before it became a task answered with one its client could not find. The call answers with the task as it began, even where the task has ended and been let go since.
 - The answers to a batch (2025-03-26 and 2024-11-05) are together no longer than the server's message limit, on every transport: an answer the others leave no room for is an error under its request's id, and a batch that asks for more answers than would fit even so is refused whole, over HTTP with 413. A batch was held to the limit as it came in, and its answers to none.
 - A request a client cancels while it writes to a stream shared with others (progress of a batch over HTTP, anything over HTTP+SSE) is stopped once that message is out. Its handler was stopped in the write, after which the stream took nothing more, and the other requests' answers were lost.
+- `http.Transport` keeps the header marks of the last `tools/list` alone, of the tools that have any; it kept every tool a server ever listed, and searched them one by one for each tool of a page. Names are held to each other in a schema of any number of marks in little more than the time to read it.
+- An entry of a `tools/list` answer that does not read is left out of what `Client.list` returns over HTTP.
 - An `x-mcp-header` mark inside `items`, `oneOf` or `$defs` is refused also where it is on a property there (`error.InvalidSchema`); it was passed over, and the tool was listed with a mark nothing obeyed.
 - `process.Child.close` waits for the end of a kept standard error one grace at most: where something the server started got away and held it (macOS observes what a process starts, and may miss it), it waited as long as that ran.
 - `http.Endpoint` holds a marked integer argument to its `Mcp-Param-` header digit by digit: past 2^53 two numbers that differ were taken for one, and forms JSON does not write (`0x2A`) for a number.

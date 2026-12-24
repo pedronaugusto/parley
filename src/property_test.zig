@@ -176,6 +176,26 @@ const schema_examples = [_][]const u8{
     "{\"type\":\"object\",\"items\":{\"x-mcp-header\":\"I\"},\"properties\":{}}",
 };
 
+test "two marks that differ only in case are refused, wherever they stand among the others" {
+    const gpa = std.testing.allocator;
+    const Case = struct { last: []const u8, refused: bool };
+    for ([_]Case{ .{ .last = "Mark-9", .refused = false }, .{ .last = "mark-0", .refused = true }, .{ .last = "MARK-4", .refused = true } }) |case| {
+        var schema: std.Io.Writer.Allocating = .init(gpa);
+        defer schema.deinit();
+        const w = &schema.writer;
+        try w.writeAll("{\"type\":\"object\",\"properties\":{");
+        for (0..9) |i| try w.print("\"p{d}\":{{\"type\":\"string\",\"x-mcp-header\":\"Mark-{d}\"}},", .{ i, i });
+        try w.print("\"last\":{{\"type\":\"string\",\"x-mcp-header\":\"{s}\"}}}}}}", .{case.last});
+        if (case.refused) {
+            try shake.expect.failure(error.InvalidSchema, registry.headerParams(gpa, schema.written(), wire_limits));
+            continue;
+        }
+        const params = try registry.headerParams(gpa, schema.written(), wire_limits);
+        defer registry.freeHeaderParams(gpa, params);
+        try shake.expect.equal(@as(usize, 10), params.len);
+    }
+}
+
 test "a mark reached other than through properties alone is refused, however deep" {
     const gpa = std.testing.allocator;
     const marked = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"A\"}}}";

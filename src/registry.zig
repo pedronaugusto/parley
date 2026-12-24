@@ -203,10 +203,19 @@ pub fn headerParams(gpa: Allocator, schema: []const u8, limits: strand.core.Limi
     }
     try collectHeaders(gpa, &found, root, &.{});
     if (!marksThroughProperties(root, .root)) return error.InvalidSchema;
-    for (found.items, 0..) |a, i| for (found.items[0..i]) |b| {
-        if (std.ascii.eqlIgnoreCase(a.name, b.name)) return error.InvalidSchema;
-    };
+    // Sorted, each beside its like: a schema may mark as many properties as
+    // a message holds.
+    const names = try arena.allocator().alloc([]const u8, found.items.len);
+    for (names, found.items) |*n, p| n.* = try std.ascii.allocLowerString(arena.allocator(), p.name);
+    std.mem.sortUnstable([]const u8, names, {}, lessThan);
+    for (names[0..names.len -| 1], names[@min(names.len, 1)..]) |a, b| {
+        if (std.mem.eql(u8, a, b)) return error.InvalidSchema;
+    }
     return found.toOwnedSlice(gpa);
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 /// Frees what `headerParams` returned.

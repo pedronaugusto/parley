@@ -42,15 +42,13 @@ client: ?*Client = null,
 /// Private: set once the session's GET was answered, or could not be sent;
 /// a new one for a new session, which no one waits for yet.
 stream_answered: aegis.Signal(void) = .init(),
-/// Private: the tools' `x-mcp-header` marks, from the last `tools/list`.
-marks: aegis.BlockingGuarded(std.ArrayList(Marked)) = .init(.empty),
+/// Private: the `x-mcp-header` marks of the tools that have any, by the
+/// tool's name, from the last `tools/list`; names and marks on `gpa`.
+marks: aegis.BlockingGuarded(Marks) = .init(.empty),
 /// Private: the transport the client holds, `transport()`.
 transporting: Client.Transport = .{ .vtable = &.{ .request = request, .notify = notify, .opened = opened, .established = established, .listed = listedFn } },
 
-const Marked = struct {
-    tool: []u8,
-    params: []const parley.registry.HeaderParam,
-};
+const Marks = std.StringHashMapUnmanaged([]const parley.registry.HeaderParam);
 
 pub const Options = struct {
     /// The requests' credentials, and what answers a server that refuses
@@ -190,14 +188,19 @@ pub fn close(t: *Transport, io: Io) void {
 
 pub fn deinit(t: *Transport) void {
     if (t.session) |s| t.gpa.free(s);
-    const marks = t.marks.teardown();
-    for (marks.items) |m| t.free(m);
-    marks.deinit(t.gpa);
+    var marks = t.marks.teardown();
+    freeMarks(t.gpa, &marks);
 }
 
-fn free(t: *Transport, m: Marked) void {
-    t.gpa.free(m.tool);
-    parley.registry.freeHeaderParams(t.gpa, m.params);
+fn freeMarks(gpa: Allocator, marks: *Marks) void {
+    var it = marks.iterator();
+    while (it.next()) |e| freeMarked(gpa, e.key_ptr.*, e.value_ptr.*);
+    marks.deinit(gpa);
+}
+
+fn freeMarked(gpa: Allocator, tool: []const u8, params: []const parley.registry.HeaderParam) void {
+    gpa.free(tool);
+    parley.registry.freeHeaderParams(gpa, params);
 }
 
 /// The transport as a client's. The transport must outlive the client.
@@ -205,9 +208,9 @@ pub fn transport(t: *Transport) *Client.Transport {
     return &t.transporting;
 }
 
-fn listedFn(ct: *Client.Transport, io: Io, client: *const Client, arena: Allocator, result: []const u8) Allocator.Error![]const u8 {
+fn listedFn(ct: *Client.Transport, io: Io, client: *const Client, arena: Allocator, result: []const u8, fresh: bool) Allocator.Error![]const u8 {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
-    return t.listed(io, client.jsonLimits(), arena, result);
+    return t.listed(io, client.jsonLimits(), arena, result, fresh);
 }
 
 /// Opens the session's GET stream, where a session server sends what
@@ -323,37 +326,52 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
 /// Learns the marks of the tools a `tools/list` answer lists, and leaves
 /// out a tool whose marks break the rules (2026-07-28: MUST): the answer
 /// as the application sees it. `limits`: the client's (`Client.jsonLimits`).
-pub fn listed(t: *Transport, io: Io, limits: strand.core.Limits, arena: Allocator, result: []const u8) Allocator.Error![]const u8 {
+/// The first page of a listing (`fresh`) forgets every tool before it.
+pub fn listed(t: *Transport, io: Io, limits: strand.core.Limits, arena: Allocator, result: []const u8, fresh: bool) Allocator.Error![]const u8 {
     const Listed = struct { tools: []const strand.json.Raw = &.{} };
-    const l = strand.json.parseLeaky(Listed, arena, result, parley.types.readOptions(limits)) catch return result;
+    const l = strand.json.parseLeaky(Listed, arena, result, parley.types.readOptions(limits)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // An answer that is no list names no tool, and is the caller's to read.
+        else => return result,
+    };
     var kept: std.ArrayList([]const u8) = .empty;
     var dropped = false;
-    var guard = t.marks.acquireUncancelable(io);
-    defer guard.deinit(io);
-    const known = guard.value();
+    // Read before the lock is taken, which a call's headers wait for. What
+    // the known marks do not take is freed.
+    var learned: Marks = .empty;
+    defer freeMarks(t.gpa, &learned);
+    var names: std.ArrayList([]const u8) = .empty;
     for (l.tools) |tool| {
         const Tool = struct { name: []const u8, inputSchema: strand.json.Raw = .{ .bytes = "{}" } };
         const parsed = strand.json.parseLeaky(Tool, arena, tool.bytes, parley.types.readOptions(limits)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // A tool entry that does not read is left out of the list, as
             // the list's others are kept.
-            else => continue,
-        };
-        const marks = parley.registry.headerParams(t.gpa, parsed.inputSchema.bytes, limits) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidSchema => {
-                std.log.warn("tool {s} left out: its x-mcp-header marks break the rules", .{parsed.name});
+            else => {
                 dropped = true;
                 continue;
             },
         };
-        for (known.items, 0..) |m, i| if (std.mem.eql(u8, m.tool, parsed.name)) {
-            t.free(known.swapRemove(i));
-            break;
+        const marks = parley.registry.headerParams(t.gpa, parsed.inputSchema.bytes, limits) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidSchema => {
+                log.warn("tool {s} left out: its x-mcp-header marks break the rules", .{parsed.name});
+                dropped = true;
+                continue;
+            },
         };
-        try known.append(t.gpa, .{ .tool = try t.gpa.dupe(u8, parsed.name), .params = marks });
-        try kept.append(arena, tool.bytes);
+        {
+            errdefer parley.registry.freeHeaderParams(t.gpa, marks);
+            try names.append(arena, parsed.name);
+            try kept.append(arena, tool.bytes);
+            // Named twice on a page: the last stands.
+            if (learned.fetchRemove(parsed.name)) |old| freeMarked(t.gpa, old.key, old.value);
+            if (marks.len == 0) continue;
+            try learned.ensureUnusedCapacity(t.gpa, 1);
+            learned.putAssumeCapacityNoClobber(try t.gpa.dupe(u8, parsed.name), marks);
+        }
     }
+    try t.learnMarks(io, &learned, names.items, fresh);
     if (!dropped) return result;
     // The answer again, with only the tools kept.
     var out: Io.Writer.Allocating = .init(arena);
@@ -376,6 +394,25 @@ pub fn listed(t: *Transport, io: Io, limits: strand.core.Limits, arena: Allocato
     }
     w.writeByte('}') catch return error.OutOfMemory;
     return out.written();
+}
+
+/// Takes the marks a page gave: in place of all there were where it is a
+/// listing's first, else of those of the tools it names. What is left in
+/// `learned` is the caller's to free.
+fn learnMarks(t: *Transport, io: Io, learned: *Marks, names: []const []const u8, fresh: bool) Allocator.Error!void {
+    var guard = t.marks.acquireUncancelable(io);
+    defer guard.deinit(io);
+    const known = guard.value();
+    if (fresh) {
+        std.mem.swap(Marks, known, learned);
+        return;
+    }
+    // Room first: the page is taken whole, or nothing of it is.
+    try known.ensureUnusedCapacity(t.gpa, learned.count());
+    for (names) |name| if (known.fetchRemove(name)) |old| freeMarked(t.gpa, old.key, old.value);
+    var it = learned.iterator();
+    while (it.next()) |e| known.putAssumeCapacityNoClobber(e.key_ptr.*, e.value_ptr.*);
+    learned.clearRetainingCapacity();
 }
 
 /// Leaves the session there is, if any: its stream ends, and its id is sent
@@ -595,11 +632,9 @@ fn mirror(t: *Transport, io: Io, arena: Allocator, exchange: *const Client.Excha
     const arguments = exchange.arguments orelse return;
     var guard = t.marks.acquireUncancelable(io);
     defer guard.deinit(io);
-    const marked = for (guard.value().items) |m| {
-        if (std.mem.eql(u8, m.tool, tool)) break m;
-    } else return;
+    const marked = guard.value().get(tool) orelse return;
     const limits = exchange.client.jsonLimits();
-    for (marked.params) |p| {
+    for (marked) |p| {
         var value: []const u8 = arguments;
         for (p.path) |step| value = member(value, step, limits) orelse break else {
             if (std.mem.eql(u8, value, "null")) continue;

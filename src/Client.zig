@@ -154,7 +154,9 @@ pub const Transport = struct {
         /// A `tools/list` answer, as the application should see it: a
         /// transport that mirrors arguments into headers learns the tools'
         /// marks, and leaves out a tool whose marks it cannot honour.
-        listed: ?*const fn (t: *Transport, io: Io, client: *const Client, arena: Allocator, result: []const u8) Allocator.Error![]const u8 = null,
+        /// `fresh`: the first page of a listing, which stands in place of
+        /// all an earlier one said.
+        listed: ?*const fn (t: *Transport, io: Io, client: *const Client, arena: Allocator, result: []const u8, fresh: bool) Allocator.Error![]const u8 = null,
     };
 
     pub fn request(t: *Transport, io: Io, arena: Allocator, exchange: *Exchange) RequestError![]const u8 {
@@ -906,7 +908,7 @@ pub fn list(c: *Client, io: Io, arena: Allocator, method: []const u8, cursor: ?[
     const result = try c.call(io, arena, method, out.written(), null, null, diagnostics);
     if (std.mem.eql(u8, method, "tools/list")) {
         if (c.options.validator) |validator| try c.learnOutputs(io, arena, validator, result, cursor == null);
-        if (c.transport.vtable.listed) |f| return f(c.transport, io, c, arena, result);
+        if (c.transport.vtable.listed) |f| return f(c.transport, io, c, arena, result, cursor == null);
     }
     return result;
 }
