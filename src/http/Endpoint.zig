@@ -439,8 +439,9 @@ fn unanswered(io: Io, response: *Response, stream: *Stream) Io.Cancelable!void {
 /// A batch on a session: its notifications and answers taken, its requests
 /// answered together, as 2025-03-26 has it: 202 when it holds no request,
 /// else one JSON array, or one event stream when something went out before
-/// the answers. `initialize` is refused inside one. `pass` is asked for what
-/// each of its messages needs before any is answered.
+/// the answers. The answers together are no longer than one message.
+/// `initialize` is refused inside one. `pass` is asked for what each of its
+/// messages needs before any is answered.
 fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, response: *Response, entry: *Entry, pass: *guard.Pass, body: []const u8) anyerror!void {
     if (!entry.belongsTo(pass.principal)) return refuse(io, response, .not_found, null, .invalid_request, no_session);
     const session = &entry.session;
@@ -457,36 +458,37 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
         if (!std.mem.eql(u8, version, session.revision(io).text()))
             return refuse(io, response, .bad_request, null, .invalid_request, "MCP-Protocol-Version is not the session's version");
     }
-    // Each request on an arena of its own (they run at once, and an arena
-    // is one task's), kept until its answer is written.
-    const answers = try arena.alloc(Answered, elements.len);
-    for (answers) |*a| a.* = .{ .arena = .init(e.gpa) };
-    defer for (answers) |*a| a.arena.deinit();
     var stream: Stream = .init(io, response);
-    var turns: Io.Semaphore = .{ .permits = @max(1, e.options.max_in_flight) };
+    var batch: Batch = .{
+        .endpoint = e,
+        .session = session,
+        .stream = &stream,
+        .turns = .{ .permits = @max(1, e.options.max_in_flight) },
+        .held = .init(.{ .answers = .init(e.gpa, e.server) }),
+    };
+    defer batch.held.teardown().answers.deinit();
+    {
+        var held = batch.held.acquireUncancelable(io);
+        defer held.deinit(io);
+        if (!held.value().answers.take(elements))
+            return refuse(io, response, .payload_too_large, null, .invalid_request, parley.compat.Answers.too_many);
+    }
     {
         var group: Io.Group = .init;
         defer group.cancel(io);
-        for (elements, answers) |element, *a| switch (element.read) {
-            .refused => |f| a.outcome = .{ .refused = f },
+        for (elements) |element| switch (element.read) {
+            .refused => |f| batch.refused(io, f.id, f.code, f.reason),
             .message => |message| switch (message) {
                 .request => |req| {
                     if (std.mem.eql(u8, req.method, "initialize")) {
-                        a.outcome = .{ .refused = .{ .id = req.id, .code = .invalid_request, .reason = "initialize is not sent in a batch" } };
+                        batch.refused(io, req.id, .invalid_request, "initialize is not sent in a batch");
                         continue;
                     }
-                    a.request = req;
-                    try turns.wait(io);
-                    group.concurrent(io, Answered.run, .{ a, io, session, stream.sink(e), &turns }) catch {
-                        // No task to spare: answered here, where a cancel
-                        // the handler meets is this task's: nothing is
-                        // answered, and the connection ends.
-                        a.run(io, session, stream.sink(e), &turns);
-                        if (a.outcome.?.answered) |_| {} else |err| switch (err) {
-                            error.Canceled => return error.Canceled,
-                            error.Closed, error.OutOfMemory => {},
-                        }
-                    };
+                    try batch.turns.wait(io);
+                    // No task to spare: answered here, where a cancel the
+                    // handler meets is this task's: nothing is answered, and
+                    // the connection ends.
+                    group.concurrent(io, Batch.run, .{ &batch, io, req }) catch try batch.run(io, req);
                 },
                 .notification => |n| try notice(io, arena, session, n),
                 .result, .failure => session.deliver(io, message),
@@ -494,75 +496,77 @@ fn serveBatch(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respons
         };
         try group.await(io);
     }
-    var any = false;
-    for (answers) |a| any = any or a.outcome != null;
-    if (!any) {
-        response.status = .accepted;
+    var held = batch.held.acquireUncancelable(io);
+    defer held.deinit(io);
+    if (held.value().lost) return error.OutOfMemory;
+    const answers = &held.value().answers;
+    if (stream.events()) {
+        for (0..answers.count()) |i| try stream.event(answers.at(i));
         return response.end(io);
     }
-    var out: Io.Writer.Allocating = .init(arena);
-    var first = true;
-    for (answers) |*a| {
-        const outcome = a.outcome orelse continue;
-        var one: Io.Writer.Allocating = .init(a.arena.allocator());
-        switch (outcome) {
-            .refused => |f| try wire.writeFailure(&one.writer, .{ .id = f.id, .code = f.code, .message = f.reason, .data = null }, .{}),
-            .answered => |result| {
-                const reply = result catch |err| switch (err) {
-                    // Nothing is answered for it: its client canceled it, its
-                    // task was canceled, or the stream is gone.
-                    error.Canceled, error.Closed => continue,
-                    error.OutOfMemory => return err,
-                };
-                try e.writeReply(a.arena.allocator(), &one.writer, a.request.id, reply);
-            },
-        }
-        if (stream.events()) {
-            try stream.event(one.written());
-            continue;
-        }
-        try out.writer.writeByte(if (first) '[' else ',');
-        first = false;
-        try out.writer.writeAll(one.written());
-    }
-    if (stream.events()) return response.end(io);
-    if (first) {
+    const array = answers.array() orelse {
         response.status = .accepted;
         return response.end(io);
-    }
-    try out.writer.writeByte(']');
+    };
     try response.header("Content-Type", "application/json");
-    return response.send(io, out.written());
+    return response.send(io, array);
 }
 
-/// One element of a batch, its arena, and what answers it.
-const Answered = struct {
-    arena: std.heap.ArenaAllocator,
-    request: wire.Request = undefined,
-    outcome: ?union(enum) {
-        refused: wire.Diagnostics,
-        answered: parley.Server.HandleError!parley.Server.Reply,
-    } = null,
+/// A batch being answered.
+const Batch = struct {
+    endpoint: *Endpoint,
+    session: *parley.compat.Session,
+    stream: *Stream,
+    /// One for each request answered at once.
+    turns: Io.Semaphore,
+    held: aegis.BlockingGuarded(Held),
 
-    /// Answers the request in its turn of `turns`, and gives the turn on.
-    fn run(a: *Answered, io: Io, session: *parley.compat.Session, sink: parley.Sink, turns: *Io.Semaphore) void {
-        defer turns.post(io);
-        a.outcome = .{ .answered = session.serve(io, a.arena.allocator(), a.request, sink) };
+    const Held = struct {
+        answers: parley.compat.Answers,
+        /// An answer there was no memory for: the batch goes unanswered.
+        lost: bool = false,
+    };
+
+    /// Answers one request in its turn, and gives the turn on. Its memory is
+    /// its own (requests run at once, and an arena is one task's), and goes
+    /// once its answer is among the others.
+    fn run(b: *Batch, io: Io, req: wire.Request) Io.Cancelable!void {
+        defer b.turns.post(io);
+        var arena: std.heap.ArenaAllocator = .init(b.endpoint.gpa);
+        defer arena.deinit();
+        const answered: ?parley.Server.Answer = b.serve(io, arena.allocator(), req) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            // Nothing is answered for it: its client canceled it, or the
+            // stream is gone.
+            error.Closed => return,
+            error.OutOfMemory => null,
+        };
+        b.add(io, req.id, answered);
+    }
+
+    fn serve(b: *Batch, io: Io, arena: Allocator, req: wire.Request) parley.Server.HandleError!parley.Server.Answer {
+        const reply = try b.session.serve(io, arena, req, b.stream.sink(b.endpoint));
+        return b.endpoint.server.answerOf(arena, reply);
+    }
+
+    fn refused(b: *Batch, io: Io, id: ?wire.Id, code: wire.Code, reason: []const u8) void {
+        b.add(io, id, .{ .failure = .{ .code = code, .message = reason } });
+    }
+
+    /// One answer among the others; null where there was no memory for it.
+    fn add(b: *Batch, io: Io, id: ?wire.Id, answered: ?parley.Server.Answer) void {
+        var held = b.held.acquireUncancelable(io);
+        defer held.deinit(io);
+        const h = held.value();
+        const one = answered orelse {
+            h.lost = true;
+            return;
+        };
+        h.answers.add(id, one) catch {
+            h.lost = true;
+        };
     }
 };
-
-/// `reply` to the request `id` names, as JSON: a result as it is written,
-/// never copied first.
-fn writeReply(e: *Endpoint, arena: Allocator, w: *Io.Writer, id: wire.Id, reply: parley.Server.Reply) anyerror!void {
-    const body: parley.Server.Body = switch (reply) {
-        .result => |b| b,
-        .input_required => |ir| .{ .json = try e.server.inputRequiredJson(arena, ir) },
-        .failure => |f| return wire.writeFailure(w, .{ .id = id, .code = f.code, .message = f.message, .data = f.data }, .{}),
-    };
-    try wire.beginResult(w, id, .{});
-    try body.write(w);
-    try wire.endResult(w);
-}
 
 /// GET: the session's own stream, where its list changes and resource
 /// updates go; one at a time.

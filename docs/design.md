@@ -82,9 +82,8 @@ stops it with `tasks/cancel`. A `subscriptions/listen` stream that names tasks
 carries their statuses. Input asked before `runAsTask` is the call's own
 rounds. A task's id is 128 random bits and only the principal that made it
 sees it; tasks are held up to `max`, each for `ttl` from when its call became
-it. A
-client that did not declare the extension gets the call answered as asked, or
-`-32021` for a tool that must run as a task.
+it. A client that did not declare the extension gets the call answered as
+asked, or `-32021` for a tool that must run as a task.
 
 **The session revisions.** An `initialize` without a 2026-07-28 `_meta` opens a
 session (`compat.Session`): the process on stdio, an `Mcp-Session-Id` over
@@ -101,9 +100,12 @@ by one decoder (`wire.decodeBatch`) and bounded as single messages are, no more
 than `max_in_flight` of its requests answered at once:
 `initialize` inside one is refused, and the answers to its requests go back as
 one array (one line on stdio; over Streamable HTTP a 202 when it holds no
-request, else one JSON array or one event stream). Nothing is down-levelled
-for the older revisions: fields they lack go out as they are, as the
-TypeScript SDK sends them.
+request, else one JSON array or one event stream). They are gathered into no
+more than one message (`compat.Answers`): each request is promised room for a
+refusal before the first runs, an answer the others leave no room for is that
+refusal, and a batch without the room is refused whole. Nothing is
+down-levelled for the older revisions: fields they lack go out as they are, as
+the TypeScript SDK sends them.
 
 **Changes.** A tool, prompt, resource or template added or removed, or a
 resource updated, is told to every open `subscriptions/listen` stream that

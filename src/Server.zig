@@ -726,6 +726,46 @@ pub const Failure = struct {
     malformed: bool = false,
 };
 
+/// A reply as the message that answers its request.
+pub const Answer = union(enum) {
+    result: Body,
+    failure: Failure,
+
+    /// `id` is null only for a failure, of what named none that reads.
+    pub fn write(answer: Answer, w: *Writer, id: ?wire.Id) Writer.Error!void {
+        switch (answer) {
+            .result => |body| {
+                try wire.beginResult(w, id.?, .{});
+                try body.write(w);
+                try wire.endResult(w);
+            },
+            .failure => |f| try wire.writeFailure(w, .{ .id = id, .code = f.code, .message = f.message, .data = f.data }, .{}),
+        }
+    }
+
+    /// The bytes `write` writes.
+    pub fn len(answer: Answer, id: ?wire.Id) usize {
+        var buffer: [256]u8 = undefined;
+        var counter: Writer.Discarding = .init(&buffer);
+        // A result's body was counted as it was made: what is around it is
+        // counted here.
+        const around: Answer = if (answer == .result) .{ .result = .{ .json = "" } } else answer;
+        around.write(&counter.writer, id) catch aegis.assert.never("a writer that keeps nothing fails at nothing");
+        const counted = std.math.cast(usize, counter.fullCount()) orelse std.math.maxInt(usize);
+        return if (answer == .result) counted +| answer.result.len() else counted;
+    }
+};
+
+/// `reply` as the message that answers it: input a handler asked for is
+/// 2026-07-28's result, made on `arena`.
+pub fn answerOf(s: *const Server, arena: Allocator, reply: Reply) Allocator.Error!Answer {
+    return switch (reply) {
+        .result => |body| .{ .result = body },
+        .input_required => |ir| .{ .result = .{ .json = try s.inputRequiredJson(arena, ir) } },
+        .failure => |f| .{ .failure = f },
+    };
+}
+
 /// `Canceled`: the task answering the request was canceled, and nothing is
 /// answered. `Closed`: there is nothing to answer: the stream the request
 /// came on is gone (`Sink.SendError.Closed`), or a stream it opened was
@@ -1216,7 +1256,7 @@ fn missing(arena: Allocator, kind: types.InputKind) BuildError!Reply {
 }
 
 /// The JSON of an input-required answer under 2026-07-28.
-pub fn inputRequiredJson(s: *const Server, arena: Allocator, ir: InputRequired) HandleError![]const u8 {
+pub fn inputRequiredJson(s: *const Server, arena: Allocator, ir: InputRequired) Allocator.Error![]const u8 {
     var out: Writer.Allocating = .init(arena);
     const w = &out.writer;
     w.writeAll("{\"resultType\":\"input_required\"") catch return error.OutOfMemory;

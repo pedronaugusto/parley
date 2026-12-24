@@ -407,13 +407,18 @@ pub const Connection = struct {
                 error.Malformed, error.Invalid => c.writeFailure(io, fault.id, fault.code, fault.reason),
             };
         };
+        var answers: compat.Answers = .init(c.gpa, c.server);
+        if (!answers.take(elements)) {
+            defer job.destroy();
+            return c.writeFailure(io, null, .invalid_request, compat.Answers.too_many);
+        }
         // The batch holds the line its messages point into until its last
         // answer is written.
         const batch = c.gpa.create(Batch) catch |err| {
             job.destroy();
             return err;
         };
-        batch.* = .{ .conn = c, .source = job };
+        batch.* = .{ .conn = c, .source = job, .held = .init(.{ .answers = answers }) };
         const taken = c.takeBatch(io, batch, session, elements);
         // The reader's hold: let go whatever came of the elements.
         const released = batch.release(io);
@@ -552,7 +557,7 @@ pub const Connection = struct {
 
     /// Writes a request's answer, whole. Its request's cancel does not reach
     /// it; the connection's end does, and nothing is written after.
-    fn sendAnswer(c: *Connection, io: Io, id: wire.Id, answer: Answer) error{ WriteFailed, Canceled }!void {
+    fn sendAnswer(c: *Connection, io: Io, id: wire.Id, answer: Server.Answer) error{ WriteFailed, Canceled }!void {
         var held = try c.out.acquire(io);
         defer held.deinit(io);
         const writing = held.value();
@@ -580,38 +585,18 @@ pub const Connection = struct {
     }
 };
 
-/// What a request is answered with, as `sendAnswer` writes it.
-const Answer = union(enum) {
-    result: Server.Body,
-    failure: Server.Failure,
-
-    /// `id` is null only for a failure, of what named none that reads.
-    fn write(answer: Answer, w: *Io.Writer, id: ?wire.Id) Io.Writer.Error!void {
-        switch (answer) {
-            .result => |body| {
-                try wire.beginResult(w, id.?, .{});
-                try body.write(w);
-                try wire.endResult(w);
-            },
-            .failure => |f| try wire.writeFailure(w, .{ .id = id, .code = f.code, .message = f.message, .data = f.data }, .{}),
-        }
-    }
-};
-
 /// A batch being answered: its answers gathered into one array, written
 /// when the last request still running lets go of it.
 const Batch = struct {
     conn: *Connection,
     /// The batch's line, which its requests point into.
     source: *Job,
-    /// Its holders and its answers so far.
-    held: aegis.BlockingGuarded(Answers) = .init(.{}),
+    held: aegis.BlockingGuarded(Held),
 
-    const Answers = struct {
+    const Held = struct {
         /// The reader while it reads the batch, and each request.
         holders: u32 = 1,
-        /// `[` and the answers so far, comma separated.
-        out: std.ArrayList(u8) = .empty,
+        answers: compat.Answers,
     };
 
     fn hold(b: *Batch, io: Io) void {
@@ -620,27 +605,16 @@ const Batch = struct {
         held.value().holders += 1;
     }
 
-    /// One answer into the array, whole: one there is no memory for leaves
-    /// the array as it was.
-    fn add(b: *Batch, io: Io, id: wire.Id, answer: Answer) Allocator.Error!void {
-        return b.element(io, id, answer);
-    }
-
-    /// The same for an element that is refused, whose `id` may not read.
-    fn addFailure(b: *Batch, io: Io, id: ?wire.Id, code: wire.Code, message: []const u8) Allocator.Error!void {
-        return b.element(io, id, .{ .failure = .{ .code = code, .message = message } });
-    }
-
-    fn element(b: *Batch, io: Io, id: ?wire.Id, answer: Answer) Allocator.Error!void {
+    /// The answer to one element, `id` null where a refused one's does not
+    /// read.
+    fn add(b: *Batch, io: Io, id: ?wire.Id, answer: Server.Answer) Allocator.Error!void {
         var held = b.held.acquireUncancelable(io);
         defer held.deinit(io);
-        const a = held.value();
-        const before = a.out.items.len;
-        var w: Io.Writer.Allocating = .fromArrayList(b.conn.gpa, &a.out);
-        defer a.out = w.toArrayList();
-        errdefer w.shrinkRetainingCapacity(before);
-        w.writer.writeByte(if (before == 0) '[' else ',') catch return error.OutOfMemory;
-        answer.write(&w.writer, id) catch return error.OutOfMemory;
+        return held.value().answers.add(id, answer);
+    }
+
+    fn addFailure(b: *Batch, io: Io, id: ?wire.Id, code: wire.Code, message: []const u8) Allocator.Error!void {
+        return b.add(io, id, .{ .failure = .{ .code = code, .message = message } });
     }
 
     /// A holder is done: the last writes the array and frees the batch.
@@ -656,16 +630,14 @@ const Batch = struct {
             if (a.holders != 0) return;
         }
         // The last holder: no other task reaches the batch.
-        const out = &b.held.teardown().out;
+        const answers = &b.held.teardown().answers;
         defer {
-            out.deinit(c.gpa);
+            answers.deinit();
             b.source.destroy();
             c.gpa.destroy(b);
         }
-        // No answer: nothing is written (JSON-RPC 2.0 §6, never an empty array).
-        if (out.items.len == 0) return;
-        out.append(c.gpa, ']') catch return wentOut(c.writeFailure(io, null, .internal_error, "out of memory"));
-        return wentOut(c.send(io, out.items));
+        // No answer: nothing is written.
+        return wentOut(c.send(io, answers.array() orelse return));
     }
 };
 
@@ -802,23 +774,15 @@ const Job = struct {
         // Canceled by its client: nothing more is written for it.
         if (job.canceled.load(.acquire) == .canceled) return;
         const reply = returned orelse return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory"));
-        // The answer goes to the stream as it is written: a result is never
-        // copied into a message first.
-        const out: Answer = switch (reply) {
-            .result => |body| .{ .result = body },
-            .input_required => |ir| .{
-                .result = .{
-                    .json = c.server.inputRequiredJson(job.arena.allocator(), ir) catch
-                        return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory")),
-                },
-            },
-            .failure => |f| .{ .failure = f },
-        };
+        const out = c.server.answerOf(job.arena.allocator(), reply) catch
+            return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory"));
         if (job.batch) |batch| {
             batch.add(io, job.request.id, out) catch
                 return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory"));
             return;
         }
+        // It goes to the stream as it is written: a result is never copied
+        // into a message first.
         return wentOut(c.sendAnswer(io, job.request.id, out));
     }
 

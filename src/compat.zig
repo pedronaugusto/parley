@@ -46,6 +46,94 @@ pub const Options = struct {
     max_rounds: u8 = 8,
 };
 
+/// A batch's answers (2025-03-26 and 2024-11-05), gathered into the one array
+/// they go out as, never longer than the server's message limit. Each element
+/// that is answered is promised room for a refusal before the first runs; an
+/// answer the rest leaves no room for is answered with that refusal.
+pub const Answers = struct {
+    gpa: Allocator,
+    /// Private: `[` and the answers so far, comma separated, with room for
+    /// the `]`.
+    out: std.ArrayList(u8) = .empty,
+    /// Private: where each answer ends in `out`.
+    ends: std.ArrayList(usize) = .empty,
+    /// Private: the bytes neither taken by an answer nor promised to one.
+    left: usize,
+
+    /// Why a batch `take` does not take is refused.
+    pub const too_many = "the batch asks for more answers than fit in one message";
+
+    /// What stands for an answer too long to join the others.
+    const refusal: Server.Answer = .{ .failure = .{ .code = .internal_error, .message = "the batch's answers are too long together" } };
+
+    pub fn init(gpa: Allocator, server: *const Server) Answers {
+        return .{ .gpa = gpa, .left = @as(usize, server.options.limits.message.raw()) -| 1 };
+    }
+
+    pub fn deinit(a: *Answers) void {
+        a.out.deinit(a.gpa);
+        a.ends.deinit(a.gpa);
+        a.* = undefined;
+    }
+
+    /// Promises each request and each refused element of `elements` its room.
+    /// False: they do not all have it, and the batch is refused whole.
+    pub fn take(a: *Answers, elements: []const wire.Element) bool {
+        for (elements) |element| {
+            const id: ?wire.Id = switch (element.read) {
+                .refused => |f| f.id,
+                .message => |message| if (message == .request) message.request.id else continue,
+            };
+            const room = promised(id);
+            if (room > a.left) return false;
+            a.left -= room;
+        }
+        return true;
+    }
+
+    /// The bracket or comma before the refusal of `id`, and the refusal.
+    fn promised(id: ?wire.Id) usize {
+        return 1 +| refusal.len(id);
+    }
+
+    /// The answer to the element `id` names, which `take` took; once for
+    /// each. `OutOfMemory` leaves the answers as they were.
+    pub fn add(a: *Answers, id: ?wire.Id, answer: Server.Answer) Allocator.Error!void {
+        const kept = promised(id);
+        const left = a.left + kept;
+        const whole = 1 +| answer.len(id);
+        const fits = whole <= left;
+        const size = if (fits) whole else kept;
+        try a.ends.ensureUnusedCapacity(a.gpa, 1);
+        try a.out.ensureUnusedCapacity(a.gpa, size + 1);
+        a.out.appendAssumeCapacity(if (a.out.items.len == 0) '[' else ',');
+        var w: Writer = .fixed(a.out.unusedCapacitySlice()[0 .. size - 1]);
+        (if (fits) answer else refusal).write(&w, id) catch aegis.assert.never("an answer was counted, and fits its length exactly");
+        a.out.items.len += w.end;
+        a.ends.appendAssumeCapacity(a.out.items.len);
+        a.left = left - size;
+    }
+
+    /// The answers there are.
+    pub fn count(a: *const Answers) usize {
+        return a.ends.items.len;
+    }
+
+    /// One of them, by the order they were added in.
+    pub fn at(a: *const Answers, i: usize) []const u8 {
+        return a.out.items[(if (i == 0) 0 else a.ends.items[i - 1]) + 1 .. a.ends.items[i]];
+    }
+
+    /// All of them as one array, after the last is added; null where there
+    /// is none, which is answered with nothing (JSON-RPC 2.0 §6: never an
+    /// empty array).
+    pub fn array(a: *Answers) ?[]const u8 {
+        if (a.count() == 0) return null;
+        a.out.appendAssumeCapacity(']');
+        return a.out.items;
+    }
+};
+
 /// One client's session: a stdio process, or an `Mcp-Session-Id`.
 pub const Session = struct {
     gpa: Allocator,

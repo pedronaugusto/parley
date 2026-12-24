@@ -219,6 +219,66 @@ test "a 2025-03-26 session takes a batch: one array of its requests' answers, it
     try expectContains(ping, "\"id\":6,\"result\":{}");
 }
 
+/// An answer of some 25 KB.
+fn lengthy(call: *Call) Call.Error!parley.ToolResult {
+    const text = try call.arena.alloc(u8, 25_000);
+    @memset(text, 'x');
+    return .ofText(text);
+}
+
+test "a batch's answers together are no longer than one message: what does not fit is refused by its id, and a batch with no room for that whole" {
+    var server = try newServer(testing.io);
+    defer server.deinit(testing.io);
+    try server.addTool(testing.io, .{ .name = "long" }, lengthy);
+    server.options.limits.message = .literal("64KiB");
+    var input: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer input.deinit();
+    const w = &input.writer;
+    try w.writeAll(
+        \\{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}
+        \\
+    );
+    const calls = 16;
+    for (1..calls + 1) |id| try w.print("{c}{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"long\"}}}}", .{ @as(u8, if (id == 1) '[' else ','), id });
+    // Elements that are no messages: a refusal each, longer than they are.
+    try w.writeAll("]\n[1");
+    for (1..1000) |_| try w.writeAll(",1");
+    try w.writeAll("]\n");
+    var in: std.Io.Reader = .fixed(input.written());
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try stdio.serve(testing.allocator, testing.io, &server, .causeless(&in), .causeless(&out.writer), .{});
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var arrays: usize = 0;
+    var it = std.mem.splitScalar(u8, out.written(), '\n');
+    while (it.next()) |line| if (line.len != 0 and line[0] == '[') {
+        arrays += 1;
+        try testing.expect(line.len <= 64 << 10);
+        var results: usize = 0;
+        var answered: std.bit_set.Static(calls + 1) = .empty;
+        for (try parley.wire.decodeBatch(arena.allocator(), line, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) })) |element| {
+            const id = switch (element.read.message) {
+                .result => |r| id: {
+                    results += 1;
+                    break :id r.id;
+                },
+                .failure => |f| id: {
+                    try testing.expectEqualStrings("the batch's answers are too long together", f.message);
+                    break :id f.id.?;
+                },
+                else => return error.TestUnexpectedResult,
+            };
+            answered.set(@intCast(id.integer));
+        }
+        try expect.equal(@as(usize, 2), results);
+        try expect.equal(@as(usize, calls), answered.count());
+    };
+    try expect.equal(@as(usize, 1), arrays);
+    try expectContains(out.written(), "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"the batch asks for more answers than fit in one message\"}}");
+}
+
 test "a batch is refused whole on a session whose revision removed them, and before a session" {
     var server = try newServer(testing.io);
     defer server.deinit(testing.io);

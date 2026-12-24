@@ -1043,6 +1043,46 @@ test "a batch over HTTP is answered whole, no more of its requests at once than 
     try testing.expect(Crowd.peak.load(.acquire) <= 4);
 }
 
+/// An answer of some 26 KB.
+fn lengthy(call: *Call) Call.Error!parley.ToolResult {
+    return .ofText(try repeated(call.arena, large_line, 1000));
+}
+
+test "a batch's answers over HTTP together are no longer than one message, and a batch with no room for its refusals is a 413" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try h.core.addTool(io, .{ .name = "long" }, lengthy);
+    h.core.options.limits.message = .literal("64KiB");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try openSession(&h, io, a, "2025-03-26");
+    var batch: std.ArrayList(u8) = .empty;
+    for (0..16) |i| {
+        try batch.append(a, if (i == 0) '[' else ',');
+        try batch.print(a, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"long\"}}}}", .{i});
+    }
+    try batch.append(a, ']');
+    const answered = try postOn(&h, io, a, session, batch.items);
+    try expect.equal(std.http.Status.ok, answered.status);
+    try testing.expect(answered.body.len <= 64 << 10);
+    const elements = try parley.wire.decodeBatch(a, answered.body, .{ .limits = parley.wire.limitsFor(parley.wire.default_message) });
+    try expect.equal(@as(usize, 16), elements.len);
+    var results: usize = 0;
+    for (elements) |element| if (element.read.message == .result) {
+        results += 1;
+    };
+    try expect.equal(@as(usize, 2), results);
+    try expectContains(answered.body, "the batch's answers are too long together");
+    // Elements that are no messages: a refusal each, longer than they are.
+    const none = try std.mem.concat(a, u8, &.{ "[1", try repeated(a, ",1", 999), "]" });
+    const refused = try postOn(&h, io, a, session, none);
+    try expect.equal(std.http.Status.payload_too_large, refused.status);
+    try expectContains(refused.body, "the batch asks for more answers than fit in one message");
+}
+
 /// Posts `body` on `session`, and says what came back.
 fn postOn(h: *Harness, io: Io, arena: std.mem.Allocator, session: []const u8, body: []const u8) !Harness.Answer {
     return h.post(io, arena, body, &.{.{ .name = "Mcp-Session-Id", .value = session }});
