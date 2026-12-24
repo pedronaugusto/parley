@@ -22,7 +22,7 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   handler keeps across rounds is sealed by the server (keyed to the principal, the method, the request and an
   expiry), so a client can neither read nor change it; a bad one is `-32602`.
 - **Schemas come from Zig types**, at comptime, from the same type policy that encodes and decodes them
-  (strand_schema), so a tool's schema is true of what it reads. A hand-written schema is kept byte for byte. A
+  (strand's), so a tool's schema is true of what it reads. A hand-written schema is kept byte for byte. A
   typed tool's arguments decode into its parameter type; a decode failure is a tool execution error the model can
   correct, not a protocol error. Validation against a schema is a `Validator` the caller gives
   (`parley.validation` has strand_schema's); a remote `$ref` is never followed.
