@@ -525,6 +525,41 @@ test "a second run refreshes as the client of the first" {
     try testing.expectEqualStrings("registered-1", provider.refreshed_as);
 }
 
+test "tokens kept by a run that had a DPoP key are passed over by one that has none: the user signs in, once" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, io, &web, provider.base);
+    defer mcp.stop(io);
+    // In date, and past it.
+    for ([_]?i64{ null, 1 }, 1..) |expires_at, sign_ins| {
+        var kept: oauth.store.Memory = .init(gpa);
+        defer kept.deinit();
+        {
+            var key_buffer: [160]u8 = undefined;
+            var set = try oauth.TokenSet.init(gpa, .{ .access_token = "bound", .token_type = .dpop, .refresh_token = "rt", .expires_at = expires_at, .scope = "mcp:read", .client_id = "registered-1" });
+            defer set.deinit();
+            try kept.store.save(io, try std.mem.print(&key_buffer, "{s} {s}", .{ provider.base, mcp.url }), &set);
+        }
+        var browser: Browser = .{ .web = &web };
+        const options: Authorizer.Options = .{
+            .grant = .{ .authorization_code = .{ .sign_in = &browser.sign_in, .client_name = "parley-test" } },
+            .store = &kept.store,
+        };
+        // The second run has the tokens the first signed in for.
+        for (0..2) |_| try run(gpa, io, &web, mcp.url, options);
+        provider.mutex.lockUncancelable(io);
+        defer provider.mutex.unlock(io);
+        try expect.equal(@as(u32, @intCast(sign_ins)), provider.sign_ins); // safe: two at most
+        try expect.equal(@as(u32, 0), provider.refreshes);
+    }
+}
+
 test "a second run whose first was given a secret is refused the refresh, registers and signs in" {
     const gpa = testing.allocator;
     const io = testing.io;

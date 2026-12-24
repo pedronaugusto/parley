@@ -326,8 +326,8 @@ fn credentials(auth: *http.Transport.Authorization, io: Io, arena: Allocator, me
     const set = if (h.active) |*active| active else return null;
     try a.saveAgain(h, io, arena);
     if (set.token_type != .dpop) return .{ .authorization = try std.mem.concat(arena, u8, &.{ "Bearer ", set.access_token }), .kept = h.kept };
-    // A bound token goes with its proof or not at all: the server's refusal
-    // then starts what would get another.
+    // A bound token goes with its proof or not at all. Without a key to
+    // prove, the server's refusal gets another (`refused`).
     const session = a.options.dpop orelse return null;
     const fields = session.headers(arena, io, method, url, set) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -350,13 +350,14 @@ fn refused(auth: *http.Transport.Authorization, io: Io, sent: ?[]const u8, statu
     var held = try a.held.acquire(io);
     defer held.deinit(io);
     const h = held.value();
-    // Another request renewed the tokens since this one was sent.
-    if (h.active) |set| {
+    // Another request renewed the tokens since this one was sent; one sent
+    // without those there are, for want of a key to prove, renews them.
+    if (h.active) |*set| if (a.presentable(set)) {
         const was = sent orelse return true;
         // After the scheme: `Bearer ` or `DPoP `.
         const scheme_end = std.mem.findScalar(u8, was, ' ') orelse return true;
         if (!std.mem.eql(u8, was[scheme_end + 1 ..], set.access_token)) return true;
-    }
+    };
     var arena_state: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena_state.deinit();
     a.renew(h, io, arena_state.allocator(), status, challenges) catch |err| switch (err) {
@@ -422,21 +423,21 @@ fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challe
     if (h.active == null) if (try a.store().load(a.gpa, io, key)) |kept| {
         h.active = kept;
         h.kept = true;
-        if (usable(&kept, io, challenge.scope)) return;
+        if (a.usable(&kept, io, challenge.scope)) return;
     };
     const registered = try a.registeredWith(as);
     // Refused tokens that can be refreshed, and no more scope asked for:
     // a refresh first, before any client is registered, and a sign-in only
     // if it is refused and the store holds no other program's since.
     while (h.active) |*set| {
-        if (set.refresh_token == null or !covers(set.scope, challenge.scope)) break;
+        if (set.refresh_token == null or !covers(set.scope, challenge.scope) or !a.presentable(set)) break;
         const client = a.clientOfSet(h, set, registered) orelse break;
         switch (try a.refresh(h, io, key, as, client, set, resource)) {
             .kept => return,
             .refused => {},
         }
         if (!try a.takeOthers(h, io, key)) break;
-        if (usable(&h.active.?, io, challenge.scope)) return;
+        if (a.usable(&h.active.?, io, challenge.scope)) return;
     }
     const scope = try a.scopeFor(h, arena, challenge.scope, prm.value.scopes_supported, as);
     const response = switch (a.options.grant) {
@@ -758,9 +759,15 @@ fn scopeFor(a: *const Authorizer, h: *const Held, arena: Allocator, challenged: 
 }
 
 /// Whether a request can carry `set` as it is: it has every scope of
-/// `needed`, and has not expired.
-fn usable(set: *const TokenSet, io: Io, needed: ?[]const u8) bool {
-    return covers(set.scope, needed) and !set.expiresWithin(Io.Clock.real.now(io), .zero);
+/// `needed`, has not expired, and can be presented.
+fn usable(a: *const Authorizer, set: *const TokenSet, io: Io, needed: ?[]const u8) bool {
+    return a.presentable(set) and covers(set.scope, needed) and !set.expiresWithin(Io.Clock.real.now(io), .zero);
+}
+
+/// Whether a request can present `set` at all: one bound to a key needs a
+/// proof, and so `Options.dpop`. A store may hold one from a run that had it.
+fn presentable(a: *const Authorizer, set: *const TokenSet) bool {
+    return set.token_type != .dpop or a.options.dpop != null;
 }
 
 /// Whether `granted` holds every scope of `needed` (none needed: yes).
