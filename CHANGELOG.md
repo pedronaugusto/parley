@@ -34,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Server.removeTemplate` removes a resource template, as `removeResource` removes a resource.
 - `ToolSpec.listed = false` adds a tool that is called by its name and is in no list.
 - `stdio.Out.resumes`: whether a message whose writing task was canceled can be written on by another task. An `Out` of a program's own that cannot says `false`.
+- `wire.writeCancelled` writes the notice that a request is given up.
 - `Server.Answer` is a reply as the message that answers its request, made by `Server.answerOf`; `compat.Answers` gathers a batch's.
 - `parley.http` names `Hosts`, `Access`, `Admission`, `Pass`, `Refusal`, and `uplink`, the library its signatures take.
 - `oauth.Authorizer.Options.exchange`, 30 seconds: how long a refresh may take, and so how long a cancel waits for one. On an `Io` with no task to spare, which can keep no timeout, a refresh is refused with `ConcurrencyUnavailable`: write `.exchange = null` there, for no limit but the timeout in `fetch`.
@@ -61,6 +62,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A session of `http.Endpoint` is not idle while one of its requests is being answered, and is idle from when its last request or stream ended: a call that waited for the user longer than `session_idle` lost its session to the next client that opened one. Where there are `max_sessions`, one no request uses makes room first.
 - `oauth.Authorizer` steps up at a server that takes bearer and DPoP-bound tokens: such a server challenges with both schemes and names the scope in the one the token came by, and only the `Bearer` one was read. The refusal stood as `Forbidden`.
 - `oauth.Authorizer` refuses a registration for `tls_client_auth` or `self_signed_tls_client_auth`, with `NoAuthMethod` in `Authorizer.failure`: it has no certificate to authenticate with. A server that answered so with a secret too stopped the program.
+- A request on a session over HTTP that times out or is canceled is told to the server (`notifications/cancelled`), as over stdio: in a session a closed response cancels nothing, and the tool went on running. The request ends a second later at most where the server does not take it.
 - `Client.connect` on an `http.Transport` that had a session starts a new one: `initialize` names no session, and the old one's stream is ended. It named the old session, and a server that had ended it refused every try.
 - `Client.connect` ends within `Client.Options.timeout` where a session server never takes `notifications/initialized`, over HTTP and stdio, and an answer to a request on the session's stream is given up on after as long. Either waited for as long as the server liked.
 - A request over `http.Transport` holds one event of its answer's stream at a time, and none on the caller's arena, which kept every notification that came before the answer and a buffer of the message limit for each reopening.

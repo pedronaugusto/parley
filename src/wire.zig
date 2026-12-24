@@ -96,6 +96,14 @@ pub fn limitsFor(message: aegis.units.Bytes(u32)) strand.core.Limits {
     };
 }
 
+/// Writes `notifications/cancelled` for the request `id`, whose answer
+/// whoever sent it waits for no more.
+pub fn writeCancelled(w: *Writer, id: Id) Writer.Error!void {
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":");
+    try id.write(w);
+    try w.writeAll("}}");
+}
+
 /// What one frame of a connection holds (a line, an event, a body): one
 /// message, as `decode` reads it, or, where `batches` (2025-03-26 and
 /// 2024-11-05 have them), a batch's elements, as `decodeBatch` reads them.

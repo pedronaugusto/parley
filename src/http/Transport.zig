@@ -388,11 +388,37 @@ fn leaveSession(t: *Transport, io: Io) void {
     t.stream_answered = .init();
 }
 
+/// How long a session's server has to take the notice that a request is
+/// given up, before the request ends without it.
+const notice_wait: Io.Duration = .fromSeconds(1);
+
 fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Exchange) Client.RequestError![]const u8 {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
     // A new session is asked for in none (2025-11-25, session management).
     const initializes = std.mem.eql(u8, exchange.method, "initialize");
     if (initializes) t.leaveSession(io);
+    return t.exchanged(io, arena, exchange, initializes) catch |err| {
+        // In a session a response closed cancels nothing: its server is
+        // told, and stops. `initialize` is never canceled.
+        if ((err == error.Canceled or err == error.TimedOut) and !exchange.revision.stateless() and !initializes) t.giveUp(io, exchange.id);
+        return err;
+    };
+}
+
+/// Tells the server that the request `id` is given up, with a short wait of
+/// its own that a cancel does not end.
+fn giveUp(t: *Transport, io: Io, id: wire.Id) void {
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    var buffer: [256]u8 = undefined;
+    var w: Io.Writer = .fixed(&buffer);
+    // The client's ids are numbers.
+    wire.writeCancelled(&w, id) catch return;
+    // A server that does not take it answers a request nobody waits for.
+    notify(&t.transporting, io, w.buffered(), .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch {};
+}
+
+fn exchanged(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, initializes: bool) Client.RequestError![]const u8 {
     var fields: std.ArrayList(std.http.Header) = .empty;
     try fields.appendSlice(arena, &.{
         .{ .name = "Content-Type", .value = "application/json" },

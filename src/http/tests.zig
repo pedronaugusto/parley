@@ -919,6 +919,42 @@ test "a client that closes its stream stops the call: the handler is canceled" {
     try Stall.until(&Stall.canceled);
 }
 
+fn callStall(client: *parley.Client, io: Io) parley.Client.CallError!void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try client.callTool(io, arena.allocator(), "stall", .{}, null);
+}
+
+test "a session's call over HTTP that times out, or is canceled, is stopped at the server" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    for ([_]Io.Duration{ .fromSeconds(1), .fromSeconds(60) }, [_]bool{ false, true }) |timeout, canceled| {
+        var remote: Transport = .init(testing.allocator, &h.client, url, .{});
+        defer remote.deinit();
+        defer remote.close(io);
+        var client: parley.Client = .init(testing.allocator, remote.transport(), .{
+            .info = .{ .name = "c", .version = "1" },
+            .validator = null,
+            .revisions = &.{.@"2025-11-25"},
+            .timeout = timeout,
+        });
+        defer client.deinit();
+        try client.connect(io);
+        Stall.started.store(false, .release);
+        Stall.canceled.store(false, .release);
+        var calling = try io.concurrent(callStall, .{ &client, io });
+        defer if (calling.cancel(io)) |_| {} else |_| {};
+        try Stall.until(&Stall.started);
+        const ended = if (canceled) calling.cancel(io) else calling.await(io);
+        try expect.failure(@as(parley.Client.CallError, if (canceled) error.Canceled else error.TimedOut), ended);
+        try Stall.until(&Stall.canceled);
+    }
+}
+
 /// A tool whose answer becomes an event stream at once (a log line before
 /// its result), then runs until it is stopped.
 const StallStreaming = struct {

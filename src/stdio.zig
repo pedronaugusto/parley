@@ -1006,14 +1006,8 @@ pub const Channel = struct {
     /// long for `buffer`, which the client gives none.
     fn cancelNotice(buffer: []u8, id: wire.Id) []const u8 {
         var w: Io.Writer = .fixed(buffer);
-        writeCancelled(&w, id) catch return "";
+        wire.writeCancelled(&w, id) catch return "";
         return w.buffered();
-    }
-
-    fn writeCancelled(w: *Io.Writer, id: wire.Id) Io.Writer.Error!void {
-        try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":");
-        try id.write(w);
-        try w.writeAll("}}");
     }
 
     /// Writes `message`, a line, whole: one its task is canceled in is
