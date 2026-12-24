@@ -181,6 +181,52 @@ test "an answer larger than a buffer goes out as it is written: as JSON of its l
     try expectContains(answer, text);
 }
 
+/// A dynamic tool that answers whatever it is given.
+const Marked = struct {
+    handler: parley.registry.ToolHandler = .{ .callFn = call },
+
+    fn call(_: *parley.registry.ToolHandler, _: *Call, _: ?[]const u8) Call.Error!parley.registry.ToolResult {
+        return .ofText("served");
+    }
+};
+
+test "a marked integer's header names the argument's very number, however either is written" {
+    const io = testing.io;
+    var marked: Marked = .{};
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    try h.core.addDynamicTool(io, .{ .name = "marked", .input_schema = "{\"type\":\"object\",\"properties\":{\"account\":{\"type\":\"integer\",\"x-mcp-header\":\"account\"}}}" }, &marked.handler);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { argument: []const u8, header: []const u8, same: bool };
+    for ([_]Case{
+        .{ .argument = "42", .header = "42", .same = true },
+        .{ .argument = "42", .header = "42.0", .same = true },
+        .{ .argument = "4.2e1", .header = "42", .same = true },
+        .{ .argument = "4200", .header = "42E+2", .same = true },
+        .{ .argument = "0", .header = "-0.0", .same = true },
+        .{ .argument = "-7", .header = "-7", .same = true },
+        .{ .argument = "-7", .header = "7", .same = false },
+        .{ .argument = "42", .header = "420", .same = false },
+        .{ .argument = "0", .header = "1", .same = false },
+        .{ .argument = "9007199254740993", .header = "9007199254740992", .same = false },
+        .{ .argument = "42", .header = "0x2A", .same = false },
+        .{ .argument = "42", .header = "4_2", .same = false },
+        .{ .argument = "42", .header = "42.", .same = false },
+        .{ .argument = "42", .header = "42e", .same = false },
+        .{ .argument = "42", .header = "", .same = false },
+    }) |case| {
+        errdefer std.debug.print("argument {s}, header {s}\n", .{ case.argument, case.header });
+        const body = try a.print("{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"marked\",\"arguments\":{{\"account\":{s}}},{s}}}}}", .{ case.argument, meta });
+        const fields = standard("tools/call", "marked") ++ [_]uplink.Header{.{ .name = "Mcp-Param-account", .value = case.header }};
+        const answer = try h.post(io, a, body, &fields);
+        try expect.equal(if (case.same) std.http.Status.ok else std.http.Status.bad_request, answer.status);
+        try expectContains(answer.body, if (case.same) "served" else "-32020");
+    }
+}
+
 test "headers that disagree with the body, or are missing, are -32020 with a 400" {
     const io = testing.io;
     var h: Harness = undefined;

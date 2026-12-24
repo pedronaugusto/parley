@@ -728,18 +728,11 @@ fn paramMismatch(e: *Endpoint, io: Io, arena: Allocator, request: *const Request
         const same = switch (p.kind) {
             .string => if (strand.json.parseLeaky([]const u8, arena, v, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |_| false,
             .boolean => std.mem.eql(u8, v, given),
-            .integer => numericallyEqual(v, given),
+            .integer => headers.sameNumber(v, given),
         };
         if (!same) return try arena.print("{s} does not match the argument", .{header_name});
     }
     return null;
-}
-
-/// Whether two integers' spellings name one number (`42` and `42.0`).
-fn numericallyEqual(a: []const u8, b: []const u8) bool {
-    const x = std.fmt.parseFloat(f64, a) catch return false;
-    const y = std.fmt.parseFloat(f64, b) catch return false;
-    return x == y;
 }
 
 /// The value at `path` (property names) in the JSON object `object`.
