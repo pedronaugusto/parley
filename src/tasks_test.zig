@@ -316,10 +316,11 @@ const Late = struct {
         return .ofText("done");
     }
 
-    /// Asks for a task the server does not hold, over and over: each lets go
-    /// of the tasks whose time is up.
+    /// Asks for a task the server does not hold, over and over as the call
+    /// becomes one: each lets go of the tasks whose time is up.
     fn sweep(s: *Server, io: Io) void {
-        while (true) {
+        io.sleep(.fromMicroseconds(49_990), .awake) catch return;
+        for (0..100) |_| {
             var arena: std.heap.ArenaAllocator = .init(testing.allocator);
             defer arena.deinit();
             _ = askOn(s, io, arena.allocator(), "tasks/get", "\"taskId\":\"none\"", true) catch return;
