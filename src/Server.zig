@@ -1215,7 +1215,7 @@ fn outcome(s: *Server, io: Io, arena: Allocator, call: *Call, err: Call.Error, n
         error.OutOfMemory => error.OutOfMemory,
         error.InputRequired => s.inputRequired(io, arena, call, named),
         error.MissingCapability => missing(arena, call.missing.?),
-        error.InvalidInput => failure(.invalid_params, "an input response is not the answer to what was asked"),
+        error.InvalidInput => failure(.invalid_params, call.invalid_arguments orelse "an input response is not the answer to what was asked"),
         error.NotFound => failure(.invalid_params, "not found"),
         error.HandlerFailed => failure(.internal_error, "the handler failed"),
     };

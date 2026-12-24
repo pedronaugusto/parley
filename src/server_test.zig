@@ -448,6 +448,10 @@ test "prompts: arguments from the handler's struct, a missing required one refus
     try expectContains(got, "\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"review this\"}}]");
     const without = try ask(&s, arena.allocator(), &r, "prompts/get", "{\"name\":\"review\"," ++ meta ++ "}");
     try expectContains(without, "Missing required argument: code");
+    // An argument of another type is named, not taken for an input response.
+    const mistyped = try ask(&s, arena.allocator(), &r, "prompts/get", "{\"name\":\"review\",\"arguments\":{\"code\":5}," ++ meta ++ "}");
+    try expectContains(mistyped, "\"code\":-32602,\"message\":\"invalid arguments: ");
+    try expectContains(mistyped, " at code\"");
 }
 
 test "a prompt that is not added keeps nothing: a duplicate, and one there is no memory for" {

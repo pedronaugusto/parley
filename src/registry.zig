@@ -648,9 +648,15 @@ pub fn boundPrompt(gpa: Allocator, comptime handler: anytype, context: BoundSign
 /// Calls a prompt's `handler` as `callTool` calls a tool's.
 fn getPrompt(comptime handler: anytype, comptime Args: type, before: anytype, c: *Call, arguments: ?[]const u8) Call.Error!PromptResult {
     const out = if (Args == void) @call(.auto, handler, before ++ .{c}) else blk: {
-        const args = strand.json.parseLeaky(Args, c.arena, arguments orelse "{}", types.readOptions(c.limits)) catch |err| switch (err) {
+        var diagnostics: strand.core.Diagnostics = .{};
+        var options = types.readOptions(c.limits);
+        options.diagnostics = &diagnostics;
+        const args = strand.json.parseLeaky(Args, c.arena, arguments orelse "{}", options) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return error.InvalidInput,
+            else => {
+                c.invalid_arguments = try invalidArguments(c.arena, err, &diagnostics);
+                return error.InvalidInput;
+            },
         };
         break :blk @call(.auto, handler, before ++ .{ c, args });
     };

@@ -52,6 +52,9 @@ pending: std.ArrayList(Pending) = .empty,
 state_out: ?[]const u8 = null,
 /// Private: the capability an input request needed and the client lacked.
 missing: ?types.InputKind = null,
+/// Private: how the request's own arguments do not read, where that and no
+/// input response is what `InvalidInput` is about.
+invalid_arguments: ?[]const u8 = null,
 /// Private: the last progress sent, which every next one must pass.
 progress_sent: ?f64 = null,
 /// Private: how the call becomes a task, when it may.
