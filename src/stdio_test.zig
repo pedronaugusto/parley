@@ -519,7 +519,7 @@ test "a channel's write canceled returns Canceled, not Closed" {
     defer channel.deinit(testing.io);
     // Where the end could not say why, a canceled write was the server's
     // input gone.
-    try expect.failure(error.Canceled, channel.transport().notify(testing.io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+    try expect.failure(error.Canceled, channel.transport().notify(testing.io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", .none));
     try expect.equal(@as(usize, 1), fio.fired().len);
 }
 

@@ -311,7 +311,9 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
         .refused => {},
     };
     const answer = (try replies.message()) orelse return;
-    t.postAnswer(io, a, client.revision, answer, .none) catch |err| switch (err) {
+    // Within a request's time: the stream's next event is read after it.
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = aegis.units.clampSpan(client.options.timeout), .clock = .awake } };
+    t.postAnswer(io, a, client.revision, answer, timeout) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
         // an answer the server cannot take leaves its request unanswered, which it times out
         else => {},
@@ -528,7 +530,7 @@ fn postAnswer(t: *Transport, io: Io, arena: Allocator, revision: parley.Revision
     response.deinit(io);
 }
 
-fn notify(ct: *Client.Transport, io: Io, message: []const u8) Client.RequestError!void {
+fn notify(ct: *Client.Transport, io: Io, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
     var arena: std.heap.ArenaAllocator = .init(t.gpa);
     defer arena.deinit();
@@ -540,7 +542,7 @@ fn notify(ct: *Client.Transport, io: Io, message: []const u8) Client.RequestErro
     // The session's version, agreed on before `opened` gave its client.
     if (t.client) |client| try fields.append(arena.allocator(), .{ .name = headers.protocol_version, .value = client.revision.text() });
     if (t.session) |id| try fields.append(arena.allocator(), .{ .name = headers.session_id, .value = id });
-    var response = t.send(io, arena.allocator(), .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message } }) catch |err| return sendError(err);
+    var response = t.send(io, arena.allocator(), .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = aegis.units.clampTimeout(timeout) }) catch |err| return sendError(err);
     defer response.deinit(io);
     const code = @backingInt(response.status);
     if (code < 400) return;

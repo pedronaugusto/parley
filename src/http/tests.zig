@@ -322,6 +322,8 @@ const Scripted = struct {
         strict,
         /// No notification is taken.
         deaf,
+        /// A notification is read, and never answered.
+        mute,
         /// The call's stream has 8 MB of notifications before its answer.
         chatters,
     };
@@ -385,6 +387,10 @@ const Scripted = struct {
             _ = try request.gone(io, .none);
             return;
         }
+        if (s.script == .mute and message == .notification) {
+            _ = try request.gone(io, .none);
+            return;
+        }
         if (message != .request) {
             const version = request.headers.get("MCP-Protocol-Version") orelse "";
             const taken = s.script != .deaf and std.mem.eql(u8, version, "2025-11-25");
@@ -410,7 +416,7 @@ const Scripted = struct {
                 _ = try request.gone(io, .none);
             },
             .holds_the_reply => return closed(io, response, "data: {\"jsonrpc\":\"2.0\",\"id\":\"asked\",\"method\":\"ping\"}\n\n"),
-            .strict, .deaf => {
+            .strict, .deaf, .mute => {
                 try response.header("Content-Type", "application/json");
                 var out: Io.Writer.Allocating = .init(arena);
                 if (s.ready.load(.acquire))
@@ -443,7 +449,7 @@ const Scripted = struct {
                 var buffer: [256]u8 = undefined;
                 return closed(io, response, try std.mem.print(&buffer, "id: 2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"content\":[]}}}}\n\n", .{s.called.load(.acquire)}));
             },
-            .stalls_in_events, .stalls_in_json, .holds_the_reply, .strict, .deaf, .chatters => return error.TestUnexpectedReopening,
+            .stalls_in_events, .stalls_in_json, .holds_the_reply, .strict, .deaf, .mute, .chatters => return error.TestUnexpectedReopening,
         }
     }
 
@@ -488,6 +494,14 @@ test "a session's initialized notification names its version, and connect fails 
     try deaf.start(io, .deaf, .fromSeconds(5));
     defer deaf.stop(io);
     try expect.failure(error.Refused, deaf.client.connect(io));
+}
+
+test "connect ends within the client's time where the server never answers the initialized notification" {
+    const io = testing.io;
+    var s: Scripted = undefined;
+    try s.start(io, .mute, .fromSeconds(1));
+    defer s.stop(io);
+    try expect.failure(error.TimedOut, s.client.connect(io));
 }
 
 test "a call whose answer stops partway times out, as JSON and as an event stream" {

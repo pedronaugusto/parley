@@ -508,7 +508,7 @@ const Canned = struct {
         return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ exchange.id.integer, c.result });
     }
 
-    fn notify(_: *Client.Transport, _: Io, _: []const u8) Client.RequestError!void {}
+    fn notify(_: *Client.Transport, _: Io, _: []const u8, _: Io.Timeout) Client.RequestError!void {}
 
     fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}
 };
@@ -770,7 +770,7 @@ test "a notification first starts none, and the request after it does" {
     var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
     defer for (&arenas) |*arena| arena.deinit();
     const notice = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}";
-    try channel.transport().notify(io, notice);
+    try channel.transport().notify(io, notice, .none);
     try testing.expectEqualStrings(notice, try nextLine(&wiring.to_server, arenas[1].allocator()));
     try expect.equal(0, readers.load(.monotonic));
 
@@ -781,6 +781,19 @@ test "a notification first starts none, and the request after it does" {
     try wiring.from_server.write(answer ++ "\n");
     try testing.expectEqualStrings(answer, try calling.await(io));
     try expect.equal(1, readers.load(.monotonic));
+}
+
+test "a notification to a server that does not read is given up on when its time ends" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    defer channel.deinit(io);
+    // Longer than all there is between the two.
+    const long: [64 << 10]u8 = @splat(' ');
+    try expect.failure(error.TimedOut, channel.transport().notify(io, &long, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }));
 }
 
 /// A group's `concurrent` with no task to spare.

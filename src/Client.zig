@@ -134,8 +134,9 @@ pub const Transport = struct {
         /// Sends `exchange.message` and returns the answer, one JSON-RPC
         /// message, on `arena`.
         request: *const fn (t: *Transport, io: Io, arena: Allocator, exchange: *Exchange) RequestError![]const u8,
-        /// Sends a notification.
-        notify: *const fn (t: *Transport, io: Io, message: []const u8) RequestError!void,
+        /// Sends a notification, whole within `timeout`: a server that does
+        /// not take it by then is `TimedOut`.
+        notify: *const fn (t: *Transport, io: Io, message: []const u8, timeout: Io.Timeout) RequestError!void,
         /// The session was opened (`initialize` answered at
         /// `client.revision`): a transport with a stream of the session's
         /// own (an HTTP GET) opens it, for the server's requests and
@@ -160,8 +161,8 @@ pub const Transport = struct {
         return t.vtable.request(t, io, arena, exchange);
     }
 
-    pub fn notify(t: *Transport, io: Io, message: []const u8) RequestError!void {
-        return t.vtable.notify(t, io, message);
+    pub fn notify(t: *Transport, io: Io, message: []const u8, timeout: Io.Timeout) RequestError!void {
+        return t.vtable.notify(t, io, message, timeout);
     }
 };
 
@@ -376,9 +377,9 @@ fn openSession(c: *Client, io: Io, arena: Allocator) ConnectError!void {
     c.server_info = r.serverInfo;
     c.instructions = r.instructions;
     try c.transport.vtable.opened(c.transport, io, c);
-    try c.transport.notify(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
-    if (c.transport.vtable.established) |wait|
-        try wait(c.transport, io, .{ .duration = .{ .raw = aegis.units.clampSpan(c.options.timeout), .clock = .awake } });
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = aegis.units.clampSpan(c.options.timeout), .clock = .awake } };
+    try c.transport.notify(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", timeout);
+    if (c.transport.vtable.established) |wait| try wait(c.transport, io, timeout);
 }
 
 fn writeCapabilities(c: *const Client, w: *Writer) Writer.Error!void {

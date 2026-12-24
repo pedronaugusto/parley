@@ -16,6 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A span is a `std.Io.Duration` wherever one is given: `Server.Duration`, `Client.Duration`, `process.Duration`, `state.Duration` and `tasks.Duration` are gone, and `.literal("60s")` is `.fromSeconds(60)`. Any span is taken: a negative one is zero, and one past the clock's range the longest there is. What parley writes in milliseconds (`ttlMs`, `pollIntervalMs`) is the largest number there is for a longer span.
 - `Server.removeResource` takes the call it is made from, or null, and waits as `Server.removeTool` does: `removeResource(io, uri, null)` returns once no read runs the resource's handler.
 - `Client.Transport.VTable.established` takes a `std.Io.Timeout`.
+- `Client.Transport.VTable.notify` and `Client.Transport.notify` take a `std.Io.Timeout` after the message: a notification not taken by then is `TimedOut`. `.none` waits as before.
 - `stdio.serve` takes the allocator before the `Io`: `serve(gpa, io, &server, in, out, .{})`.
 - `stdio.Channel.start` and the field `client` are gone: the first request starts the reading of the server's output for the client that makes it, and is `ConcurrencyUnavailable` where the `Io` has no task to read on. A notification sent first starts none.
 - `stdio.Channel.end` takes how long it waits for a message being written, and returns false where one still is; `endWithin` is gone.
@@ -60,6 +61,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A session of `http.Endpoint` is not idle while one of its requests is being answered, and is idle from when its last request or stream ended: a call that waited for the user longer than `session_idle` lost its session to the next client that opened one. Where there are `max_sessions`, one no request uses makes room first.
 - `oauth.Authorizer` steps up at a server that takes bearer and DPoP-bound tokens: such a server challenges with both schemes and names the scope in the one the token came by, and only the `Bearer` one was read. The refusal stood as `Forbidden`.
 - `oauth.Authorizer` refuses a registration for `tls_client_auth` or `self_signed_tls_client_auth`, with `NoAuthMethod` in `Authorizer.failure`: it has no certificate to authenticate with. A server that answered so with a secret too stopped the program.
+- `Client.connect` ends within `Client.Options.timeout` where a session server never takes `notifications/initialized`, over HTTP and stdio, and an answer to a request on the session's stream is given up on after as long. Either waited for as long as the server liked.
 - A request over `http.Transport` holds one event of its answer's stream at a time, and none on the caller's arena, which kept every notification that came before the answer and a buffer of the message limit for each reopening.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 

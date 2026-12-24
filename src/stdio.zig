@@ -975,20 +975,31 @@ pub const Channel = struct {
     /// task was, which is the request's end.
     fn tell(ch: *Channel, io: Io, notice: []const u8) Io.Cancelable!bool {
         if (notice.len == 0) return false;
-        var told: aegis.Signal(bool) = .{};
-        var telling = io.concurrent(sendNotice, .{ ch, io, notice, &told }) catch return false;
-        defer telling.cancel(io);
-        const sent = told.waitTimeout(io, .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch |err| switch (err) {
+        ch.writeWithin(io, notice, .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
-            error.Timeout => return false,
+            // The server's input is gone, or it takes too long to read.
+            error.Closed, error.TimedOut, error.ConcurrencyUnavailable => return false,
         };
-        return sent.*;
+        return true;
     }
 
-    fn sendNotice(ch: *Channel, io: Io, notice: []const u8, told: *aegis.Signal(bool)) void {
-        // Not where the server's input is gone, or it takes too long to read.
-        const sent = if (ch.write(io, notice, "")) |_| true else |_| false;
-        aegis.assert.invariant(told.set(io, sent), "one task sends the notice");
+    /// `write` of `message` on a task of its own, given up on after
+    /// `timeout`: `TimedOut`, and what a server that does not read has not
+    /// taken of the message goes before the next one.
+    fn writeWithin(ch: *Channel, io: Io, message: []const u8, timeout: Io.Timeout) (Io.ConcurrentError || error{ Closed, Canceled, TimedOut })!void {
+        var written: aegis.Signal(bool) = .{};
+        var writing = try io.concurrent(writeAndTell, .{ ch, io, message, &written });
+        defer writing.cancel(io);
+        const whole = written.waitTimeout(io, timeout) catch |err| return switch (err) {
+            error.Canceled => error.Canceled,
+            error.Timeout => error.TimedOut,
+        };
+        if (!whole.*) return error.Closed;
+    }
+
+    fn writeAndTell(ch: *Channel, io: Io, message: []const u8, written: *aegis.Signal(bool)) void {
+        const whole = if (ch.write(io, message, "")) |_| true else |_| false;
+        aegis.assert.invariant(written.set(io, whole), "one task writes the message");
     }
 
     /// `notifications/cancelled` for the request `id`; empty for an id too
@@ -1019,9 +1030,10 @@ pub const Channel = struct {
         };
     }
 
-    fn notify(t: *Client.Transport, io: Io, message: []const u8) Client.RequestError!void {
+    fn notify(t: *Client.Transport, io: Io, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
-        return ch.write(io, message, "");
+        if (timeout == .none) return ch.write(io, message, "");
+        return ch.writeWithin(io, message, aegis.units.clampTimeout(timeout));
     }
 
     fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}

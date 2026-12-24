@@ -68,7 +68,7 @@ const Waits = struct {
         return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{{}}}}}}", .{exchange.id.integer});
     }
 
-    fn notify(_: *Client.Transport, _: Io, _: []const u8) Client.RequestError!void {}
+    fn notify(_: *Client.Transport, _: Io, _: []const u8, _: Io.Timeout) Client.RequestError!void {}
 
     fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}
 
