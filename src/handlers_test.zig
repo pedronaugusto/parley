@@ -127,6 +127,78 @@ test "one function, two contexts: two prompts, two resources, two templates" {
     try expectContains(try ask(&s, io, a, "resources/read", "\"uri\":\"test://pears/1\","), "\"text\":\"pears\"");
 }
 
+/// What a tool, a resource and a form are answered with, in memory its owner
+/// frees once the entry is removed.
+const Lent = struct {
+    text: []u8,
+    contents: [1]parley.types.ResourceContents,
+
+    fn create(gpa: std.mem.Allocator) !*Lent {
+        const l = try gpa.create(Lent);
+        errdefer gpa.destroy(l);
+        const text = try gpa.dupe(u8, "lent out");
+        l.* = .{ .text = text, .contents = .{.{ .uri = "test://lent", .text = text }} };
+        return l;
+    }
+
+    /// Overwritten first: what still reads it does not find it as it was.
+    fn destroy(l: *Lent, gpa: std.mem.Allocator) void {
+        @memset(l.text, '#');
+        gpa.free(l.text);
+        l.contents = undefined;
+        gpa.destroy(l);
+    }
+
+    fn say(l: *Lent, _: *Call) error{}![]const u8 {
+        return l.text;
+    }
+
+    fn read(l: *Lent, _: *Call, _: []const u8) Call.Error!parley.ReadResult {
+        return .{ .contents = &l.contents };
+    }
+
+    fn form(l: *Lent, call: *Call) Call.Error![]const u8 {
+        _ = try call.elicit(l.text, .{ .form = .{ .message = l.text, .requested_schema = .{ .bytes = "{\"type\":\"object\"}" } } });
+        return error.InputRequired;
+    }
+};
+
+test "an answer holds nothing of a handler's context once the entry is removed" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s = try newServer(testing.allocator, io);
+    defer s.deinit(io);
+    const with_forms =
+        \\"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}
+    ;
+    for ([_][2][]const u8{
+        .{ "tools/call", "{\"name\":\"say\"," },
+        .{ "resources/read", "{\"uri\":\"test://lent\"," },
+        .{ "tools/call", "{\"name\":\"form\"," },
+    }) |case| {
+        const lent: *Lent = try .create(testing.allocator);
+        const reply = reply: {
+            defer lent.destroy(testing.allocator);
+            try s.addToolFor(io, .{ .name = "say" }, lent, Lent.say);
+            try s.addToolFor(io, .{ .name = "form" }, lent, Lent.form);
+            try s.addResourceFor(io, .{ .uri = "test://lent", .name = "lent" }, lent, Lent.read);
+            const reply = try s.serve(io, a, .{ .id = .{ .integer = 1 }, .method = case[0], .params = try std.mem.concat(a, u8, &.{ case[1], with_forms }) }, null, .none);
+            try testing.expect(try s.removeTool(io, "say", null));
+            try testing.expect(try s.removeTool(io, "form", null));
+            try testing.expect(try s.removeResource(io, "test://lent", null));
+            break :reply reply;
+        };
+        const written = switch (reply) {
+            .result => |body| try body.whole(a),
+            .input_required => |ir| try s.inputRequiredJson(a, ir),
+            .failure => |f| f.message,
+        };
+        try expectContains(written, "\"lent out\"");
+    }
+}
+
 /// Adds and removes one of each under `gpa`, and adds each a second time.
 fn addEach(gpa: std.mem.Allocator, io: Io) !void {
     var counter: Counter = .{ .name = "apples" };

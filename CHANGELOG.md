@@ -51,6 +51,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `oauth.Authorizer` reads the store again when the server refuses a refresh token, and uses the set another program that shares the store saved since. The user is asked to sign in only where there is none, and not while the store cannot be read: `Authorizer.failure` is then its error.
 - `Client.callTool` and `Client.getPrompt` take their arguments as a `std.json.Value`, and `Call.log` its data. An object of more than 128 members is written wherever a program or a peer gives one: arguments, a tool's structured result, a schema, a `_meta`, an answer to what the server asked, a finished task's result and a log line's data. Arguments of either kind and every such object were `OutOfMemory`; such data did not compile.
 - A resource's read holds the resource, or the template that matched, until it is answered: a remove of it from outside any call waits.
+- An answer holds nothing of a handler's context: what a tool, a resource or an input request gives from it is copied before the call lets go of the entry, so once a remove has returned the context may be freed, whatever is still being written. A tool added with `addTool`, which has no context, is answered from what it returned as before.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 
 ## [0.10.0] - 2026-12-22

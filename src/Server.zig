@@ -254,8 +254,9 @@ pub fn addTool(s: *Server, io: Io, spec: registry.ToolSpec, comptime handler: an
 /// One function serves several tools, each with a context of its own.
 ///
 /// What `context` points to outlives the tool: until a `removeTool` from
-/// outside any call returns true, or `deinit` returns. Calls run at once
-/// share it.
+/// outside any call returns true, or `deinit` returns. An answer holds none
+/// of it: what the handler returns may be the context's own. Calls run at
+/// once share it.
 pub fn addToolFor(s: *Server, io: Io, spec: registry.ToolSpec, context: anytype, comptime handler: anytype) AddError!void {
     const S = registry.BoundSignature(handler);
     const bound = try registry.boundTool(s.gpa, handler, context);
@@ -596,15 +597,16 @@ pub const Reply = union(enum) {
     failure: Failure,
 };
 
-/// A result object, as the transport writes it. Most are made whole; a
-/// tool's result and a resource's contents, which may be as large as a
-/// message, are written from what the handler returned as the transport
-/// writes them, so the answer holds no copy of them; one whose JSON takes
-/// memory to check (an object of more than 128 members) is made whole.
+/// A result object, as the transport writes it. Most are made whole. The
+/// result of a tool whose handler has no context (`addTool`), which may be
+/// as large as a message, is written from what the handler returned as the
+/// transport writes it, so the answer holds no copy of it; one whose JSON
+/// takes memory to check (an object of more than 128 members) is made whole.
 pub const Body = union(enum) {
     /// The JSON, made whole.
     json: []const u8,
-    /// Written from a handler's result, whose memory outlives the reply.
+    /// Written from a handler's result, on the call's arena or the
+    /// program's for good.
     content: *const Content,
 
     /// The body's bytes.
@@ -624,8 +626,9 @@ pub const Body = union(enum) {
         }
     }
 
-    /// The body made whole on `arena`: for what keeps a result past its
-    /// reply (a task's), and for a test that reads one.
+    /// The body made whole on `arena`: for what keeps a result past the
+    /// memory it was made from (a context's, a task's round's), and for a
+    /// test that reads one.
     pub fn whole(b: Body, arena: Allocator) Allocator.Error![]const u8 {
         return switch (b) {
             .json => |json| json,
@@ -641,7 +644,8 @@ pub const Body = union(enum) {
 
 /// A tool's result or a resource's contents as a result object: counted when
 /// the reply is made (so one past the message limit is refused before a byte
-/// goes out), written when the transport writes it.
+/// goes out), then written by the transport, or whole where the reply is not
+/// to hold what the handler returned (`owned`).
 pub const Content = struct {
     /// Private: what writes it.
     server: *const Server,
@@ -791,6 +795,17 @@ pub fn unsupported(arena: Allocator, requested: []const u8) Allocator.Error!Repl
     wire.writeString(w, requested) catch return error.OutOfMemory;
     w.writeByte('}') catch return error.OutOfMemory;
     return .{ .failure = .{ .code = wire.unsupported_protocol_version, .message = "Unsupported protocol version", .data = out.written() } };
+}
+
+/// `reply` with its result made whole on `arena`: it holds nothing of the
+/// handler's own, so what the handler was given may be freed before the
+/// transport writes it. Called while the call holds the entry.
+fn owned(arena: Allocator, reply: Reply) Allocator.Error!Reply {
+    return switch (reply) {
+        .result => |body| .{ .result = .{ .json = try body.whole(arena) } },
+        // Made on the call's arena, or the program's own text.
+        .input_required, .failure => reply,
+    };
 }
 
 fn malformed(message: []const u8) Reply {
@@ -1159,10 +1174,22 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named
         return failure(.internal_error, "the handler asked for input without asking for any");
     if (call.pending.items.len > s.options.limits.input_requests) return failure(.internal_error, "the handler asked for more input than the server allows at once");
     // Written once here, where one that cannot be is refused: the transport
-    // writes them in its own form.
+    // writes them in its own form, from a copy, as what the handler asked
+    // with may be its context's, freed once the call lets go of it.
     var buffer: [256]u8 = undefined;
     var tried: Writer.Discarding = .init(&buffer);
-    for (call.pending.items) |p| strand.json.write(&tried.writer, p.request, types.valueOptions(arena, s.jsonLimits())) catch |err| return unwritten(err);
+    const requests = try arena.alloc(Call.Pending, call.pending.items.len);
+    for (requests, call.pending.items) |*asked, p| {
+        strand.json.write(&tried.writer, p.request, types.valueOptions(arena, s.jsonLimits())) catch |err| return unwritten(err);
+        asked.* = .{
+            .key = try arena.dupe(u8, p.key),
+            .request = strand.core.cloneLeaky(arena, p.request, s.jsonLimits()) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => error.TooLong,
+                else => error.NotJson,
+            },
+        };
+    }
     var sealed: ?[]const u8 = null;
     if (call.state_out) |payload| {
         const size: aegis.units.Bytes(u32) = .fromRaw(std.math.cast(u32, payload.len) orelse std.math.maxInt(u32));
@@ -1173,7 +1200,7 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named
             error.EntropyUnavailable => return failure(.internal_error, "no entropy to seal the request's state"),
         };
     }
-    return .{ .input_required = .{ .requests = call.pending.items, .state = sealed } };
+    return .{ .input_required = .{ .requests = requests, .state = sealed } };
 }
 
 /// `-32021`, naming the capability as a `ClientCapabilities` object.
@@ -1256,7 +1283,11 @@ fn callTool(s: *Server, io: Io, arena: Allocator, request: wire.Request, context
     if (task_support != .forbidden and tasks_declared) return s.callAsTask(io, arena, request, context, sink, tool, named, r);
     var call = s.newCall(io, arena, request, context, sink, r);
     const returned = handler.call(&call, named.arguments);
-    return s.answerTool(io, arena, &call, returned, named, context.revision);
+    const reply = try s.answerTool(io, arena, &call, returned, named, context.revision);
+    return switch (tool.handling) {
+        .typed => reply,
+        .bound, .dynamic => owned(arena, reply),
+    };
 }
 
 /// A tool call's answer: its result, the input it asks for, or its failure.
@@ -1432,9 +1463,8 @@ fn callAsTask(s: *Server, io: Io, arena: Allocator, request: wire.Request, conte
     const reply = try s.answerTool(io, arena, &run.call, answered, named, context.revision);
     return switch (reply) {
         .input_required => |ir| .{ .result = .{ .json = try s.inputRequiredJson(arena, ir) } },
-        // Made whole: what the handler returned is on the round's arena.
-        .result => |body| .{ .result = .{ .json = try body.whole(arena) } },
-        .failure => reply,
+        // What the handler returned is on the round's arena.
+        .result, .failure => owned(arena, reply),
     };
 }
 
@@ -1827,7 +1857,7 @@ fn readResource(s: *Server, io: Io, arena: Allocator, request: wire.Request, con
     // An empty list would read as a resource with nothing in it (2026-07-28
     // resources: MUST NOT for one that does not exist).
     if (result.contents.len == 0) return try notFound(arena, context.revision, p.uri);
-    return .{ .result = try Content.body(s, arena, context.revision, .{ .resource = .{ .contents = result.contents, .private = s.options.filter != null } }) };
+    return owned(arena, .{ .result = try Content.body(s, arena, context.revision, .{ .resource = .{ .contents = result.contents, .private = s.options.filter != null } }) });
 }
 
 /// A resource that does not exist: `-32602` under 2026-07-28, `-32002`
