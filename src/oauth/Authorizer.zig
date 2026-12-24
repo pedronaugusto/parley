@@ -398,9 +398,9 @@ const RenewError = oauth.DiscoverError || oauth.RefreshError || oauth.RegisterEr
 /// not (`Held.unsaved`).
 fn renew(a: *Authorizer, h: *Held, io: Io, arena: Allocator, status: u16, challenges: []const []const u8) RenewError!void {
     // A resource that takes DPoP-bound tokens challenges with `DPoP` (RFC
-    // 9449 §7.1), whose parameters are a Bearer challenge's and `algs`.
-    const challenge = (try oauth.challenge.read(arena, challenges)) orelse
-        (try oauth.challenge.readScheme(arena, challenges, .dpop)) orelse return error.NotBearer;
+    // 9449 §7.1), whose parameters are a Bearer challenge's and `algs`. One
+    // that takes both writes both, and says why in the one the token came by.
+    const challenge = try oauth.challenge.readRefusal(arena, challenges) orelse return error.NotBearer;
     if (status == 403 and challenge.@"error" != .insufficient_scope) return error.Forbidden;
     var prm = try oauth.discoverResource(a.gpa, io, a.web, a.resource, challenge.resource_metadata, .ancestor, .{ .fetch = a.options.fetch });
     defer prm.deinit();

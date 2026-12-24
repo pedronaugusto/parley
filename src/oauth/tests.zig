@@ -1115,8 +1115,9 @@ fn workloadToken(s: *Authorizer.TokenSource, _: Io, _: std.mem.Allocator) Author
 /// RFC 8037 A.1's key as a private JWK: the client's DPoP key.
 const dpop_jwk = "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"d\":\"" ++ ed25519_d ++ "\",\"x\":\"" ++ ed25519_x ++ "\"}";
 
-/// A client with a DPoP key signs in and calls a tool; the token endpoint and
-/// the MCP server take proofs of it, and, with `nonces`, each asks for its own.
+/// A client with a DPoP key signs in and calls a tool, then steps up for one
+/// that needs more scope; the token endpoint and the MCP server take proofs of
+/// it, and, with `nonces`, each asks for its own.
 fn dpopRound(nonces: bool) !void {
     const gpa = testing.allocator;
     const io = testing.io;
@@ -1151,10 +1152,20 @@ fn dpopRound(nonces: bool) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     _ = try client.callTool(io, arena_state.allocator(), "read", .{}, null);
+    {
+        provider.mutex.lockUncancelable(io);
+        defer provider.mutex.unlock(io);
+        try expect.equal(@as(u32, 1), provider.proofs);
+        try expect.equal(@as(u32, if (nonces) 1 else 0), provider.nonces_asked);
+    }
+    // The MCP server challenges with both schemes, and names the scope in
+    // the DPoP one, by which the token came.
+    _ = try client.callTool(io, arena_state.allocator(), "write", .{}, null);
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
-    try expect.equal(@as(u32, 1), provider.proofs);
-    try expect.equal(@as(u32, if (nonces) 1 else 0), provider.nonces_asked);
+    try expect.equal(@as(u32, 2), provider.sign_ins);
+    try expect.equal(@as(u32, 2), provider.proofs);
+    try testing.expectEqualStrings("mcp:read offline_access mcp:write", provider.scope);
 }
 
 test "a DPoP-bound token: a proof at the token endpoint and on every request to the MCP server" {
