@@ -94,8 +94,10 @@ pub const Task = struct {
     cancel: aegis.Signal(void) = .{},
     /// A round of its handler is running.
     running: bool = false,
-    /// Rounds run back to back without asking the client for anything.
-    quiet_rounds: u8 = 0,
+    /// Rounds run back to back without asking the client for anything:
+    /// wider than the most `Limits.quiet_rounds` allows, so one past it is
+    /// counted too.
+    quiet_rounds: u16 = 0,
     /// Private: `message` and `outcome` are the out-of-memory failure's
     /// constants (`Table.failOutOfMemory`), which nothing frees.
     failed_for_memory: bool = false,

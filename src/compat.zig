@@ -237,7 +237,8 @@ pub const Session = struct {
         // What only the later revision's retry carries is not the session's
         // client's to give: input is asked of it here, and state kept.
         if (givesInput(request.params, s.server.jsonLimits())) current.params = try withInput(arena, s.server.jsonLimits(), request.params, null, null);
-        var rounds: u8 = 0;
+        // Wider than the most `max_rounds` allows, so one past it is counted too.
+        var rounds: u16 = 0;
         while (true) {
             const reply = try s.server.handle(io, arena, current, &context, sink);
             const ir = switch (reply) {

@@ -39,6 +39,29 @@ fn confirm(call: *Call) Call.Error!parley.ToolResult {
     return .ofText(try call.arena.print("confirmed {s}", .{answer.content.?.bytes}));
 }
 
+/// Runs as a task and keeps state for a next round for ever, asking nothing.
+fn restless(call: *Call) Call.Error!parley.ToolResult {
+    _ = try call.runAsTask();
+    try call.setState("again");
+    return error.InputRequired;
+}
+
+test "a task that only ever runs again fails past the rounds allowed, the most there can be among them" {
+    const io = testing.io;
+    for ([_]u8{ 0, 3, std.math.maxInt(u8) }) |allowed| {
+        var s = try newServer(io);
+        defer s.deinit(io);
+        s.options.limits.quiet_rounds = allowed;
+        try s.addTool(io, .{ .name = "restless", .task = .required }, restless);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const id = try field(a, try ask(&s, a, "tools/call", "\"name\":\"restless\",\"arguments\":{}", true), "taskId");
+        const ended = try poll(&s, a, id, "failed");
+        try testing.expect(std.mem.find(u8, ended, "the handler kept asking for nothing") != null);
+    }
+}
+
 /// Runs as a task and asks for two values at once.
 fn two(call: *Call) Call.Error!parley.ToolResult {
     _ = try call.runAsTask();

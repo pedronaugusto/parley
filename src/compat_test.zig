@@ -623,3 +623,26 @@ test "a session keeps a handler's state for as long as its client takes to answe
     try expectContains(try readLine(&out), "\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"kept\"}]}");
     in.close();
 }
+
+/// Keeps state for another round for ever, asking nothing.
+fn restless(call: *Call) Call.Error!parley.ToolResult {
+    try call.setState("again");
+    return error.InputRequired;
+}
+
+test "a session's request that only ever runs again fails past the rounds allowed, the most there can be among them" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "restless" }, restless);
+    for ([_]u8{ 0, 3, std.math.maxInt(u8) }) |allowed| {
+        var session: parley.compat.Session = .init(testing.allocator, &server, .{ .max_rounds = allowed });
+        defer session.deinit();
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        _ = try session.handle(io, a, .{ .id = .{ .integer = 1 }, .method = "initialize", .params = "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}" }, .none);
+        const reply = try session.handle(io, a, .{ .id = .{ .integer = 2 }, .method = "tools/call", .params = "{\"name\":\"restless\"}" }, .none);
+        try testing.expectEqualStrings("the handler asked for input more rounds than the server allows", reply.failure.message);
+    }
+}
