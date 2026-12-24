@@ -432,16 +432,22 @@ const Nanoseconds = aegis.units.Duration(.nanosecond, i96);
 
 /// The answer from an event stream, handing what comes before it to the
 /// exchange; a stream closed before it is reopened with `Last-Event-ID`, all
-/// of it within the request's time, which ends at `until`.
+/// of it within the request's time, which ends at `until`. However many
+/// events come, one is held at a time, and `arena` holds the answer alone.
 fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, first: *uplink.Response, until: Io.Timeout) Client.RequestError![]const u8 {
     var response = first;
     var reopened: ?uplink.Response = null;
     defer if (reopened) |*r| r.deinit(io);
+    var id_buffer: [uplink.wire.sse.max_id]u8 = undefined;
     var last_id: []const u8 = "";
     var retry: ?aegis.units.Duration(.millisecond, u64) = null;
     var attempts: u8 = 0;
+    const data = try t.gpa.alloc(u8, exchange.client.options.limits.message.raw());
+    defer t.gpa.free(data);
+    // What one event is read into.
+    var turn: std.heap.ArenaAllocator = .init(t.gpa);
+    defer turn.deinit();
     while (true) {
-        const data = try arena.alloc(u8, exchange.client.options.limits.message.raw());
         var reader: uplink.wire.sse.Reader = .init(response.readEnd(io), data);
         while (reader.next() catch |err| return switch (err) {
             // A read the request's cancel stopped returns it; what else
@@ -450,10 +456,15 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
             error.ReadFailed => bodyError(response.failure()),
             error.DataTooLong, error.FieldTooLong => error.Closed,
         }) |event| {
-            if (event.id.len != 0) last_id = try arena.dupe(u8, event.id);
+            if (event.id.len != 0) {
+                @memcpy(id_buffer[0..event.id.len], event.id);
+                last_id = id_buffer[0..event.id.len];
+            }
             if (event.retry) |r| retry = r;
             if (event.data.len == 0) continue;
-            const elements = wire.decodeFrame(arena, event.data, exchange.revision.batches(), .{ .limits = exchange.client.jsonLimits() }) catch |err| switch (err) {
+            _ = turn.reset(.{ .retain_with_limit = 64 << 10 });
+            const a = turn.allocator();
+            const elements = wire.decodeFrame(a, event.data, exchange.revision.batches(), .{ .limits = exchange.client.jsonLimits() }) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 // An event that is no message is passed over; the stream's
                 // next is read.
@@ -461,7 +472,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
             };
             // The event's requests are answered before the answer it may
             // carry is taken: a batch's are answered together.
-            var replies: parley.Client.Replies = .init(arena, event.data);
+            var replies: parley.Client.Replies = .init(a, event.data);
             var found: ?[]const u8 = null;
             for (elements) |element| switch (element.read) {
                 .message => |message| switch (message) {
@@ -471,12 +482,12 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
                     .failure => |f| if (f.id) |id| if (id.eql(exchange.id)) {
                         found = element.bytes;
                     },
-                    .request => try replies.add(try exchange.inbound(io, arena, message)),
+                    .request => try replies.add(try exchange.inbound(io, a, message)),
                     .notification => {},
                 },
                 .refused => {},
             };
-            if (try replies.message()) |answer| try t.postAnswer(io, arena, exchange.revision, answer, until);
+            if (try replies.message()) |answer| try t.postAnswer(io, a, exchange.revision, answer, until);
             if (found) |bytes| return arena.dupe(u8, bytes);
         }
         // Closed before the answer: a session's stream is resumed after the

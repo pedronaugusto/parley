@@ -60,6 +60,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A session of `http.Endpoint` is not idle while one of its requests is being answered, and is idle from when its last request or stream ended: a call that waited for the user longer than `session_idle` lost its session to the next client that opened one. Where there are `max_sessions`, one no request uses makes room first.
 - `oauth.Authorizer` steps up at a server that takes bearer and DPoP-bound tokens: such a server challenges with both schemes and names the scope in the one the token came by, and only the `Bearer` one was read. The refusal stood as `Forbidden`.
 - `oauth.Authorizer` refuses a registration for `tls_client_auth` or `self_signed_tls_client_auth`, with `NoAuthMethod` in `Authorizer.failure`: it has no certificate to authenticate with. A server that answered so with a secret too stopped the program.
+- A request over `http.Transport` holds one event of its answer's stream at a time, and none on the caller's arena, which kept every notification that came before the answer and a buffer of the message limit for each reopening.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 
 ## [0.10.0] - 2026-12-22

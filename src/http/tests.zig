@@ -322,6 +322,8 @@ const Scripted = struct {
         strict,
         /// No notification is taken.
         deaf,
+        /// The call's stream has 8 MB of notifications before its answer.
+        chatters,
     };
 
     /// Serves `script`, and a client of 2025-11-25 whose requests take
@@ -417,6 +419,17 @@ const Scripted = struct {
                     try parley.wire.writeFailure(&out.writer, .{ .id = id, .code = .invalid_request, .message = "the session is not initialized", .data = null }, .{});
                 return response.send(io, out.written());
             },
+            .chatters => {
+                const sse = uplink.wire.sse;
+                const said = try std.mem.concat(arena, u8, &.{ "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\",\"data\":\"", try repeated(arena, "p", 8 << 10), "\"}}" });
+                try response.header("Content-Type", "text/event-stream");
+                const w = try response.writer(io);
+                for (0..1000) |_| try sse.writeEvent(w, .{ .data = said });
+                var out: Io.Writer.Allocating = .init(arena);
+                try parley.wire.writeResult(&out.writer, .{ .id = id, .result = "{\"content\":[]}" }, .{});
+                try sse.writeEvent(w, .{ .data = out.written() });
+                return response.end(io);
+            },
         }
     }
 
@@ -430,7 +443,7 @@ const Scripted = struct {
                 var buffer: [256]u8 = undefined;
                 return closed(io, response, try std.mem.print(&buffer, "id: 2\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"content\":[]}}}}\n\n", .{s.called.load(.acquire)}));
             },
-            .stalls_in_events, .stalls_in_json, .holds_the_reply, .strict, .deaf => return error.TestUnexpectedReopening,
+            .stalls_in_events, .stalls_in_json, .holds_the_reply, .strict, .deaf, .chatters => return error.TestUnexpectedReopening,
         }
     }
 
@@ -450,6 +463,17 @@ test "a call whose reopened stream closes too, and is then never answered, times
     defer arena.deinit();
     try expect.failure(error.TimedOut, s.call(io, arena.allocator()));
     try testing.expect(s.reopened.load(.acquire) >= 2);
+}
+
+test "a call's arena holds its answer, not the events that came before it" {
+    const io = testing.io;
+    var s: Scripted = undefined;
+    try s.start(io, .chatters, .fromSeconds(30));
+    defer s.stop(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try s.call(io, arena.allocator());
+    try testing.expect(arena.queryCapacity() < 1 << 20);
 }
 
 test "a session's initialized notification names its version, and connect fails where the server does not take it" {
