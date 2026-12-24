@@ -506,9 +506,12 @@ fn insert(s: *Server, io: Io, comptime which: List, entry: anytype, key: []const
 fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*const Call) RemoveError!bool {
     const Entry = std.meta.Elem(@FieldType(@FieldType(Lists, @tagName(which)), "items"));
     var listed = true;
-    // What becomes of the unlinked entry: freed here, left to the last call
-    // holding it, or left so by a wait that failed.
-    const fate: union(enum) { free: Entry, left, failed: RemoveError } = found: {
+    const unlinked: struct {
+        entry: Entry,
+        /// None run it, some do and are waited for, or some do and the last
+        /// to end frees it.
+        calls: enum { none, awaited, left },
+    } = unlinked: {
         var held = try s.lists.acquire(io);
         defer held.deinit(io);
         const l = held.value();
@@ -523,29 +526,38 @@ fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*con
         _ = items.orderedRemove(index);
         // No call finds it now; one that found it before may still run its
         // handler, which may be the entry's own.
-        if (from != null and entry.use.calls != 0) {
-            // A call never waits on another's: the last holder frees it.
-            entry.use.orphaned = true;
-            break :found .left;
-        }
-        while (entry.use.calls != 0) held.wait(&s.released, io, .none) catch |err| {
-            entry.use.orphaned = true;
-            break :found .{
-                .failed = switch (err) {
+        if (entry.use.calls == 0) break :unlinked .{ .entry = entry, .calls = .none };
+        if (from == null) break :unlinked .{ .entry = entry, .calls = .awaited };
+        // A call never waits on another's: the last holder frees it.
+        entry.use.orphaned = true;
+        break :unlinked .{ .entry = entry, .calls = .left };
+    };
+    const entry = unlinked.entry;
+    // Told now, not once the last call ends: the lists are without it.
+    if (listed) s.hub.listChanged(io, changeOf(which));
+    var failed: ?RemoveError = null;
+    switch (unlinked.calls) {
+        .none => {},
+        .left => return true,
+        .awaited => {
+            var held = s.lists.acquireUncancelable(io);
+            defer held.deinit(io);
+            while (entry.use.calls != 0) held.wait(&s.released, io, .none) catch |err| {
+                failed = switch (err) {
                     error.Canceled => error.Canceled,
                     error.WaiterLimit => error.WaiterLimit,
                     error.Timeout => unreachable, // unreachable: the wait has no timeout
-                },
+                };
+                // The last call may have ended before the wait had the lock
+                // again, and left the entry to this remove: it is freed here.
+                if (entry.use.calls == 0) break;
+                entry.use.orphaned = true;
+                return failed.?;
             };
-        };
-        break :found .{ .free = entry };
-    };
-    if (listed) s.hub.listChanged(io, changeOf(which));
-    switch (fate) {
-        .free => |entry| s.destroyEntry(which, entry),
-        .left => {},
-        .failed => |err| return err,
+        },
     }
+    s.destroyEntry(which, entry);
+    if (failed) |err| return err;
     return true;
 }
 

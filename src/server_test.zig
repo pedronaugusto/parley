@@ -7,6 +7,7 @@ const strand = @import("strand");
 const parley = @import("parley.zig");
 const validation = @import("parley.validation");
 const shakedown = @import("shakedown");
+const subscriptions = @import("subscriptions.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;
@@ -736,6 +737,62 @@ test "two calls removing each other's tools never wait in a cycle: raced in the 
         errdefer std.debug.print("seed {d}\n", .{seed});
         try finished(sim.run(Cycle.run, .{sim.io()}));
     }
+}
+
+test "a remove canceled as the last call ends leaves nothing behind, whichever comes first: raced in the simulation" {
+    const Race = struct {
+        fn run(io: std.Io, seed: u64) !void {
+            var slow: Slow = .{ .gate = .init(false) };
+            var s: Server = undefined;
+            try slowServer(&s, io, &slow);
+            defer s.deinit(io);
+            var call = try io.concurrent(callSlow, .{ &s, io });
+            while (slow.running.load(.acquire) == 0) try io.sleep(.fromMilliseconds(1), .awake);
+            var removal = try io.concurrent(removeSlow, .{ &s, io, &slow, @as(u8, 0) });
+            try io.sleep(.fromMilliseconds(5), .awake);
+            slow.gate.store(true, .release);
+            // The call ends within these two milliseconds.
+            try io.sleep(.fromMicroseconds(@intCast(seed % 5 * 500)), .awake);
+            if (removal.cancel(io)) |_| {} else |err| try expect.equal(@as(anyerror, error.Canceled), err);
+            call.await(io);
+            // Freed once, by the call or by the remove: the allocator's leak check holds them to that.
+            try testing.expect(!try s.removeTool(io, "slow", null));
+        }
+    };
+    for (0..320) |seed| {
+        const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null, .seed = seed });
+        defer sim.deinit();
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        try finished(sim.run(Race.run, .{ sim.io(), seed }));
+    }
+}
+
+test "clients are told a tool is gone while a call of it still runs" {
+    const Told = struct {
+        fn run(io: std.Io) !void {
+            var slow: Slow = .{ .gate = .init(false) };
+            var s: Server = undefined;
+            try slowServer(&s, io, &slow);
+            defer s.deinit(io);
+            var listener: subscriptions.Listener = .{ .id = null, .lists = .initOne(.tools) };
+            defer listener.deinit(testing.allocator);
+            try s.hub.add(io, testing.allocator, &listener, 1);
+            defer s.hub.remove(io, &listener);
+            var call = try io.concurrent(callSlow, .{ &s, io });
+            while (slow.running.load(.acquire) == 0) try io.sleep(.fromMilliseconds(1), .awake);
+            var removal = try io.concurrent(removeSlow, .{ &s, io, &slow, @as(u8, 0) });
+            try io.sleep(.fromMilliseconds(5), .awake);
+            try testing.expect(listener.takeLists(io).contains(.tools));
+            try testing.expect(!slow.removed.load(.acquire));
+            slow.gate.store(true, .release);
+            try removal.await(io);
+            call.await(io);
+            try testing.expect(!slow.outlived.load(.acquire));
+        }
+    };
+    const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null });
+    defer sim.deinit();
+    try finished(sim.run(Told.run, .{sim.io()}));
 }
 
 test "a canceled remove returns Canceled with the tool unlinked, and the last call to end frees it" {
