@@ -408,3 +408,34 @@ test "a round run on tasks/update's own task, canceled there, ends the request C
     const done = try poll(&s, a, id, "cancelled");
     try testing.expectEqualStrings("cancelled", try field(a, done, "status"));
 }
+
+test "an update there is no memory to take leaves its task waiting, or ends it: never working with nothing running it" {
+    const io = testing.io;
+    var allowed: usize = 0;
+    while (true) : (allowed += 1) {
+        // No task to spare, so every round runs on the request that starts it.
+        var gate: Gate = .init(io, .init(0));
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var s = try Server.init(failing.allocator(), gate.io(), .{ .info = .{ .name = "tasks", .version = "1" }, .validator = null, .tasks = .{} });
+        defer s.deinit(gate.io());
+        try s.addTool(gate.io(), .{ .name = "confirm", .task = .required }, confirm);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const id = try field(a, try askOn(&s, gate.io(), a, "tools/call", "\"name\":\"confirm\",\"arguments\":{}", true), "taskId");
+        const named = try a.print("\"taskId\":\"{s}\"", .{id});
+        try testing.expectEqualStrings("input_required", try field(a, try askOn(&s, gate.io(), a, "tasks/get", named, true), "status"));
+
+        failing.fail_index = failing.alloc_index + allowed;
+        // How the request ends is not what is checked: what the task then says is.
+        update(&s, gate.io(), id) catch {};
+        failing.fail_index = std.math.maxInt(usize);
+        const left = try field(a, try askOn(&s, gate.io(), a, "tasks/get", named, true), "status");
+        if (std.mem.eql(u8, left, "input_required")) {
+            // Its answers are given again.
+            try update(&s, gate.io(), id);
+            try testing.expectEqualStrings("completed", try field(a, try askOn(&s, gate.io(), a, "tasks/get", named, true), "status"));
+        } else if (!std.mem.eql(u8, left, "failed")) try testing.expectEqualStrings("completed", left);
+        if (!failing.has_induced_failure) break;
+    }
+}

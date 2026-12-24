@@ -1792,17 +1792,18 @@ fn taskRequest(s: *Server, io: Io, arena: Allocator, request: wire.Request, cont
             .update => {
                 const p = (try s.parseParams(types.UpdateTaskParams, arena, request.params)).?;
                 if (p.input_responses.bytes[0] != '{') return failure(.invalid_params, "inputResponses is not an object");
+                // Before the answers are taken: where it cannot be looked
+                // up, the task still waits for them.
+                if (task.status() == .input_required) tool = try s.toolOf(io, task);
                 next = table.answer(h, task, tasks.now(io), arena, p.input_responses.bytes, s.jsonLimits()) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Invalid => return failure(.invalid_params, "inputResponses is not an object"),
                 };
                 if (next != null) {
-                    tool = s.toolOf(io, task) catch |err| switch (err) {
-                        error.Canceled => return error.Canceled,
-                        error.OutOfMemory => return error.OutOfMemory,
-                    };
                     if (tool == null) {
-                        try table.fail(h, task, tasks.now(io), "{\"code\":-32602,\"message\":\"the task's tool is gone\"}", "the task's tool is gone");
+                        // Its answers are taken: it ends, whatever memory there is.
+                        table.fail(h, task, tasks.now(io), "{\"code\":-32602,\"message\":\"the task's tool is gone\"}", "the task's tool is gone") catch
+                            table.failOutOfMemory(h, task, tasks.now(io));
                         next = null;
                     } else task.running = true;
                     changed = true;
