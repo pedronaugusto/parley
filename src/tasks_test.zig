@@ -283,6 +283,58 @@ test "input asked before the task is the call's own round; the task comes after"
     try testing.expect(std.mem.find(u8, try field(a, done, "result"), "hello {\\\"n\\\":\\\"ada\\\"}") != null);
 }
 
+/// A call that works longer than a task is kept, becomes one, and ends at once.
+const Late = struct {
+    const ttl: Io.Duration = .fromMilliseconds(10);
+
+    fn handle(call: *Call) Call.Error!parley.ToolResult {
+        call.io.sleep(.fromMilliseconds(50), .awake) catch return error.Canceled;
+        _ = try call.runAsTask();
+        return .ofText("done");
+    }
+
+    /// Asks for a task the server does not hold, over and over: each lets go
+    /// of the tasks whose time is up.
+    fn sweep(s: *Server, io: Io) void {
+        while (true) {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            _ = askOn(s, io, arena.allocator(), "tasks/get", "\"taskId\":\"none\"", true) catch return;
+            io.sleep(.fromMicroseconds(1), .awake) catch return;
+        }
+    }
+
+    fn run(io: Io) !void {
+        var s = try Server.init(testing.allocator, io, .{ .info = .{ .name = "tasks", .version = "1" }, .validator = null, .tasks = .{ .ttl = ttl } });
+        defer s.deinit(io);
+        try s.addTool(io, .{ .name = "late", .task = .required }, handle);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var sweeping = try io.concurrent(sweep, .{ &s, io });
+        defer sweeping.cancel(io);
+        const created = try askOn(&s, io, a, "tools/call", "\"name\":\"late\",\"arguments\":{}", true);
+        try testing.expectEqualStrings("task", try field(a, created, "resultType"));
+        const got = try askOn(&s, io, a, "tasks/get", try a.print("\"taskId\":\"{s}\"", .{try field(a, created, "taskId")}), true);
+        // One time, and the task is the client's for the whole of its life.
+        try testing.expectEqualStrings(try field(a, created, "createdAt"), try field(a, got, "createdAt"));
+        // Its time runs out from there.
+        try io.sleep(ttl, .awake);
+        try testing.expectEqualStrings("error:-32602", try askOn(&s, io, a, "tasks/get", try a.print("\"taskId\":\"{s}\"", .{try field(a, created, "taskId")}), true));
+    }
+};
+
+test "a task's life starts when its call becomes it, and its call answers with it whatever has come of it" {
+    for (0..32) |seed| {
+        const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null, .seed = seed });
+        defer sim.deinit();
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        const ended = sim.run(Late.run, .{sim.io()});
+        if (ended == .failed) return ended.failed;
+        try testing.expect(ended == .finished);
+    }
+}
+
 test "a tool that may run as a task needs a server that serves tasks" {
     var s = try Server.init(testing.allocator, testing.io, .{ .info = .{ .name = "plain", .version = "1" }, .validator = &validation.json_schema });
     defer s.deinit(testing.io);

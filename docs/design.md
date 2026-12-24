@@ -81,7 +81,8 @@ polls `tasks/get` for its status and outcome, gives the input it asks for with
 stops it with `tasks/cancel`. A `subscriptions/listen` stream that names tasks
 carries their statuses. Input asked before `runAsTask` is the call's own
 rounds. A task's id is 128 random bits and only the principal that made it
-sees it; tasks are held up to `max`, each for `ttl` from its creation. A
+sees it; tasks are held up to `max`, each for `ttl` from when its call became
+it. A
 client that did not declare the extension gets the call answered as asked, or
 `-32021` for a tool that must run as a task.
 

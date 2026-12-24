@@ -1311,16 +1311,18 @@ fn missingTasks() Reply {
     } };
 }
 
-/// One round of a task's handler.
 /// Who holds a round: the round itself, and the call waiting on it.
 const Holders = aegis.units.Count(enum { holders }, u8);
 
 /// What the call waiting on a round is told: its task now runs the round, or the handler's outcome.
 const Decided = union(enum) {
-    detached,
+    /// The task as the call answers with it, on the round's arena: once held,
+    /// a task may end and be let go before the call reads it.
+    detached: []const u8,
     done: Call.Error!registry.ToolResult,
 };
 
+/// One round of a task's handler.
 const Run = struct {
     server: *Server,
     task: *tasks.Task,
@@ -1449,13 +1451,7 @@ fn callAsTask(s: *Server, io: Io, arena: Allocator, request: wire.Request, conte
     };
     const answered = switch (decided.*) {
         .done => |done| done,
-        .detached => {
-            var held = table.lock(io);
-            defer held.deinit(io);
-            var out: Writer.Allocating = .init(arena);
-            tasks.write(&out.writer, task, .created, table.options.ttl, table.options.poll_interval, s.identityMembers()) catch return error.OutOfMemory;
-            return .{ .result = .{ .json = out.written() } };
-        },
+        .detached => |created| return .{ .result = .{ .json = try arena.dupe(u8, created) } },
     };
     // Answered as asked: the reply is written on the call's arena before the
     // round's goes.
@@ -1482,12 +1478,18 @@ fn become(hook: *Call.TaskHook) Call.Error!bool {
     if (!run.may_detach) return false;
     const s = run.server;
     const table = &s.task_table.?;
+    var created: Writer.Allocating = .init(run.arena.allocator());
     {
         var held = table.lock(io);
         defer held.deinit(io);
         // A call canceled while it waited takes its task with it.
         if (run.task.stopping()) return error.Canceled;
-        if (!try table.hold(io, held.value(), run.task, tasks.now(io))) return false;
+        // The task begins here, however long the call has worked. Written
+        // before it is held, so a task held is one its call answers with.
+        const at = tasks.now(io);
+        run.task.begin(at);
+        tasks.write(&created.writer, run.task, .created, table.options.ttl, table.options.poll_interval, s.identityMembers()) catch return error.OutOfMemory;
+        if (!try table.hold(io, held.value(), run.task, at)) return false;
         run.task.running = true;
         run.attached = false;
     }
@@ -1495,7 +1497,7 @@ fn become(hook: *Call.TaskHook) Call.Error!bool {
     run.call.sink = .none;
     // One side decides: the round's end only while the call is attached, and here only once this
     // detached it, both under the table's lock.
-    aegis.assert.invariant(run.decided.set(io, .detached), "a round is decided once: here, once this detached it, or at its end while attached");
+    aegis.assert.invariant(run.decided.set(io, .{ .detached = created.written() }), "a round is decided once: here, once this detached it, or at its end while attached");
     return true;
 }
 

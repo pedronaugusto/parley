@@ -34,7 +34,8 @@ pub fn now(io: Io) Instant {
 pub const Options = struct {
     /// Tasks held at once, finished ones included until their time is up.
     max: u32 = 256,
-    /// How long a task is kept from its creation.
+    /// How long a task is kept from its creation, when its call became it
+    /// (`Call.runAsTask`).
     ttl: Io.Duration = .fromSeconds(60 * 60),
     /// How often a client is asked to poll.
     poll_interval: Io.Duration = .fromSeconds(1),
@@ -77,7 +78,7 @@ pub const Task = struct {
     lifecycle: Lifecycle.Runtime(void) = .init({}),
     /// Why it failed or was cancelled.
     message: ?[]const u8 = null,
-    /// Milliseconds since the epoch.
+    /// When it began, and when it last changed.
     created: Instant,
     updated: Instant,
     /// What it waits for, while its status is `input_required`.
@@ -104,6 +105,13 @@ pub const Task = struct {
     pub fn stop(t: *Task, io: Io) void {
         if (t.stopping()) return;
         aegis.assert.invariant(t.cancel.set(io, {}), "a task's cancel is set by its first stop alone, under the table's lock");
+    }
+
+    /// The call it was made for becomes it at `at`: its time to live counts
+    /// from here.
+    pub fn begin(t: *Task, at: Instant) void {
+        t.created = at;
+        t.updated = at;
     }
 
     /// The task changed at `at`. Two changes are never at one time, however

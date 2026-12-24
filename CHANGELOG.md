@@ -52,6 +52,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Client.callTool` and `Client.getPrompt` take their arguments as a `std.json.Value`, and `Call.log` its data. An object of more than 128 members is written wherever a program or a peer gives one: arguments, a tool's structured result, a schema, a `_meta`, an answer to what the server asked, a finished task's result and a log line's data. Arguments of either kind and every such object were `OutOfMemory`; such data did not compile.
 - A resource's read holds the resource, or the template that matched, until it is answered: a remove of it from outside any call waits.
 - An answer holds nothing of a handler's context: what a tool, a resource or an input request gives from it is copied before the call lets go of the entry, so once a remove has returned the context may be freed, whatever is still being written. A tool added with `addTool`, which has no context, is answered from what it returned as before.
+- A task's `createdAt`, and the `ttl` it is kept for, count from `Call.runAsTask`, not from the call's arrival: a call that worked longer than that before it became a task answered with one its client could not find. The call answers with the task as it began, even where the task has ended and been let go since.
 - `Server.addTool` and `addDynamicTool` with no memory to read an input schema fail with `OutOfMemory`.
 
 ## [0.10.0] - 2026-12-22
