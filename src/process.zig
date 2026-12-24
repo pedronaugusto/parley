@@ -140,9 +140,9 @@ pub const Child = struct {
     /// again, then killed. A message being written has the first grace to
     /// be read whole; where it is not, its server is asked to stop next, and
     /// its request fails `Closed`. Not a cancelation point: it finishes
-    /// within twice the grace, or once more where something that outlived
-    /// the server holds its input. Once is enough; `deinit` frees the child
-    /// after.
+    /// within twice the grace, or once more for each of its input and its
+    /// kept standard error that something which outlived the server holds.
+    /// Once is enough; `deinit` frees the child after.
     pub fn close(c: *Child, io: Io) CloseError!Term {
         aegis.assert.invariant(!c.closed, "!c.closed");
         c.closed = true;
@@ -160,9 +160,13 @@ pub const Child = struct {
         // closes the input then.
         if (!read and c.channel.end(io, grace)) c.process.closeStdin(io);
         // What it started ended with it: its standard error is at its end,
-        // and what it wrote last is all kept.
+        // and what it wrote last is all kept. Where the system only
+        // observes what a process starts (macOS), one may have got away and
+        // hold it: the reading then stops after one more grace.
         if (c.kept) |*k| if (c.descendants == .contain) if (k.task) |*task| {
-            task.await(io);
+            // Ended or not, what it wrote so far is kept, and nothing reads on.
+            if (k.ended.waitTimeout(io, grace)) |_| {} else |_| {}
+            task.cancel(io);
             k.task = null;
         };
         return term;
@@ -200,6 +204,7 @@ pub const Child = struct {
 
     fn drain(c: *Child, io: Io) void {
         const k = &c.kept.?;
+        defer aegis.assert.invariant(k.ended.set(io, {}), "the one reading of a standard error ends once");
         // unreachable: `.kept` asked for the pipe
         const file = c.process.stderrFile() orelse unreachable;
         var buffer: [4096]u8 = undefined;
@@ -223,6 +228,8 @@ pub const Child = struct {
 pub const Kept = struct {
     ring: aegis.BlockingGuarded(Ring),
     task: ?Io.Future(void) = null,
+    /// Set once `task` reads no more.
+    ended: aegis.Signal(void) = .{},
 
     const Ring = struct {
         bytes: []u8,

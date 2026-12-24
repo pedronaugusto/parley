@@ -2,11 +2,13 @@
 //! `sleep` (a long call, canceled at once), and with `--tools <n>` that many
 //! more tools with large input schemas. Over stdio by default; with
 //! `--port <port>` over Streamable HTTP at `http://127.0.0.1:<port>/mcp`
-//! instead, and 2024-11-05's HTTP+SSE at `/sse` beside it. It runs on a reactor runtime, the family's evented `Io`, or with
-//! `--io threaded` on std's. It says `ready` on its standard error once it
-//! serves; with `--linger` it stays after its input ends, until it is asked
-//! to stop; with `--deaf` it reads nothing until then; with `--exit` it ends
-//! at once; with `--say <text>...`, its last
+//! instead, and 2024-11-05's HTTP+SSE at `/sse` beside it. It runs on a
+//! reactor runtime, the family's evented `Io`, or with `--io threaded` on
+//! std's. It says `ready` on its standard error once it serves; with
+//! `--linger` it stays after its input ends, until it is asked to stop; with
+//! `--deaf` it reads nothing until then; with `--exit` it ends at once; with
+//! `--leave <ms>` it starts a process that holds its standard error so long
+//! and does nothing else (`--hold <ms>`); with `--say <text>...`, its last
 //! argument, it writes each text there too, over stdio.
 //!
 //! The benchmarks' rivals implement the same arguments and tools, so the one
@@ -69,7 +71,12 @@ pub fn main(init: std.process.Init) !void {
             break;
         }
         if (i + 1 == args.len) continue;
-        if (std.mem.eql(u8, args[i], "--tools")) {
+        if (std.mem.eql(u8, args[i], "--hold")) return init.io.sleep(.fromMilliseconds(try std.fmt.parseInt(u32, args[i + 1], 10)), .awake);
+        if (std.mem.eql(u8, args[i], "--leave")) {
+            i += 1;
+            // Not waited for: it ends by itself, after this process.
+            _ = try std.process.spawn(init.io, .{ .argv = &.{ args[0], "--hold", args[i] }, .stdin = .ignore, .stdout = .ignore });
+        } else if (std.mem.eql(u8, args[i], "--tools")) {
             i += 1;
             arguments.tools = try std.fmt.parseInt(usize, args[i], 10);
         } else if (std.mem.eql(u8, args[i], "--port")) {

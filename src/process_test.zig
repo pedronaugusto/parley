@@ -111,6 +111,30 @@ test "a server that reads nothing is ended within its grace, a call still being 
     try expect.failure(error.Closed, calling.await(io));
 }
 
+test "a kept standard error that something left running holds is read no longer than one more grace" {
+    const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
+    const child = try process.Child.spawn(testing.allocator, io, .{
+        .argv = &.{ server, "--leave", "10000" },
+        .client = client_options,
+        .stderr = .{ .kept = .literal("4KiB") },
+        .grace = .fromMilliseconds(500),
+        .descendants = .survive,
+    });
+    defer child.deinit(io);
+    try child.client.connect(io);
+    // As where a contained server's child got away from the system's watch:
+    // the process runs on, and the client believes that nothing does.
+    child.descendants = .contain;
+    const start = std.Io.Timestamp.now(io, .awake);
+    const term = try child.close(io);
+    try testing.expect(start.untilNow(io, .awake).toMilliseconds() < 5000);
+    try testing.expect(process.succeeded(term));
+    var tail: [64]u8 = undefined;
+    try testing.expectEqualStrings("ready\n", child.stderrTail(io, &tail));
+}
+
 test "a request to a server that has gone fails Closed" {
     const io = testing.io;
     const server = try fixtureServer();
