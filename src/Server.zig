@@ -268,7 +268,8 @@ pub fn addToolFor(s: *Server, io: Io, spec: registry.ToolSpec, context: anytype,
 
 /// Adds a tool with a handler that takes its arguments as JSON; `spec`
 /// must give its input schema, which every call's arguments are checked
-/// against before the handler runs (in a parley built with `schema`).
+/// against before the handler runs, where the server has a validator
+/// (`Options.validator`).
 pub fn addDynamicTool(s: *Server, io: Io, spec: registry.ToolSpec, handler: *registry.ToolHandler) AddError!void {
     return s.addToolWith(io, spec, spec.input_schema orelse return error.InvalidSchema, spec.output_schema, .{ .dynamic = handler });
 }
@@ -1221,7 +1222,7 @@ fn outcome(s: *Server, io: Io, arena: Allocator, call: *Call, err: Call.Error, n
         error.Closed => error.Closed,
         error.OutOfMemory => error.OutOfMemory,
         error.InputRequired => s.inputRequired(io, arena, call, named),
-        error.MissingCapability => missing(arena, call.missing.?),
+        error.MissingCapability => missing(call.missing.?),
         error.InvalidInput => failure(.invalid_params, call.invalid_arguments orelse "an input response is not the answer to what was asked"),
         error.NotFound => failure(.invalid_params, "not found"),
         error.HandlerFailed => failure(.internal_error, "the handler failed"),
@@ -1263,14 +1264,13 @@ fn inputRequired(s: *Server, io: Io, arena: Allocator, call: *Call, named: Named
 }
 
 /// `-32021`, naming the capability as a `ClientCapabilities` object.
-fn missing(arena: Allocator, kind: types.InputKind) BuildError!Reply {
+fn missing(kind: types.InputKind) Reply {
     const data = switch (kind) {
         .elicit_form => "{\"requiredCapabilities\":{\"elicitation\":{\"form\":{}}}}",
         .elicit_url => "{\"requiredCapabilities\":{\"elicitation\":{\"url\":{}}}}",
         .sample => "{\"requiredCapabilities\":{\"sampling\":{}}}",
         .roots => "{\"requiredCapabilities\":{\"roots\":{}}}",
     };
-    _ = arena;
     return .{ .failure = .{ .code = wire.missing_required_client_capability, .message = "Missing required client capability", .data = data } };
 }
 
