@@ -225,8 +225,9 @@ How parley serves each revision, its transports, the client, limits and authoriz
 MCP as the specification has it: 2026-07-28, and 2025-11-25, 2025-06-18,
 2025-03-26 and 2024-11-05 through a session, with batches where a revision has
 them, and 2024-11-05's HTTP+SSE on the server's side. Not built: HTTP+SSE on the
-client's side, a session's resumable streams (`Last-Event-ID`, removed in
-2026-07-28), and dereferencing a schema's `$ref` over the network. No
+client's side, resumable session streams on the server's (`Last-Event-ID`,
+removed in 2026-07-28; the client resumes one a server ends), and dereferencing
+a schema's `$ref` over the network. No
 conformance set covers 2025-03-26 or 2024-11-05: their proof is the handshake
 at each revision, batches on each transport, and the TypeScript SDK's
 2025-03-26 client (trials) over stdio, Streamable HTTP and HTTP+SSE.

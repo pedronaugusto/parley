@@ -113,9 +113,10 @@ the TypeScript SDK sends them.
 resource updated, is told to every open `subscriptions/listen` stream that
 asked for it, and to every session's stream; a tool that is not listed is told
 to none. A call holds what it runs: an entry removed while calls of it run is
-freed when the last ends, which a remove from outside any call waits for. A change never queues: each stream keeps a
-flag per list and a bit per watched resource, so a slow reader costs the same
-however many changes it misses.
+told at once and freed when the last ends, which a remove from outside any call
+waits for. A change never queues: each stream keeps a flag per list and a bit
+per watched resource, so a slow reader costs the same however many changes it
+misses.
 
 **Limits.** One message limit, `Server.Options.limits.message` (16 MiB by
 default; `Client.Options.limits.message` on the client), bounds every message
@@ -184,7 +185,10 @@ request carries the headers its revision asks for, a tool's `x-mcp-header`
 arguments mirrored from its last `tools/list` (a tool whose marks break the
 rules is left out of the list), a session's GET stream is read for what belongs
 to no request, and a session stream the server closes is reopened with
-`Last-Event-ID` after the `retry` it set, within the time the request has. A session server that answers
+`Last-Event-ID` after the `retry` it set, within the time the request has. A
+request of a session's that is canceled or out of time is told to the server
+(`notifications/cancelled`), which the end of a response does not do there. A
+session server that answers
 `initialize` at 2025-03-26 or 2024-11-05 is spoken to at it: a batch it sends
 is taken, its requests in one answered together as one array, and the client
 sends no batch of its own; the client never speaks HTTP+SSE. A tool call a server runs as a task
@@ -198,7 +202,8 @@ resource's metadata from the challenge's `resource_metadata` or its
 well-known locations (its `resource` held to the server's URL), its
 authorization server's metadata, the client as that server knows it
 (registered beforehand, a client ID metadata document's URL where the server
-takes one, else registered now as a native or web application), the scope
+takes one, else registered now as a native or web application, and again once
+the server refuses that client or its secret expires), the scope
 (what the challenge names, else what the resource lists, what was granted
 before kept, `offline_access` where the server lists it), then tokens: kept
 ones, a refresh, or a sign-in with PKCE naming the resource, the application
@@ -211,7 +216,8 @@ tokens were kept from an earlier run and the server takes them no more: they are
 what the refresh starts from. Tokens are refreshed as the client they were
 given to, and no other: kept ones whose client was registered in an earlier run
 as that client, public, since its secret is not kept; where the server refuses
-that, the client registers and the user signs in. Programs may share a store:
+that, the client registers and the user signs in. Kept ones bound to a DPoP key
+are passed over by an authorizer without one. Programs may share a store:
 where the server refuses a refresh token the store is read again, and the set
 another program saved there since is used, and refreshed in its turn, before
 anyone is asked to sign in. A refresh token sent is spent
