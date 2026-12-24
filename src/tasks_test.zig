@@ -432,33 +432,53 @@ test "a round run on tasks/update's own task, canceled there, ends the request C
     try testing.expectEqualStrings("cancelled", try field(a, done, "status"));
 }
 
-test "an update there is no memory to take leaves its task waiting, or ends it: never working with nothing running it" {
-    const io = testing.io;
-    var allowed: usize = 0;
-    while (true) : (allowed += 1) {
-        // No task to spare, so every round runs on the request that starts it.
-        var gate: Gate = .init(io, .init(0));
+/// `tasks/update` on a server whose allocator gives out `allowed`
+/// allocations from there on.
+const Starved = struct {
+    const settle: Io.Duration = .fromMilliseconds(5);
+
+    fn status(s: *Server, io: Io, a: std.mem.Allocator, id: []const u8) ![]const u8 {
+        return field(a, try askOn(s, io, a, "tasks/get", try a.print("\"taskId\":\"{s}\"", .{id}), true), "status");
+    }
+
+    fn run(io: Io, allowed: usize, starved: *bool) !void {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-        var s = try Server.init(failing.allocator(), gate.io(), .{ .info = .{ .name = "tasks", .version = "1" }, .validator = null, .tasks = .{} });
-        defer s.deinit(gate.io());
-        try s.addTool(gate.io(), .{ .name = "confirm", .task = .required }, confirm);
+        var s = try Server.init(failing.allocator(), io, .{ .info = .{ .name = "tasks", .version = "1" }, .validator = null, .tasks = .{} });
+        defer s.deinit(io);
+        try s.addTool(io, .{ .name = "confirm", .task = .required }, confirm);
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        const id = try field(a, try askOn(&s, gate.io(), a, "tools/call", "\"name\":\"confirm\",\"arguments\":{}", true), "taskId");
-        const named = try a.print("\"taskId\":\"{s}\"", .{id});
-        try testing.expectEqualStrings("input_required", try field(a, try askOn(&s, gate.io(), a, "tasks/get", named, true), "status"));
+        const id = try field(a, try askOn(&s, io, a, "tools/call", "\"name\":\"confirm\",\"arguments\":{}", true), "taskId");
+        try io.sleep(settle, .awake);
+        try testing.expectEqualStrings("input_required", try status(&s, io, a, id));
 
         failing.fail_index = failing.alloc_index + allowed;
         // How the request ends is not what is checked: what the task then says is.
-        update(&s, gate.io(), id) catch {};
+        update(&s, io, id) catch {};
+        try io.sleep(settle, .awake);
         failing.fail_index = std.math.maxInt(usize);
-        const left = try field(a, try askOn(&s, gate.io(), a, "tasks/get", named, true), "status");
+        starved.* = failing.has_induced_failure;
+        const left = try status(&s, io, a, id);
+        if (std.mem.eql(u8, left, "failed")) return testing.expect(starved.*);
         if (std.mem.eql(u8, left, "input_required")) {
             // Its answers are given again.
-            try update(&s, gate.io(), id);
-            try testing.expectEqualStrings("completed", try field(a, try askOn(&s, gate.io(), a, "tasks/get", named, true), "status"));
-        } else if (!std.mem.eql(u8, left, "failed")) try testing.expectEqualStrings("completed", left);
-        if (!failing.has_induced_failure) break;
+            try update(&s, io, id);
+            try io.sleep(settle, .awake);
+        }
+        try testing.expectEqualStrings("completed", try status(&s, io, a, id));
+    }
+};
+
+test "an update there is no memory to take leaves its task waiting, or ends it: never working with nothing running it" {
+    var allowed: usize = 0;
+    var starved = true;
+    while (starved) : (allowed += 1) {
+        const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null });
+        defer sim.deinit();
+        errdefer std.debug.print("{d} allocations\n", .{allowed});
+        const ended = sim.run(Starved.run, .{ sim.io(), allowed, &starved });
+        if (ended == .failed) return ended.failed;
+        try testing.expect(ended == .finished);
     }
 }

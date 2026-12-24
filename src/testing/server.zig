@@ -3,7 +3,7 @@
 //! more tools with large input schemas. Over stdio by default; with
 //! `--port <port>` over Streamable HTTP at `http://127.0.0.1:<port>/mcp`
 //! instead, and 2024-11-05's HTTP+SSE at `/sse` beside it. It runs on a
-//! reactor runtime, the family's evented `Io`, or with `--io threaded` on
+//! reactor runtime, an evented `Io`, or with `--io threaded` on
 //! std's. It says `ready` on its standard error once it serves; with
 //! `--linger` it stays after its input ends, until it is asked to stop; with
 //! `--deaf` it reads nothing until then; with `--exit` it ends at once; with
