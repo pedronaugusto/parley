@@ -39,8 +39,8 @@ session: ?[]u8 = null,
 /// answers for.
 stream: Io.Group = .init,
 client: ?*Client = null,
-/// Private: set once the session's GET was answered, or could not be sent:
-/// once, never reset, so no waiter races a re-arm.
+/// Private: set once the session's GET was answered, or could not be sent;
+/// a new one for a new session, which no one waits for yet.
 stream_answered: aegis.Signal(void) = .init(),
 /// Private: the tools' `x-mcp-header` marks, from the last `tools/list`.
 marks: aegis.BlockingGuarded(std.ArrayList(Marked)) = .init(.empty),
@@ -378,8 +378,21 @@ pub fn listed(t: *Transport, io: Io, limits: strand.core.Limits, arena: Allocato
     return out.written();
 }
 
+/// Leaves the session there is, if any: its stream ends, and its id is sent
+/// no more.
+fn leaveSession(t: *Transport, io: Io) void {
+    // First: its task reads the id, and sets the signal.
+    t.stream.cancel(io);
+    if (t.session) |id| t.gpa.free(id);
+    t.session = null;
+    t.stream_answered = .init();
+}
+
 fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Exchange) Client.RequestError![]const u8 {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
+    // A new session is asked for in none (2025-11-25, session management).
+    const initializes = std.mem.eql(u8, exchange.method, "initialize");
+    if (initializes) t.leaveSession(io);
     var fields: std.ArrayList(std.http.Header) = .empty;
     try fields.appendSlice(arena, &.{
         .{ .name = "Content-Type", .value = "application/json" },
@@ -402,8 +415,7 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
     }, &until) catch |err| return sendError(err);
     defer response.deinit(io);
 
-    if (std.mem.eql(u8, exchange.method, "initialize")) if (response.headers.get(headers.session_id)) |id| {
-        if (t.session) |old| t.gpa.free(old);
+    if (initializes) if (response.headers.get(headers.session_id)) |id| {
         t.session = try t.gpa.dupe(u8, id);
     };
     const content_type = response.headers.get("Content-Type") orelse "";

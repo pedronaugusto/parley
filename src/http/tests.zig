@@ -284,6 +284,36 @@ test "the client over HTTP: modern, and a session whose input comes as the serve
     try clientRound(io, &h, &.{.@"2025-11-25"}, .session);
 }
 
+test "a client whose session the server ended connects again on the same transport" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    var remote: Transport = .init(testing.allocator, &h.client, url, .{});
+    defer remote.deinit();
+    defer remote.close(io);
+    var client: parley.Client = .init(testing.allocator, remote.transport(), .{
+        .info = .{ .name = "c", .version = "1" },
+        .validator = null,
+        .revisions = &.{.@"2025-11-25"},
+    });
+    defer client.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try client.connect(io);
+    const first = try a.dupe(u8, remote.session.?);
+    var ended = try h.client.send(io, .{ .method = .delete, .url = url, .headers = &.{.{ .name = "Mcp-Session-Id", .value = first }} });
+    defer ended.deinit(io);
+    try expect.equal(std.http.Status.no_content, ended.status);
+    try client.connect(io);
+    try testing.expect(!std.mem.eql(u8, first, remote.session.?));
+    const echoed = try client.callTool(io, a, "echo", .{ .text = "again" }, null);
+    try testing.expectEqualStrings("again", echoed.content[0].text.text);
+}
+
 /// A session server whose answer to a call is its script's, in place of
 /// parley's own: what the client must take from any server.
 const Scripted = struct {
