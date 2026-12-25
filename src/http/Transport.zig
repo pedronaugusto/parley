@@ -434,7 +434,7 @@ fn leaveSession(t: *Transport, io: Io) void {
 
 /// How long a session's server has to take the notice that a request is
 /// given up, before the request ends without it.
-const notice_wait: Io.Duration = .fromSeconds(1);
+const notice_wait = aegis.units.Duration(.second, u32).literal("1s").toIoDuration();
 
 fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Exchange) Client.RequestError![]const u8 {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
@@ -463,16 +463,17 @@ fn giveUp(t: *Transport, io: Io, id: wire.Id) void {
     defer _ = io.swapCancelProtection(protection);
     var buffer: [256]u8 = undefined;
     var w: Io.Writer = .fixed(&buffer);
-    // The client's ids are numbers.
+    // glint-ignore: Z026 -- the client's ids are numbers, which fit
     wire.writeCancelled(&w, id) catch return;
     var ends: [2]GivenUp = undefined;
     var select: Io.Select(GivenUp) = .init(io, &ends);
     // Both tasks have ended before the notice's memory goes.
     defer select.cancelDiscard();
-    // With no task to spare nothing keeps the wait, and nothing is told.
+    // glint-ignore: Z026 -- with no task to spare nothing keeps the wait, and nothing is told
     select.concurrent(.over, Io.sleep, .{ io, notice_wait, .awake }) catch return;
+    // glint-ignore: Z026 -- as above: nothing is told
     select.concurrent(.told, post, .{ t, io, w.buffered(), .none, .held }) catch return;
-    // A server that does not take it answers a request nobody waits for.
+    // glint-ignore: Z026 -- a server that does not take it answers a request nobody waits for
     _ = select.await() catch return;
 }
 

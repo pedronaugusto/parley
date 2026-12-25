@@ -840,7 +840,7 @@ pub const Channel = struct {
 
     /// How long a server has to take the notice that a request is given up,
     /// before the request ends without it.
-    const notice_wait: Io.Duration = .fromSeconds(1);
+    const notice_wait = aegis.units.Duration(.second, u32).literal("1s").toIoDuration();
 
     const Frames = aegis.units.Count(enum { frames }, u32);
 

@@ -164,7 +164,7 @@ pub const Child = struct {
         // observes what a process starts (macOS), one may have got away and
         // hold it: the reading then stops after one more grace.
         if (c.kept) |*k| if (c.descendants == .contain) if (k.task) |*task| {
-            // Ended or not, what it wrote so far is kept, and nothing reads on.
+            // glint-ignore: Z026 -- ended or not, what it wrote so far is kept, and nothing reads on
             if (k.ended.waitTimeout(io, grace)) |_| {} else |_| {}
             task.cancel(io);
             k.task = null;

@@ -259,8 +259,11 @@ const Unsaved = struct {
 
     /// From the end of one request's try to the next, as `Options.store`
     /// says.
-    const interval: Io.Clock.Duration = .{ .raw = .fromSeconds(30), .clock = .awake };
+    const interval: Io.Clock.Duration = .{ .raw = aegis.units.Duration(.second, u32).literal("30s").toIoDuration(), .clock = .awake };
 };
+
+/// Unix time in whole seconds, as a registration names it.
+const Second = aegis.units.Instant(.real, .second, i64);
 
 /// A client registered with the server now, owned.
 const Registered = struct {
@@ -277,7 +280,8 @@ const Registered = struct {
     }
 
     fn expired(r: *const Registered, io: Io) bool {
-        return Io.Clock.real.now(io).toSeconds() >= r.secret_expires_at orelse return false;
+        const at: Second = .fromRaw(r.secret_expires_at orelse return false);
+        return Second.fromTimestampClamped(Io.Clock.real.now(io), .down).compare(at) != .lt;
     }
 
     fn deinit(r: *Registered, gpa: Allocator) void {

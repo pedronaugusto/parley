@@ -751,11 +751,17 @@ fn inputResponses(c: *Client, io: Io, arena: Allocator, object: []const u8, give
 
 /// The shortest wait between two polls of a task, whatever interval its
 /// server names.
-const poll_floor: Io.Duration = .fromMilliseconds(10);
+const poll_floor: Span = .literal("10ms");
 
 /// How long a call that gives up on its task waits for the server to be
 /// told, at most.
-const stop_wait: Io.Duration = .fromSeconds(2);
+const stop_wait: Span = .literal("2s");
+
+/// std's span, as aegis holds it: the same nanoseconds, signed.
+const Span = aegis.units.Duration(.nanosecond, i96);
+
+/// The interval a server names, in milliseconds.
+const Interval = aegis.units.Duration(.millisecond, u32);
 
 /// A task a tool call became, as the server's answer names it.
 const Followed = struct {
@@ -782,7 +788,7 @@ fn followTask(c: *Client, io: Io, arena: Allocator, created: []const u8, rounds:
         .id = named.taskId,
         .quoted = id_out.written(),
         .params = try arena.print("{{\"taskId\":{s}}}", .{id_out.written()}),
-        .interval = if (named.pollIntervalMs) |ms| .fromMilliseconds(ms) else .fromSeconds(1),
+        .interval = (if (named.pollIntervalMs) |ms| Interval.fromRaw(ms) else Interval.literal("1s")).toIoDuration(),
     };
     return c.pollTask(io, arena, &task, rounds, diagnostics) catch |err| {
         if (!task.ended) _ = c.stopTask(io, &task);
@@ -799,8 +805,9 @@ fn stopTask(c: *Client, io: Io, task: *const Followed) bool {
     defer _ = io.swapCancelProtection(protection);
     var scratch: std.heap.ArenaAllocator = .init(c.gpa);
     defer scratch.deinit();
-    const wait: Io.Duration = .fromNanoseconds(@min(c.options.timeout.nanoseconds, stop_wait.nanoseconds));
-    _ = c.send(io, scratch.allocator(), "tasks/cancel", task.params, task.id, null, c.era, wait) catch return false;
+    const timeout: Span = .fromIoDuration(c.options.timeout, .exact);
+    const wait = if (timeout.compare(stop_wait) == .lt) timeout else stop_wait;
+    _ = c.send(io, scratch.allocator(), "tasks/cancel", task.params, task.id, null, c.era, wait.toIoDuration()) catch return false;
     return true;
 }
 
@@ -811,8 +818,9 @@ fn pollTask(c: *Client, io: Io, arena: Allocator, task: *Followed, rounds: u16, 
     defer given.arena.deinit();
     const timeout = c.options.timeout;
     while (true) {
-        const interval: Io.Duration = .fromNanoseconds(@max(task.interval.nanoseconds, poll_floor.nanoseconds));
-        io.sleep(interval, .awake) catch return error.Canceled;
+        const asked: Span = .fromIoDuration(task.interval, .exact);
+        const interval = if (asked.compare(poll_floor) == .gt) asked else poll_floor;
+        io.sleep(interval.toIoDuration(), .awake) catch return error.Canceled;
         // Each poll on its own arena: a long task is polled many times.
         var scratch: std.heap.ArenaAllocator = .init(c.gpa);
         defer scratch.deinit();
@@ -835,7 +843,7 @@ fn pollTask(c: *Client, io: Io, arena: Allocator, task: *Followed, rounds: u16, 
             @"error": ?Raw = null,
         };
         const p = strand.json.parseLeaky(Polled, a, polled, types.readOptions(c.jsonLimits())) catch return error.Protocol;
-        if (p.pollIntervalMs) |next| task.interval = .fromMilliseconds(next);
+        if (p.pollIntervalMs) |next| task.interval = Interval.fromRaw(next).toIoDuration();
         task.ended = p.status.isFinal();
         switch (p.status) {
             .working => given.leave(),

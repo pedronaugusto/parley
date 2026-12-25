@@ -779,7 +779,7 @@ test "a remove canceled as the last call ends leaves nothing behind, whichever c
             try io.sleep(.fromMilliseconds(5), .awake);
             slow.gate.store(true, .release);
             // The call ends within these two milliseconds.
-            try io.sleep(.fromMicroseconds(@intCast(seed % 5 * 500)), .awake);
+            try io.sleep(.fromMicroseconds(@intCast((seed % 5) * 500)), .awake);
             if (removal.cancel(io)) |_| {} else |err| try expect.equal(@as(anyerror, error.Canceled), err);
             call.await(io);
             // Freed once, by the call or by the remove: the allocator's leak check holds them to that.
