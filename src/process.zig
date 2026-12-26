@@ -41,6 +41,7 @@ pub const Stderr = union(enum) {
     kept: aegis.units.Bytes(u32),
 };
 
+/// Which program the server is, how it is run, and how it is ended.
 pub const Options = struct {
     /// The program and its arguments; a bare name is looked up in `PATH`.
     argv: []const []const u8,

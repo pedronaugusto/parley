@@ -60,6 +60,7 @@ pub const Access = struct {
     }
 };
 
+/// Whether a request is let in: the pass it is served under, or the refusal sent.
 pub const Admission = union(enum) { admitted: *Pass, refused: Refusal };
 
 /// A request let in. An access whose needs depend on the message embeds it
@@ -79,6 +80,7 @@ pub const Pass = struct {
     }
 };
 
+/// The answer to a request that is not let in, or lacks what its message needs.
 pub const Refusal = struct {
     /// 400, 401 or 403.
     status: std.http.Status,

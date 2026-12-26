@@ -309,6 +309,8 @@ fn token(name: []const u8) bool {
     return true;
 }
 
+/// How a resource is listed to clients. `uri` is what they read it by, and
+/// `name` what they call it.
 pub const ResourceSpec = struct {
     uri: []const u8,
     name: []const u8,
@@ -321,6 +323,8 @@ pub const ResourceSpec = struct {
     meta: ?[]const u8 = null,
 };
 
+/// How a family of resources is listed to clients: each URI that
+/// `uri_template` (RFC 6570) matches is one of them.
 pub const TemplateSpec = struct {
     uri_template: []const u8,
     name: []const u8,
@@ -362,6 +366,7 @@ pub const Template = struct {
     use: Use = .{},
 };
 
+/// How a prompt is listed to clients, and which arguments it takes.
 pub const PromptSpec = struct {
     name: []const u8,
     title: ?[]const u8 = null,
@@ -372,6 +377,7 @@ pub const PromptSpec = struct {
     meta: ?[]const u8 = null,
 };
 
+/// What getting a prompt gives: the messages to put before the model.
 pub const PromptResult = struct {
     description: ?[]const u8 = null,
     messages: []const types.PromptMessage,

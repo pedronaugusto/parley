@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- parley is on strand 0.18, strand-schema 0.2, conduit 0.13, uplink 0.13 and clearance 0.7: a program that uses one of them beside parley moves to it, and gives `uplink.Server.init` its handler before the options.
+- parley is on strand 0.18, strand-schema 0.2, conduit 0.13, uplink 0.14 and clearance 0.7: a program that uses one of them beside parley moves to it, and gives `uplink.Server.init` its handler before the options.
 - `wire` is strand's `jsonrpc` with what is MCP's own beside it. `wire.writeRequest`, `wire.writeNotification`, `wire.writeResult` and `wire.writeFailure` take the message as `wire.decode` gives it, then `wire.WriteOptions`, which `wire.beginResult` takes too: `wire.writeResult(w, .{ .id = id, .result = result }, .{})`. `wire.Element.Read` is gone: an element's `read` is a union without a name, `.message` or `.refused` as before, and `.refused` holds a `wire.Diagnostics` (`wire.Element.Read.message`, `wire.Element.Read.refused`, `wire.Element.read`).
 - `wire.Fault` is `wire.Diagnostics`, and `wire.DecodeOptions.fault` is `diagnostics`. `wire.DecodeOptions.limits` has strand's default limits: give it `wire.limitsFor` the message limit. `wire.DecodeOptions` has `version` as well: `.optional` reads a message without `jsonrpc`. A refusal's fields have the names they had (`wire.Fault.code`, `wire.Fault.id`, `wire.Fault.reason`).
 - `wire.Code.header_mismatch`, `wire.Code.missing_required_client_capability`, `wire.Code.unsupported_protocol_version` and `wire.Code.resource_not_found` are constants of `wire`, compared with `==`: write `wire.header_mismatch` for `.header_mismatch`, in a `Server.Failure.code` and a `Client.Failure.code` too. `wire.Code` names JSON-RPC's own codes alone.
@@ -47,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Every name a module exports has a doc comment.
 - A request without credentials is answered 401 whatever its body or method: an access is asked before either is looked at, by `http.Endpoint` and `http.SseEndpoint` alike. A POST to another principal's HTTP+SSE session is a 404 before its body is read.
 - `oauth.Guard` checks a request's token once, and holds the scopes each message needs to what it granted. An element of a batch that is no message needs no scope.
 - The last page of a list a `Server.Filter` shapes has no `nextCursor`, where what is left of the list is hidden.
@@ -56,6 +57,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An endpoint may be stopped at any moment of its start: once its server is down, no task of it is left (uplink 0.14.0).
 - `oauth.Authorizer` keeps the new refresh token when the request is canceled while the server answers a refresh: from the refresh's request until the new tokens are in use and saved, a cancel waits. The user does not sign in again.
 - `oauth.Authorizer` keeps new tokens in use when the store fails to save them, and sends the request again with them. `Authorizer.failure` is then the store's error, until they are saved: by the next request, and while that fails by one request in 30 seconds, unless another program has saved its own there since.
 - `oauth.Authorizer` reads the store again when the server refuses a refresh token, and uses the set another program that shares the store saved since. The user is asked to sign in only where there is none, and not while the store cannot be read: `Authorizer.failure` is then its error.

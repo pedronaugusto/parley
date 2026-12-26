@@ -8,6 +8,8 @@ const types = @import("types.zig");
 const Revision = @import("revision.zig").Revision;
 const subscriptions = @import("subscriptions.zig");
 
+/// What is known of the request being answered beyond its params: who asks,
+/// in which revision, and what that client can do.
 pub const Context = struct {
     revision: Revision,
     client: types.ClientCapabilities = .{},
