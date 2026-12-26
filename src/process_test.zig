@@ -1,5 +1,6 @@
-//! A real server process: the fixture server (src/testing/server.zig),
-//! built by the tests' build, its path in their environment.
+//! A real server process: the fixture server (src/testing/server.zig) and
+//! the README's (examples/stdio_server.zig), built by the tests' build, their
+//! paths in the tests' environment.
 const std = @import("std");
 const parley = @import("parley");
 const process = @import("parley.process");
@@ -11,9 +12,14 @@ const client_options: parley.Client.Options = .{ .info = .{ .name = "c", .versio
 
 /// The fixture server's path, which the run gives the tests.
 fn fixtureServer() ![]const u8 {
+    return given("PARLEY_FIXTURE_SERVER");
+}
+
+/// The path the run gives the tests as `name`.
+fn given(name: []const u8) ![]const u8 {
     var env = try testing.environ.createMap(testing.allocator);
     defer env.deinit();
-    return testing.allocator.dupe(u8, env.get("PARLEY_FIXTURE_SERVER") orelse return error.NoFixtureServer);
+    return testing.allocator.dupe(u8, env.get(name) orelse return error.NoServerGiven);
 }
 
 test "a server process answers its client, and ends when its input does" {
@@ -37,6 +43,26 @@ test "a server process answers its client, and ends when its input does" {
     try expect.equal(@as(?u32, 0), process.exitCode(term));
     var tail: [64]u8 = undefined;
     try testing.expectEqualStrings("ready\n", child.stderrTail(io, &tail));
+}
+
+test "the README's server answers a call of its tool" {
+    const io = testing.io;
+    const server = try given("PARLEY_STDIO_SERVER");
+    defer testing.allocator.free(server);
+    const child = try process.Child.spawn(testing.allocator, io, .{
+        .argv = &.{server},
+        .client = client_options,
+        .stderr = .{ .kept = .literal("4KiB") },
+    });
+    defer child.deinit(io);
+    try child.client.connect(io);
+    try testing.expectEqualStrings("parley-example", child.client.server_info.?.name);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const added = try child.client.callTool(io, arena.allocator(), "add", .{ .numbers = [_]i64{ 1, 2, 39 } }, null);
+    try testing.expect(!added.is_error);
+    try testing.expectEqualStrings("{\"total\":42}", added.structured.?.bytes);
+    try expect.equal(@as(?u32, 0), process.exitCode(try child.close(io)));
 }
 
 test "a server that stays after its input ends is asked to stop" {
