@@ -1,6 +1,7 @@
 //! A server a client launches: tools over stdin and stdout. `bay
 //! stdio-server` puts it in zig-out/bin; a client such as Claude Code or
 //! Codex runs it as an MCP server.
+// --- README:quickstart ---
 const std = @import("std");
 const parley = @import("parley");
 const validation = @import("parley.validation");
@@ -32,3 +33,4 @@ pub fn main(init: std.process.Init) !void {
     var stdout = std.Io.File.stdout().writerStreaming(io, &out_buffer);
     try parley.stdio.serve(init.gpa, io, &server, .fromFile(&stdin), .fromFile(&stdout), .{});
 }
+// --- README:quickstart ---

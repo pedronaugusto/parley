@@ -7,6 +7,11 @@
   "shipped": {},
   "layout_exceptions": {},
   "docs": {
+    "zig build docs -- quickstart": {
+      "source": "examples/stdio_server.zig",
+      "region": "quickstart",
+      "want_import": false
+    },
     "zig build docs -- server": {
       "source": "examples/usage.zig",
       "region": "server",

@@ -227,13 +227,14 @@ pub fn dev(b: *std.Build, tools: type) void {
             },
         }),
     });
-    const examples = b.step("examples", "Build and run the usage example");
+    const examples = b.step("examples", "Build and run the examples");
     examples.dependOn(&b.addRunArtifact(example).step);
     test_step.dependOn(examples);
     check.dependOn(&example.step);
     b.getInstallStep().dependOn(check);
 
-    // A server over stdio for a client to launch: `bay stdio-server`.
+    // A server over stdio for a client to launch: `bay stdio-server`. It is the first block of
+    // README.md's Usage too, so the tests ask it for one call, as a client does.
     const stdio_server = b.addExecutable(.{
         .name = "stdio-server",
         .root_module = b.createModule(.{
@@ -248,6 +249,13 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
     b.step("stdio-server", "Build the example stdio server into zig-out/bin").dependOn(&b.addInstallArtifact(stdio_server, .{}).step);
     check.dependOn(&stdio_server.step);
+    const asked = b.addRunArtifact(stdio_server);
+    asked.setStdIn(.{ .bytes =
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"numbers":[1,2,39]},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+        \\
+    });
+    asked.expectStdOutMatch("\"structuredContent\":{\"total\":42}");
+    examples.dependOn(&asked.step);
 
     // The server the official conformance suite drives, by hand:
     // `bay conformance-server -- --port 3000`. CI compiles it.
