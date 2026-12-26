@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
 ### Breaking
 
 - parley is on strand 0.18, strand-schema 0.2, conduit 0.13, uplink 0.14 and clearance 0.7: a program that uses one of them beside parley moves to it, and gives `uplink.Server.init` its handler before the options.
@@ -47,6 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pins aegis 0.6.0, almanac 0.2.0, strand 0.18.0, strand-schema 0.2.1, uplink 0.14.0, clearance 0.7.1 and conduit 0.13.0.
 - Every name a module exports has a doc comment.
 - A request without credentials is answered 401 whatever its body or method: an access is asked before either is looked at, by `http.Endpoint` and `http.SseEndpoint` alike. A POST to another principal's HTTP+SSE session is a 404 before its body is read.
 - `oauth.Guard` checks a request's token once, and holds the scopes each message needs to what it granted. An element of a batch that is no message needs no scope.
