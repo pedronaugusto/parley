@@ -191,6 +191,11 @@ pub fn dev(b: *std.Build, tools: type) void {
     modules_run.step.dependOn(&tests_run.step);
     unit.dependOn(&modules_run.step);
     check.dependOn(&modules_tests.step);
+    // What no program can reach of parley.http is tested in the module itself:
+    // Zig runs the tests of a binary's root module, not of those it imports.
+    const http_tests = b.addTest(.{ .name = "parley-http-tests", .filters = filters, .root_module = package.module("parley.http") });
+    unit.dependOn(&b.addRunArtifact(http_tests).step);
+    check.dependOn(&http_tests.step);
     b.step("fixture-server", "Build the server the process tests launch, into zig-out/bin").dependOn(&b.addInstallArtifact(fixture, .{}).step);
 
     // The properties alone, every test of the binary a property: what the

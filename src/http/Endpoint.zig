@@ -819,7 +819,7 @@ const Stream = struct {
         return held.value().events;
     }
 
-    fn event(s: *Stream, message: []const u8) anyerror!void {
+    fn event(s: *Stream, message: []const u8) Response.Error!void {
         var held = try s.out.acquire(s.io);
         defer held.deinit(s.io);
         const o = held.value();
@@ -848,11 +848,7 @@ const Stream = struct {
     fn send(t: *parley.Sink.Target, io: Io, message: []const u8) parley.Sink.SendError!void {
         _ = io;
         const s: *Stream = @alignCast(@fieldParentPtr("target", t));
-        s.event(message) catch |err| return switch (err) {
-            error.Canceled => error.Canceled,
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.Closed,
-        };
+        s.event(message) catch |err| return sendError(err);
     }
 
     fn keepAliveFn(t: *parley.Sink.Target, io: Io) parley.Sink.SendError!void {
@@ -861,17 +857,65 @@ const Stream = struct {
         var held = s.out.acquire(s.io) catch return error.Canceled;
         defer held.deinit(s.io);
         const o = held.value();
-        const w = o.begin(s.io) catch |err| return switch (err) {
-            error.Canceled => error.Canceled,
-            else => error.Closed,
-        };
+        const w = o.begin(s.io) catch |err| return sendError(err);
         w.writeAll(":\n\n") catch return switch (o.response.failure()) {
             error.Canceled => error.Canceled,
             error.WriteFailed => error.Closed,
         };
-        o.response.flush(s.io) catch |err| return switch (err) {
+        o.response.flush(s.io) catch |err| return sendError(err);
+    }
+
+    /// Why a message or a comment did not go out, by what it means to who sent it: anything but
+    /// the task's cancel and a lack of memory is the stream's end.
+    fn sendError(err: Response.Error) parley.Sink.SendError {
+        return switch (err) {
             error.Canceled => error.Canceled,
+            error.OutOfMemory => error.OutOfMemory,
             else => error.Closed,
         };
     }
 };
+
+test "a quiet stream's comment that finds no memory is OutOfMemory, not the stream's end" {
+    const testing = std.testing;
+    const io = testing.io;
+    const Starved = struct {
+        handler: uplink.server.Handler = .{ .handleFn = starve },
+        /// The server's memory, refused while the comment is written.
+        memory: testing.FailingAllocator = .init(testing.allocator, .{}),
+        said: ?parley.Sink.SendError = null,
+
+        fn starve(h: *uplink.server.Handler, task_io: Io, _: *Request, response: *Response) anyerror!void {
+            const starved: *@This() = @alignCast(@fieldParentPtr("handler", h));
+            var stream: Stream = .init(task_io, response);
+            starved.memory.fail_index = starved.memory.alloc_index;
+            const written = stream.keepAlive(task_io);
+            starved.memory.fail_index = std.math.maxInt(usize);
+            written catch |err| {
+                starved.said = err;
+                return err;
+            };
+        }
+    };
+    var starved: Starved = .{};
+    var server: uplink.Server = .init(starved.memory.allocator(), &starved.handler, .{});
+    defer server.deinit(io);
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    var serving = try io.concurrent(uplink.Server.serve, .{ &server, io, &listener });
+    var client: uplink.Client = .init(testing.allocator, .{});
+    {
+        defer {
+            client.deinit(io);
+            server.shutdown(io);
+            // serve ends with the shutdown; its result is not what the test checks
+            serving.await(io) catch {};
+        }
+        var url_buffer: [64]u8 = undefined;
+        const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/", .{listener.socket.address.getPort()});
+        var got = try client.send(io, .{ .method = .get, .url = url });
+        defer got.deinit(io);
+        try testing.expectEqual(std.http.Status.internal_server_error, got.status);
+    }
+    try testing.expectEqual(@as(?parley.Sink.SendError, error.OutOfMemory), starved.said);
+}

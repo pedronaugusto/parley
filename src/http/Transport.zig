@@ -324,7 +324,7 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
     // Within a request's time: the stream's next event is read after it.
     const timeout: Io.Timeout = .{ .duration = .{ .raw = aegis.units.clampSpan(client.options.timeout), .clock = .awake } };
     t.postAnswer(io, a, client.revision, answer, timeout) catch |err| switch (err) {
-        error.Canceled => return error.Canceled,
+        error.Canceled, error.OutOfMemory => |e| return e,
         // an answer the server cannot take leaves its request unanswered, which it times out
         else => {},
     };
@@ -721,4 +721,33 @@ fn sendError(err: (uplink.Client.SendError || Authorization.Error)) Client.Reque
             else => error.Unreachable,
         },
     };
+}
+
+test "a session's event is OutOfMemory wherever there is no memory for it, its answer's POST included" {
+    const testing = std.testing;
+    const io = testing.io;
+    var web: uplink.Client = .init(testing.allocator, .{});
+    defer web.deinit(io);
+    const id: [1024]u8 = @splat('x');
+    // Each length has the event ask for its memory at other places: at some, in the POST alone.
+    for (1..id.len / 32) |lines| {
+        var buffer: [id.len + 64]u8 = undefined;
+        const event = try std.mem.print(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":\"{s}\",\"method\":\"ping\"}}", .{id[0 .. lines * 32]});
+        var allowed: usize = 0;
+        while (true) : (allowed += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = allowed, .resize_fail_index = 0 });
+            // uplink sends nothing to such a URL: the answer is one the server cannot take.
+            var t: Transport = .init(failing.allocator(), &web, "gopher://127.0.0.1/mcp", .{});
+            defer t.deinit();
+            var client: Client = .init(testing.allocator, t.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+            defer client.deinit();
+            client.revision = .@"2025-11-25";
+            const read = t.sessionEvent(io, &client, event);
+            if (!failing.has_induced_failure) {
+                try read;
+                break;
+            }
+            try testing.expectError(error.OutOfMemory, read);
+        }
+    }
 }

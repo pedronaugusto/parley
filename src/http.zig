@@ -25,4 +25,8 @@ pub const Admission = guard.Admission;
 pub const Pass = guard.Pass;
 pub const Refusal = guard.Refusal;
 
-// The tests run in this module, against the `parley` module it imports.
+// The tests of what only this module reaches; http/tests.zig meets it as a program does.
+test {
+    _ = Endpoint;
+    _ = Transport;
+}
