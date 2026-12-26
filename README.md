@@ -230,7 +230,8 @@ removed in 2026-07-28; the client resumes one a server ends), and dereferencing
 a schema's `$ref` over the network. No
 conformance set covers 2025-03-26 or 2024-11-05: their proof is the handshake
 at each revision, batches on each transport, and the TypeScript SDK's
-2025-03-26 client (trials) over stdio, Streamable HTTP and HTTP+SSE.
+2025-03-26 client (trials) over stdio, Streamable HTTP and HTTP+SSE. No
+32-bit targets.
 
 ## Built with
 

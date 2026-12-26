@@ -1,23 +1,10 @@
 {
   "site": {"description": "Model Context Protocol (MCP) for Zig: servers and clients, stateless core, stdio and streamable HTTP", "category": "networking", "license": "MIT"},
   "policy": "family",
-  "sources": [
-    "src"
-  ],
-  "test_roots": [
-    "src/tests.zig",
-    "src/property_test.zig",
-    "src/http/tests.zig",
-    "src/oauth/tests.zig"
-  ],
-  "test_support": [
-    "src/testing/**"
-  ],
   "test_dependencies": [
     "shakedown"
   ],
   "shipped": {},
-  "function_exceptions": {},
   "layout_exceptions": {},
   "docs": {
     "zig build docs -- server": {
@@ -56,21 +43,5 @@
         "http"
       ]
     }
-  },
-  "extra_checks": [
-    [
-      "zig",
-      "build",
-      "check-consumer"
-    ]
-  ],
-  "glint": {
-    "rules": [
-      {"id": "P003", "level": "gate"},
-      {"id": "A001", "level": "gate"},
-      {"id": "A004", "level": "gate"},
-      {"id": "Z013", "level": "gate"},
-      {"id": "Z026", "level": "gate"}
-    ]
   }
 }

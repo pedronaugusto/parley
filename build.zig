@@ -293,6 +293,15 @@ pub fn dev(b: *std.Build, tools: type) void {
     b.step("conformance-client", "Build the client the conformance suite runs, into zig-out/bin").dependOn(&b.addInstallArtifact(conformance_client, .{}).step);
     check.dependOn(&conformance_client.step);
 
+    // A project that depends on parley by path, with nothing to fetch from:
+    // it takes `parley`, and each module over it from the function that makes
+    // it. What those need is fetched already, as all were asked for first.
+    tools.preflight.addConsumerCheck(b, p, .{
+        .package = "parley",
+        .program = p.path("ci/consumer.zig"),
+        .modules = &.{"parley"},
+        .functions = &.{ "http", "process", "oauth", "validation" },
+    });
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
         // Compiled apart: the two suites start as each compile job does, one to a job where a
@@ -310,15 +319,6 @@ pub fn dev(b: *std.Build, tools: type) void {
             .target = target,
             .optimize = optimize,
         },
-    });
-    // A project that depends on parley by path, with nothing to fetch from:
-    // it takes `parley`, and each module over it from the function that makes
-    // it. What those need is fetched already, as all were asked for first.
-    tools.preflight.addConsumerCheck(b, p, .{
-        .package = "parley",
-        .program = p.path("ci/consumer.zig"),
-        .modules = &.{"parley"},
-        .functions = &.{ "http", "process", "oauth", "validation" },
     });
 }
 
