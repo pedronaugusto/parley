@@ -43,13 +43,13 @@ permissions:
   actions: read
 jobs:
   gate:
-    uses: pedronaugusto/preflight/.github/workflows/zig.yml@7dd3c185a6157bfbb1df81351e14ce7eadf0e4e5
+    uses: pedronaugusto/preflight/.github/workflows/zig.yml@7391ec564324fa1b0ed12baf8b35a8db1afba281
     with:
       tier: ${{ github.event_name == 'schedule' && (github.event.schedule == '37 3 * * 1' && 'ci' || 'nightly') || github.event_name == 'workflow_dispatch' && inputs.tier || 'ci' }}
       working-directory: "."
       # The Zig the package builds with, build.zig.zon's, which bay builds with on the machine.
       zig: 0.17.1
-      preflight-ref: 7dd3c185a6157bfbb1df81351e14ce7eadf0e4e5
+      preflight-ref: 7391ec564324fa1b0ed12baf8b35a8db1afba281
       ci-matrix: >-
         {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-lint=false","shard":"","setup":false,"job_timeout":10,"cache_key":"832f24456fae6971","compile_key":"2e51d9573b70c82b","operation":"execute","targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1"},{"os":"ubuntu-latest","name":"documented snippets","step":"snippets","args":"","shard":"","setup":false,"job_timeout":10,"cache_key":"f2f4079badd1e088","compile_key":"709e80c88487a241","operation":"execute","targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1","then":[{"directory":"","step":"lint-types","args":"","setup":false}]}]}
       ci-runners: '["linux-zig-0.17.1","macos-zig-0.17.1","windows-zig-0.17.1"]'
@@ -76,4 +76,4 @@ jobs:
       fuzz-runners: '["linux-zig-0.17.1"]'
       fuzz-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzz-minutes || '' }}
       held-git: ''
-      held-toolchain: '{"tag":"v0.25.0","hashes":{"linux-zig-0.17.1":"N-V-__8AAACAoQXTSKqtfN9iALJ7lT-NKdLfDfMiOC1MqPrs","linux-arm-zig-0.17.1":"N-V-__8AAGDFfAVcCre33ihExzLSrGLpJAGVSZ8k5ZTyctCu","macos-zig-0.17.1":"N-V-__8AAKjK2wB16iXToC-EKI7Ngg4ExTZ2LO3a8K-xJ9SN","windows-zig-0.17.1":"N-V-__8AAABO7AC8YNX2mVqi67E_LnL-dMzx8irRPH6A_Rxv","windows-arm-zig-0.17.1":"N-V-__8AAAD-yQDwr4QRNEw3z89pQ3id_rC6L7kKq2Auy2J4"}}'
+      held-toolchain: ''
