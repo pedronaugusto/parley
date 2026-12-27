@@ -283,6 +283,7 @@ const Client = struct {
         }
         var response = c.http.send(io, .{ .method = .post, .url = c.url, .headers = fields[0..count], .body = .{ .bytes = body } }) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
+            error.OutOfMemory => error.OutOfMemory,
             else => error.HttpFailed,
         };
         defer response.deinit(io);
@@ -332,6 +333,7 @@ const Client = struct {
         const fields = [_]std.http.Header{ .{ .name = "Mcp-Session-Id", .value = s }, .{ .name = "MCP-Protocol-Version", .value = "2025-11-25" } };
         var response = c.http.send(io, .{ .method = .delete, .url = c.url, .headers = &fields }) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
+            error.OutOfMemory => error.OutOfMemory,
             else => error.HttpFailed,
         };
         defer response.deinit(io);
@@ -339,6 +341,7 @@ const Client = struct {
         // The answer to a DELETE has no body worth reading, but its failure is the row's.
         _ = response.collect(c.arena.allocator(), io, .limited(1 << 20)) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
+            error.OutOfMemory => error.OutOfMemory,
             else => error.HttpFailed,
         };
     }
