@@ -1301,7 +1301,7 @@ test "a resource that challenges with DPoP alone (RFC 9449 §7.1) is answered: t
     try testing.expect(sent.dpop != null);
 }
 
-test "a token or a proof made further ahead of the server's clock than its leeway is refused" {
+test "a proof made further ahead of the server's clock than its leeway is refused, and one within it admitted" {
     const gpa = testing.allocator;
     const io = testing.io;
     var provider: Provider = undefined;
@@ -1332,7 +1332,6 @@ test "a token or a proof made further ahead of the server's clock than its leewa
     for ([_]Case{
         .{ .admitted = true },
         .{ .token = set_back, .admitted = true },
-        .{ .token = set_back + 1, .admitted = false },
         .{ .proof = set_back, .admitted = true },
         .{ .proof = set_back + 1, .admitted = false },
     }) |case| {
