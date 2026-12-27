@@ -13,10 +13,11 @@ extension and authorization are built.
 
 ## Install
 
-Requires Zig 0.17.1. Fetch with `zig fetch --save
-git+https://github.com/pedronaugusto/parley`, and take `parley` in your
-`build.zig`: servers and clients, stdio, on std, strand (JSON), almanac (a
-task's times) and aegis (a std-only library of checked types).
+Requires Zig 0.17.1. Fetch with
+`zig fetch --save "git+https://github.com/pedronaugusto/parley#v0.11.0"`, and
+take `parley` in your `build.zig`: servers and clients, stdio, on std, strand
+(JSON), almanac (a task's times) and aegis (a std-only library of checked
+types).
 
 ```zig
 const parley = b.dependency("parley", .{ .target = target, .optimize = optimize });
