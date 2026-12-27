@@ -10,7 +10,7 @@
     "zig build docs -- quickstart": {
       "source": "examples/stdio_server.zig",
       "region": "quickstart",
-      "want_import": false
+      "imports": []
     },
     "zig build docs -- server": {
       "source": "examples/usage.zig",

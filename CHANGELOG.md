@@ -6,9 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- Pins uplink 0.15.0 and clearance 0.8.0: `parley.http` takes the `uplink.Client` and gives the `uplink.server.Handler` of that version, and `parley.oauth` takes what is clearance's. Migration: a program that names uplink or clearance itself moves its own pins to those versions with this one; what changes in them is in their own changelogs.
+
 ### Changed
 
 - The README opens its usage with a short whole program, `examples/stdio_server.zig`, which the tests run.
+- Pins strand-schema 0.2.2 and conduit 0.13.1.
 
 ### Fixed
 
