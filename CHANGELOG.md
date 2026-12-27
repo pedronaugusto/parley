@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A client whose answer to a session's request finds no memory for its POST logs that the event is passed over, as it does for the event itself; it said nothing.
 - An endpoint's comment on a quiet stream that finds no memory for the stream's head is `error.OutOfMemory`, not `error.Closed`.
+- A client whose connection ends for lack of memory while it reads an answer gets `error.OutOfMemory`, not `error.Closed`.
 
 ## [0.11.0] - 2026-12-26
 

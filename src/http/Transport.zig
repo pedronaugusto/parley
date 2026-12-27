@@ -692,14 +692,21 @@ fn member(object: []const u8, name: []const u8, limits: strand.core.Limits) ?[]c
 
 /// Why reading an answer's body failed, by what it means to a client: its
 /// time was over, the `Io` had no task to bound it, its task was canceled,
-/// or the connection is gone.
+/// it had no memory for what came, or the connection is gone.
 fn bodyError(err: uplink.Response.ReadError) Client.RequestError {
     return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
         error.TimedOut => error.TimedOut,
         error.ConcurrencyUnavailable => error.ConcurrencyUnavailable,
         error.Canceled => error.Canceled,
         else => error.Closed,
     };
+}
+
+test "an answer's body that finds no memory is OutOfMemory, not a closed connection" {
+    const testing = std.testing;
+    try testing.expectEqual(error.OutOfMemory, bodyError(error.OutOfMemory));
+    try testing.expectEqual(error.Closed, bodyError(error.BodyIncomplete));
 }
 
 /// Each of uplink's failures by what it means to a client: none is the
