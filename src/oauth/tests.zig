@@ -24,6 +24,10 @@ const ed25519_der_prefix = "302e020100300506032b657004220420";
 const ed25519_d = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A";
 const ed25519_x = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
 
+/// Seconds: how much earlier than now a test's token says it was issued, and how far ahead a check of a
+/// proof made just before lets it be. The system may set its clock back between the two readings.
+const set_back = 5;
+
 /// An authorization server on 127.0.0.1, serving from a task of its own.
 /// What it was asked is kept for the tests to check.
 const Provider = struct {
@@ -194,7 +198,7 @@ const Provider = struct {
             .aud = field(arena, body, "audience") orelse "",
             .client_id = "ema-client",
             .jti = "jag",
-            .iat = now,
+            .iat = now - set_back,
             .exp = now + 300,
             .resource = field(arena, body, "resource") orelse "",
             .scope = field(arena, body, "scope"),
@@ -217,7 +221,7 @@ const Provider = struct {
             const scratch = try arena.alloc(u8, clearance.jws.scratchLength(proof.len));
             const proved = try arena.create(clearance.dpop.Verified);
             const htu = try arena.print("{s}/token", .{p.base});
-            clearance.dpop.verifyProof(io, proof, .{ .algorithms = &.{.eddsa}, .htm = "POST", .htu = htu, .nonce = nonce }, Io.Clock.real.now(io), scratch, proved) catch |err| {
+            clearance.dpop.verifyProof(io, proof, .{ .algorithms = &.{.eddsa}, .htm = "POST", .htu = htu, .nonce = nonce, .leeway = .fromSeconds(set_back) }, Io.Clock.real.now(io), scratch, proved) catch |err| {
                 response.status = .bad_request;
                 if (err == error.UseNonce) {
                     p.nonces_asked += 1;
@@ -260,10 +264,10 @@ const Provider = struct {
         const now: i64 = @intCast(@divFloor(Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s));
         var jwt: std.Io.Writer.Allocating = .init(arena);
         if (jkt) |thumbprint| {
-            try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = p.resource, .sub = "user-1", .client_id = "registered-1", .scope = p.scope, .exp = now + 600, .iat = now, .jti = "j", .cnf = .{ .jkt = thumbprint } });
+            try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = p.resource, .sub = "user-1", .client_id = "registered-1", .scope = p.scope, .exp = now + 600, .iat = now - set_back, .jti = "j", .cnf = .{ .jkt = thumbprint } });
             return response.send(io, try arena.print("{{\"access_token\":\"{s}\",\"token_type\":\"DPoP\",\"expires_in\":600}}", .{jwt.written()}));
         }
-        try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = p.resource, .sub = "user-1", .client_id = "registered-1", .scope = p.scope, .exp = now + 600, .iat = now, .jti = "j" });
+        try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = p.resource, .sub = "user-1", .client_id = "registered-1", .scope = p.scope, .exp = now + 600, .iat = now - set_back, .jti = "j" });
         return response.send(io, try arena.print("{{\"access_token\":\"{s}\",\"token_type\":\"Bearer\",\"expires_in\":600,\"refresh_token\":\"rt-{d}\",\"scope\":\"{s}\"}}", .{ jwt.written(), p.refreshes, p.scope }));
     }
 };
@@ -303,7 +307,7 @@ fn jwtBearer(p: *Provider, io: Io, arena: std.mem.Allocator, request: *uplink.se
     p.grants += 1;
     const seconds: i64 = @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s));
     var jwt: std.Io.Writer.Allocating = .init(arena);
-    try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = resource, .sub = "user-1", .client_id = "ema-client", .scope = scope, .exp = seconds + 600, .iat = seconds, .jti = "j" });
+    try signClaims(p.gpa, io, &jwt.writer, .{ .iss = p.base, .aud = resource, .sub = "user-1", .client_id = "ema-client", .scope = scope, .exp = seconds + 600, .iat = seconds - set_back, .jti = "j" });
     return response.send(io, try arena.print("{{\"access_token\":\"{s}\",\"token_type\":\"Bearer\",\"expires_in\":600}}", .{jwt.written()}));
 }
 
@@ -1225,6 +1229,7 @@ fn dpopRound(nonces: bool) !void {
     defer mcp.stop(io);
     // Set before the first request, so the server's tasks see it.
     mcp.verifier.dpop = .{ .algorithms = &.{.eddsa}, .replay = &replay.replay, .nonce = if (nonces) "rs-nonce" else null };
+    mcp.verifier.leeway = .fromSeconds(set_back);
 
     var private = try clearance.jwk.PrivateKey.parse(gpa, dpop_jwk, .{});
     defer private.deinit();
@@ -1278,6 +1283,7 @@ test "a resource that challenges with DPoP alone (RFC 9449 §7.1) is answered: t
     try mcp.start(gpa, io, &web, provider.base);
     defer mcp.stop(io);
     mcp.verifier.dpop = .{ .algorithms = &.{.eddsa}, .replay = null };
+    mcp.verifier.leeway = .fromSeconds(set_back);
 
     var private = try clearance.jwk.PrivateKey.parse(gpa, dpop_jwk, .{});
     defer private.deinit();
