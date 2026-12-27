@@ -1301,6 +1301,64 @@ test "a resource that challenges with DPoP alone (RFC 9449 §7.1) is answered: t
     try testing.expect(sent.dpop != null);
 }
 
+test "a token or a proof made further ahead of the server's clock than its leeway is refused" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var provider: Provider = undefined;
+    try provider.start(io);
+    defer provider.stop(io);
+    // The MCP server's time, which only this test moves.
+    var clock: shakedown.Clock = .init(io, .{});
+    const timed = clock.io();
+    const now = Io.Clock.real.now(timed);
+    const now_s: i64 = @intCast(@divExact(now.nanoseconds, std.time.ns_per_s));
+    var verifying: uplink.Client = .init(gpa, .{});
+    defer verifying.deinit(timed);
+    var mcp: Guarded = undefined;
+    try mcp.start(gpa, timed, &verifying, provider.base);
+    defer mcp.stop(timed);
+    mcp.verifier.dpop = .{ .algorithms = &.{.eddsa}, .replay = null };
+    mcp.verifier.leeway = .fromSeconds(set_back);
+    var web: uplink.Client = .init(gpa, .{});
+    defer web.deinit(io);
+    var private = try clearance.jwk.PrivateKey.parse(gpa, dpop_jwk, .{});
+    defer private.deinit();
+    var session: oauth.dpop.Session = .init(try .fromJwk(&private, .eddsa));
+    var jkt: [43]u8 = undefined;
+    _ = clearance.base64url.encodeInto(&jkt, &session.thumbprint());
+
+    // Seconds each is made ahead of the server's clock.
+    const Case = struct { token: i64 = 0, proof: i64 = 0, admitted: bool };
+    for ([_]Case{
+        .{ .admitted = true },
+        .{ .token = set_back, .admitted = true },
+        .{ .token = set_back + 1, .admitted = false },
+        .{ .proof = set_back, .admitted = true },
+        .{ .proof = set_back + 1, .admitted = false },
+    }) |case| {
+        errdefer std.debug.print("the token {d} s ahead, the proof {d} s\n", .{ case.token, case.proof });
+        var token: Io.Writer.Allocating = .init(gpa);
+        defer token.deinit();
+        try signClaims(gpa, io, &token.writer, .{ .iss = provider.base, .aud = mcp.url, .sub = "user-1", .client_id = "registered-1", .scope = "mcp:read", .exp = now_s + 600, .iat = now_s + case.token, .jti = "j", .cnf = .{ .jkt = @as([]const u8, &jkt) } });
+        var set = try oauth.TokenSet.init(gpa, .{ .access_token = token.written(), .token_type = .dpop });
+        defer set.deinit();
+        clock.stepReal(now.addDuration(.fromSeconds(case.proof)));
+        var headers = try session.headers(gpa, timed, "POST", mcp.url, &set);
+        defer headers.deinit();
+        clock.stepReal(now);
+        var response = try web.send(io, .{ .method = .post, .url = mcp.url, .headers = &.{
+            .{ .name = "Authorization", .value = headers.authorization.expose() },
+            .{ .name = "DPoP", .value = headers.dpop },
+        }, .body = .{ .bytes = "{}" } });
+        defer response.deinit(io);
+        // One admitted goes on to the endpoint, which has its own to say of the body.
+        const challenge = response.headers.get("WWW-Authenticate");
+        try expect.equal(case.admitted, response.status != .unauthorized);
+        try expect.equal(case.admitted, challenge == null);
+        if (challenge) |c| try testing.expect(std.mem.find(u8, c, "too_old") != null);
+    }
+}
+
 test "enterprise-managed authorization: no sign-in; the identity provider's ID-JAG redeemed, again for a step-up" {
     const gpa = testing.allocator;
     const io = testing.io;
