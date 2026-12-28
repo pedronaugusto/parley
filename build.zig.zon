@@ -31,26 +31,26 @@
         },
 
         .strand_schema = .{
-            .url = "git+https://github.com/pedronaugusto/strand-schema#e97455af959f199717bccaebd7cd686352cf3a63",
-            .hash = "strand_schema-0.2.1-_ZWmI0UmBwBgLryp38GwnMieOEhs8Qw3wy6izuDZ42K3",
+            .url = "git+https://github.com/pedronaugusto/strand-schema?ref=v0.2.2#81f5b101c5c29a038c5bce0316f8c3fcc0917387",
+            .hash = "strand_schema-0.2.2-_ZWmI3YmBwD6GkWjBRh8IVIfIS_E0hI0HZ-sI8zSoptu",
             .lazy = true,
         },
 
         .uplink = .{
-            .url = "git+https://github.com/pedronaugusto/uplink#ac59e13fafd6ef6caed7c3a47fa5bf8a3f1deb70",
-            .hash = "uplink-0.14.0-0eVSJkxmKgB5293w_9dROUxX0PKC8qSx0QdtM8wDjEVs",
+            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.15.0#da34c8578332b5034dfb31b5b1b43dc12931365a",
+            .hash = "uplink-0.15.0-0eVSJut3KgCb1WEpqddZ4t0Gl-Ix04820vX3QZMrg2nD",
             .lazy = true,
         },
 
         .clearance = .{
-            .url = "git+https://github.com/pedronaugusto/clearance#d39060e9d5ee5d0b8d87053bd09278ef59bc079d",
-            .hash = "clearance-0.7.1--QKm-E2QDwDFvyXLxJmkPwOXjq9EpmaVNPgkzJpLIM7s",
+            .url = "git+https://github.com/pedronaugusto/clearance?ref=v0.8.0#cfc5204cb604dce241e2b02a8b0163b259bb60f4",
+            .hash = "clearance-0.8.0--QKm-PKRDwCnmVEGK8cdl9QNq-eboHM7izYA4j7as2Tv",
             .lazy = true,
         },
 
         .conduit = .{
-            .url = "git+https://github.com/pedronaugusto/conduit#c3cec5b4e179eb0aa31dc604ac8808f40b2ca420",
-            .hash = "conduit-0.13.0-4rIA71URGwDK8Ds_xiBGzTUxjB_gei3o-ANTR4By1gBi",
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.13.2#4367d5caa08f5e364cfd7d5a652ebd3030dd158f",
+            .hash = "conduit-0.13.2-4rIA7wYWGwCFg2_qJISA2ahJipWLe81BmcBiTlWM8puk",
             .lazy = true,
         },
     },
@@ -62,8 +62,8 @@
     },
     .tools = .{
         .preflight = .{
-            .url = "git+https://github.com/pedronaugusto/preflight#2fb4dedb4bed3b32ec98f9f10e0afe2160b1410e",
-            .hash = "preflight-0.27.0-LX1ZwrmsSgAKcxJqkXSGYtsv90ri4Nz-p4pxGs3DFzeu",
+            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.27.1#f137bc487c92033e92ae3cfcbc48b33df5b81e86",
+            .hash = "preflight-0.27.1-LX1ZwhTbSgA7XURqZEEbqXlBcubjLkqYPHHtNZ3mFO3d",
         },
     },
 }
