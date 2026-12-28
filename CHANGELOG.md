@@ -13,7 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The README opens its usage with a short whole program, `examples/stdio_server.zig`, which the tests run.
-- Pins strand-schema 0.2.2 and conduit 0.13.1.
+- Pins strand-schema 0.2.2 and conduit 0.13.2.
 
 ### Fixed
 
