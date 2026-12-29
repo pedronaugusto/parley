@@ -21,6 +21,10 @@ pub const ToolResult = struct {
     /// One JSON value, matching the tool's output schema when it has one.
     structured: ?Raw = null,
     is_error: bool = false,
+    /// The result's `_meta`, one JSON object: what a program or an
+    /// extension reads beside the content. The server's identity is the
+    /// server's to write.
+    meta: ?Raw = null,
 
     pub fn ofText(s: []const u8) ToolResult {
         return .{ .text = s };
@@ -321,6 +325,10 @@ pub const ResourceSpec = struct {
     annotations: ?types.Annotations = null,
     icons: ?[]const types.Icon = null,
     meta: ?[]const u8 = null,
+    /// Whether `resources/list` names the resource. False: a client that
+    /// knows its URI may read and watch it, no list shows it, and no client
+    /// is told that it was added or removed.
+    listed: bool = true,
 };
 
 /// How a family of resources is listed to clients: each URI that
@@ -355,6 +363,8 @@ pub const ReadHandler = struct {
 pub const Resource = struct {
     uri: []const u8,
     listed: []const u8,
+    /// Whether every list leaves it out (`ResourceSpec.listed` false).
+    hidden: bool = false,
     handling: Handling(ReadHandler),
     use: Use = .{},
 };
@@ -400,6 +410,36 @@ pub const Prompt = struct {
     /// The names of the arguments that must be given.
     required: []const []const u8,
     handling: Handling(PromptHandler),
+    use: Use = .{},
+};
+
+/// A method of a program's own, or of an extension's.
+pub const MethodSpec = struct {
+    /// The method's name, as requests name it: `com.example/find`.
+    name: []const u8,
+    /// How long a 2026-07-28 client may keep an answer, and who may share
+    /// it. Null: the answer says nothing of it.
+    cache: ?types.CacheHint = null,
+};
+
+/// Answers a method of a program's own. Its owner embeds it and recovers
+/// itself with `@fieldParentPtr`.
+pub const MethodHandler = struct {
+    /// `params` is the request's params object, without what is the
+    /// protocol's in it (`_meta`, which `Call.context` has, and what a retry
+    /// carries). The result is one JSON object.
+    callFn: *const fn (h: *MethodHandler, call: *Call, params: []const u8) Call.Error!Raw,
+
+    pub fn call(h: *MethodHandler, c: *Call, params: []const u8) Call.Error!Raw {
+        return h.callFn(h, c, params);
+    }
+};
+
+/// A method added (`Server.addMethod`).
+pub const Method = struct {
+    name: []const u8,
+    cache: ?types.CacheHint,
+    handling: Handling(MethodHandler),
     use: Use = .{},
 };
 
@@ -478,8 +518,8 @@ fn encode(gpa: Allocator, limits: strand.core.Limits, value: anytype) (Allocator
     return out.toOwnedSlice();
 }
 
-/// A schema given as JSON must be one object.
-fn checkObject(bytes: []const u8, limits: strand.core.Limits) error{InvalidSchema}!void {
+/// A schema, or an extension's settings, given as JSON must be one object.
+pub fn checkObject(bytes: []const u8, limits: strand.core.Limits) error{InvalidSchema}!void {
     var members: strand.json.Members = undefined;
     members.init(bytes, .{ .limits = limits });
     _ = members.finish() catch return error.InvalidSchema;
@@ -653,20 +693,64 @@ pub fn boundPrompt(gpa: Allocator, comptime handler: anytype, context: BoundSign
 
 /// Calls a prompt's `handler` as `callTool` calls a tool's.
 fn getPrompt(comptime handler: anytype, comptime Args: type, before: anytype, c: *Call, arguments: ?[]const u8) Call.Error!PromptResult {
-    const out = if (Args == void) @call(.auto, handler, before ++ .{c}) else blk: {
-        var diagnostics: strand.core.Diagnostics = .{};
-        var options = types.readOptions(c.limits);
-        options.diagnostics = &diagnostics;
-        const args = strand.json.parseLeaky(Args, c.arena, arguments orelse "{}", options) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                c.invalid_arguments = try invalidArguments(c.arena, err, &diagnostics);
-                return error.InvalidInput;
-            },
-        };
-        break :blk @call(.auto, handler, before ++ .{ c, args });
-    };
+    const out = if (Args == void) @call(.auto, handler, before ++ .{c}) else @call(.auto, handler, before ++ .{ c, try decoded(Args, c, arguments orelse "{}") });
     return out catch |err| ownError(err);
+}
+
+/// `object` as an `Args`, a member its type does not name passed over: one
+/// that does not read is the request's fault, answered as invalid params.
+fn decoded(comptime Args: type, c: *Call, object: []const u8) Call.Error!Args {
+    var diagnostics: strand.core.Diagnostics = .{};
+    var options = types.readOptions(c.limits);
+    options.diagnostics = &diagnostics;
+    return strand.json.parseLeaky(Args, c.arena, object, options) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => {
+            c.invalid_arguments = try invalidArguments(c.arena, err, &diagnostics);
+            return error.InvalidInput;
+        },
+    };
+}
+
+/// `handler` as a `MethodHandler`: its params decoded and its result written
+/// with strand.
+pub fn typedMethod(comptime handler: anytype) MethodHandler {
+    const Erased = struct {
+        fn call(_: *MethodHandler, c: *Call, params: []const u8) Call.Error!Raw {
+            return callMethod(handler, Signature(handler).Args, .{}, c, params);
+        }
+    };
+    return .{ .callFn = Erased.call };
+}
+
+/// `handler` bound to `context`, as `typedMethod` makes one that takes none.
+pub fn boundMethod(gpa: Allocator, comptime handler: anytype, context: BoundSignature(handler).Context) Allocator.Error!Bound(MethodHandler) {
+    const S = BoundSignature(handler);
+    const B = Binding(MethodHandler, S.Context);
+    const Erased = struct {
+        fn call(h: *MethodHandler, c: *Call, params: []const u8) Call.Error!Raw {
+            return callMethod(handler, S.Args, .{B.of(h).context}, c, params);
+        }
+    };
+    return B.create(gpa, .{ .callFn = Erased.call }, context);
+}
+
+/// Calls a method's `handler` as `callTool` calls a tool's. What it returns
+/// is the result object.
+fn callMethod(comptime handler: anytype, comptime Args: type, before: anytype, c: *Call, params: []const u8) Call.Error!Raw {
+    const out = if (Args == void) @call(.auto, handler, before ++ .{c}) else @call(.auto, handler, before ++ .{ c, try decoded(Args, c, params) });
+    const value = out catch |err| return ownError(err);
+    const Out = @TypeOf(value);
+    if (Out == void) return .{ .bytes = "{}" };
+    if (Out == Raw) return value;
+    if (@typeInfo(Out) != .@"struct" or @typeInfo(Out).@"struct".is_tuple)
+        @compileError("a method returns a struct, void or a strand.json.Raw: MCP's results are objects");
+    var written: std.Io.Writer.Allocating = .init(c.arena);
+    strand.json.write(&written.writer, value, types.valueOptions(c.arena, c.limits)) catch |err| return switch (err) {
+        error.WriteFailed, error.OutOfMemory => error.OutOfMemory,
+        else => error.HandlerFailed,
+    };
+    return .{ .bytes = written.written() };
 }
 
 /// `read` bound to `context`: what reads a resource, or a template's.

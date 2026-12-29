@@ -541,3 +541,10 @@ pub const CancelledParams = struct {
 };
 
 pub const CacheScope = enum { public, private };
+
+/// How long a client may keep an answer, and who may share it (2026-07-28).
+pub const CacheHint = struct {
+    /// Written in whole milliseconds, rounded down.
+    ttl: std.Io.Duration = .zero,
+    scope: CacheScope = .public,
+};

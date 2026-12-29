@@ -16,7 +16,8 @@ pub const Client = @import("Client.zig");
 pub const Subscription = @import("Subscription.zig");
 /// The notifications of a server's, read.
 pub const notice = @import("notice.zig");
-/// The form of what a program puts around a request (`Client.Middleware`).
+/// The form of what a program puts around a request (`Server.Middleware`,
+/// `Client.Middleware`).
 pub const around = @import("around.zig");
 /// The answers a client keeps, where it is told to (`Client.Options.cache`).
 pub const Cache = @import("Cache.zig");
@@ -42,6 +43,8 @@ pub const ReadHandler = @import("registry.zig").ReadHandler;
 pub const PromptSpec = @import("registry.zig").PromptSpec;
 pub const PromptResult = @import("registry.zig").PromptResult;
 pub const PromptHandler = @import("registry.zig").PromptHandler;
+pub const MethodSpec = @import("registry.zig").MethodSpec;
+pub const MethodHandler = @import("registry.zig").MethodHandler;
 /// A request's `_meta`, read.
 pub const meta = @import("meta.zig");
 /// Resource templates: whether a URI is a template's, and its variables.

@@ -14,8 +14,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `compat.canceledRequest` is `notice.canceled`, which takes the limits last.
 - `stdio.Channel.waiting`, private, holds the exchange of each request that waits.
 
+- `Server.List.methods` is a new member: a `Server.Filter` is asked about the methods a program adds, and a switch over `Server.List` names it.
+- `registry.Resource.hidden`, `registry.ToolResult.meta`, `registry.ResourceSpec.listed`, `Server.Options.middleware`: new fields, each with a default.
+
 ### Added
 
+- `Server.addMethod`, `Server.addMethodFor`, `Server.addDynamicMethod` and `Server.removeMethod`: methods MCP does not have, typed as tools are, answered in either era. They may ask for input, and say how long an answer keeps (`MethodSpec.cache`).
+- `Server.addExtension`: an extension declared, with its settings, in either era.
+- `Server.Options.middleware`: steps around every request a server answers (`Server.Middleware`, the form a client's have).
+- `Call.notify`: a notification of the program's own on the request's stream.
+- `ToolResult.meta`: a tool result's `_meta`, written beside the server's identity.
+- `ResourceSpec.listed`: a resource read and watched by its URI, in no list.
 - `Client.subscribe` and `Client.unsubscribe`: a `Subscription` hears that a list, a watched resource or a task changed, over `subscriptions/listen` (2026-07-28) or the session's own stream, and says why it ended.
 - `Client.CallOptions.progress`: what hears how far a call is, on the task that makes it. `Client.Options.notices` hears the server's log lines, asked for with `Client.Options.log_level`, and notifications of its own.
 - `Client.listTools`, `Client.listPrompts`, `Client.listResources`, `Client.listTemplates` and `Client.listAll`, which walk every page: a cursor given twice, more pages than `Client.Limits.pages` or more bytes than `Client.Limits.listing` is `EndlessList`.

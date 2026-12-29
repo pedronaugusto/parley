@@ -21,6 +21,7 @@ const Validator = @import("Validator.zig");
 const Revision = @import("revision.zig").Revision;
 const Context = @import("context.zig").Context;
 const Sink = @import("context.zig").Sink;
+const Around = @import("around.zig").Around;
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -34,7 +35,7 @@ sealer: state.Sealer,
 /// Private: `"io.modelcontextprotocol/serverInfo":{...}`, written in every
 /// 2026-07-28 result's `_meta`.
 identity: []const u8,
-/// Private: the four lists and their generations.
+/// Private: what the server offers, and its lists' generations.
 lists: aegis.BlockingGuarded(Lists) = .init(.{}),
 /// Signaled, under `lists`, when the last call holding an entry of theirs
 /// ends: what a remove waiting on it wakes to.
@@ -70,6 +71,11 @@ pub const Options = struct {
     /// Serve the tasks extension (`io.modelcontextprotocol/tasks`): a tool
     /// call may run as a task the client polls. Null: not served.
     tasks: ?tasks.Options = null,
+    /// Steps around every request the server answers, the first outermost:
+    /// what times, records, refuses or changes requests. Those that open a
+    /// connection (`server/discover`, `initialize`, `ping`) pass none. Each
+    /// outlives the server.
+    middleware: []const *Middleware.Step = &.{},
     /// What checks, before a handler runs, the arguments of a tool whose
     /// input schema was given (`addDynamicTool`, or `ToolSpec.input_schema`
     /// stricter than the tool's type), and the content of an accepted
@@ -91,11 +97,7 @@ pub const Cache = struct {
     /// A read is about the user who made it unless said otherwise.
     read: Hint = .{ .scope = .private },
 
-    pub const Hint = struct {
-        /// Written in whole milliseconds, rounded down.
-        ttl: Io.Duration = .zero,
-        scope: types.CacheScope = .public,
-    };
+    pub const Hint = types.CacheHint;
 };
 
 pub const RequestState = struct {
@@ -141,8 +143,24 @@ pub const Offers = struct {
 /// A size in memory, as strand's limits give them.
 const Bytes = aegis.units.Bytes(usize);
 
-/// The four lists a server keeps.
-pub const List = enum { tools, resources, templates, prompts };
+/// A request, as a step around it sees it.
+pub const Asked = struct {
+    request: wire.Request,
+    /// Who asked, and what they can do.
+    context: *const Context,
+    /// Where the request's notifications go.
+    sink: Sink,
+};
+
+/// What a program puts around the requests a server answers
+/// (`Options.middleware`). A step sees each request once: a retry that
+/// carries input is a request of its own. `subscriptions/listen` returns
+/// when its stream ends.
+pub const Middleware = Around(Asked, HandleError!Reply);
+
+/// What a server keeps by name: the four lists clients see, and the methods
+/// of the program's own, which no list shows.
+pub const List = enum { tools, resources, templates, prompts, methods };
 
 /// The lists, each field named as its `List`.
 const Lists = struct {
@@ -150,6 +168,9 @@ const Lists = struct {
     resources: std.ArrayList(*registry.Resource) = .empty,
     templates: std.ArrayList(*registry.Template) = .empty,
     prompts: std.ArrayList(*registry.Prompt) = .empty,
+    methods: std.ArrayList(*registry.Method) = .empty,
+    /// The extensions declared, each name and settings on the server's gpa.
+    extensions: std.ArrayList(types.Extension) = .empty,
     /// Bumped when a list changes, so a cursor into an older list is
     /// refused rather than read against the new one.
     generations: std.EnumArray(List, u32) = .initFill(0),
@@ -159,7 +180,7 @@ const Lists = struct {
 /// with `@fieldParentPtr`.
 pub const Filter = struct {
     /// Whether the request may see and use the item of `list` named `name`
-    /// (a tool or prompt name, a resource URI or template). A list a filter
+    /// (a tool, prompt or method name, a resource URI or template). A list a filter
     /// shapes is private to its caller. A URI to read or to watch is asked
     /// about as what answers it: the resource, else the first template it
     /// matches; one that is neither, as a resource.
@@ -209,10 +230,14 @@ pub fn deinit(s: *Server, io: Io) void {
         freeNames(s.gpa, p.required);
         s.freeEntry(p);
     }
+    for (l.methods.items) |m| s.freeEntry(m);
+    for (l.extensions.items) |e| s.freeExtension(e);
     l.tools.deinit(s.gpa);
     l.resources.deinit(s.gpa);
     l.templates.deinit(s.gpa);
     l.prompts.deinit(s.gpa);
+    l.methods.deinit(s.gpa);
+    l.extensions.deinit(s.gpa);
     s.hub.deinit(s.gpa);
     s.gpa.free(s.identity);
     s.sealer.deinit();
@@ -366,7 +391,7 @@ fn addResourceWith(s: *Server, io: Io, spec: registry.ResourceSpec, handling: re
     errdefer s.gpa.free(uri);
     const listed = try registry.listResource(s.gpa, s.jsonLimits(), spec);
     errdefer s.gpa.free(listed);
-    resource.* = .{ .uri = uri, .listed = listed, .handling = handling };
+    resource.* = .{ .uri = uri, .listed = listed, .hidden = !spec.listed, .handling = handling };
     try s.insert(io, .resources, resource, uri);
 }
 
@@ -471,6 +496,71 @@ pub fn removePrompt(s: *Server, io: Io, name: []const u8, from: ?*const Call) Re
     return s.remove(io, .prompts, name, from);
 }
 
+/// Adds a method of the program's own, or of an extension's, whose params
+/// and result are `handler`'s types: `fn (*Call, Params) E!Out` or `fn
+/// (*Call) E!Out`. `Out` is a struct, `void`, or a `strand.json.Raw` that is
+/// an object; the server writes the rest of the result (`resultType`, the
+/// caching hint, its identity). A `resultType` the handler writes itself is
+/// kept.
+///
+/// A name of the protocol's is `Duplicate`, whether the server serves it or
+/// not. An error of the handler's own is answered as an internal error;
+/// `NotFound` as invalid params.
+pub fn addMethod(s: *Server, io: Io, spec: registry.MethodSpec, comptime handler: anytype) AddError!void {
+    return s.addMethodWith(io, spec, .{ .typed = registry.typedMethod(handler) });
+}
+
+/// Adds a method as `addMethod` does, whose handler is given `context` at
+/// every call. What `context` points to outlives the method, as
+/// `addToolFor`'s outlives its tool.
+pub fn addMethodFor(s: *Server, io: Io, spec: registry.MethodSpec, context: anytype, comptime handler: anytype) AddError!void {
+    const bound = try registry.boundMethod(s.gpa, handler, context);
+    errdefer bound.deinit(s.gpa);
+    return s.addMethodWith(io, spec, .{ .bound = bound });
+}
+
+/// Adds a method whose handler takes its params as JSON, and answers in it.
+pub fn addDynamicMethod(s: *Server, io: Io, spec: registry.MethodSpec, handler: *registry.MethodHandler) AddError!void {
+    return s.addMethodWith(io, spec, .{ .dynamic = handler });
+}
+
+fn addMethodWith(s: *Server, io: Io, spec: registry.MethodSpec, handling: registry.Handling(registry.MethodHandler)) AddError!void {
+    for (core_methods ++ session_methods) |taken| if (std.mem.eql(u8, spec.name, taken)) return error.Duplicate;
+    const method = try s.gpa.create(registry.Method);
+    errdefer s.gpa.destroy(method);
+    const name = try s.gpa.dupe(u8, spec.name);
+    errdefer s.gpa.free(name);
+    method.* = .{ .name = name, .cache = spec.cache, .handling = handling };
+    try s.insert(io, .methods, method, name);
+}
+
+/// Removes the method named `name`, as `removeTool` removes a tool.
+pub fn removeMethod(s: *Server, io: Io, name: []const u8, from: ?*const Call) RemoveError!bool {
+    return s.remove(io, .methods, name, from);
+}
+
+/// Declares an extension among the server's capabilities, before clients
+/// connect: one that did is not told. Its settings are one JSON object,
+/// else `InvalidSchema`. The tasks extension is `Options.tasks`'s to declare.
+pub fn addExtension(s: *Server, io: Io, extension: types.Extension) AddError!void {
+    if (std.mem.eql(u8, extension.name, tasks.extension)) return error.Duplicate;
+    try registry.checkObject(extension.settings.bytes, s.jsonLimits());
+    const name = try s.gpa.dupe(u8, extension.name);
+    errdefer s.gpa.free(name);
+    const settings = try s.gpa.dupe(u8, extension.settings.bytes);
+    errdefer s.gpa.free(settings);
+    var held = try s.lists.acquire(io);
+    defer held.deinit(io);
+    const extensions = &held.value().extensions;
+    for (extensions.items) |e| if (std.mem.eql(u8, e.name, name)) return error.Duplicate;
+    try extensions.append(s.gpa, .{ .name = name, .settings = .{ .bytes = settings } });
+}
+
+fn freeExtension(s: *Server, extension: types.Extension) void {
+    s.gpa.free(extension.name);
+    s.gpa.free(extension.settings.bytes);
+}
+
 /// Completes prompt and template arguments with `completer`, which
 /// outlives the server.
 pub fn setCompleter(s: *Server, completer: *Completer) void {
@@ -489,9 +579,9 @@ fn keyOf(entry: anytype) []const u8 {
     return entry.name;
 }
 
-/// Whether a list may name `entry`: every one but a tool added unlisted.
+/// Whether a list may name `entry`: every one but those added unlisted.
 fn isListed(entry: anytype) bool {
-    return if (@TypeOf(entry) == *registry.Tool) !entry.hidden else true;
+    return if (@hasField(@TypeOf(entry.*), "hidden")) !entry.hidden else true;
 }
 
 fn insert(s: *Server, io: Io, comptime which: List, entry: anytype, key: []const u8) AddError!void {
@@ -506,7 +596,12 @@ fn insert(s: *Server, io: Io, comptime which: List, entry: anytype, key: []const
         try items.append(s.gpa, entry);
         l.generations.getPtr(which).* +%= 1;
     }
-    if (listed) s.hub.listChanged(io, changeOf(which));
+    if (listed) s.tellChanged(io, which);
+}
+
+/// Tells the streams that asked that a list clients see changed.
+fn tellChanged(s: *Server, io: Io, which: List) void {
+    s.hub.listChanged(io, changeOf(which) orelse return);
 }
 
 fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*const Call) RemoveError!bool {
@@ -540,7 +635,7 @@ fn remove(s: *Server, io: Io, comptime which: List, key: []const u8, from: ?*con
     };
     const entry = unlinked.entry;
     // Told now, not once the last call ends: the lists are without it.
-    if (listed) s.hub.listChanged(io, changeOf(which));
+    if (listed) s.tellChanged(io, which);
     var failed: ?RemoveError = null;
     switch (unlinked.calls) {
         .none => {},
@@ -595,11 +690,13 @@ fn letGo(s: *Server, io: Io, comptime which: List, entry: anytype) void {
     if (orphaned) s.destroyEntry(which, entry);
 }
 
-fn changeOf(which: List) subscriptions.Kind {
+/// What clients are told when `which` changes: nothing of the methods.
+fn changeOf(which: List) ?subscriptions.Kind {
     return switch (which) {
         .tools => .tools,
         .prompts => .prompts,
         .resources, .templates => .resources,
+        .methods => null,
     };
 }
 
@@ -719,6 +816,7 @@ pub const Content = struct {
                 } else try r.field("content", t.result.content);
                 if (t.result.structured) |value| try r.field("structuredContent", value);
                 if (t.result.is_error) try r.field("isError", true);
+                if (t.result.meta) |given| r.meta = given.bytes;
                 if (t.identify) try r.end(s, null, false) else try r.endPlain();
             },
             .resource => |x| {
@@ -875,8 +973,27 @@ fn failure(code: wire.Code, message: []const u8) Reply {
 }
 
 /// Answers `request` in `context`. The session layer calls it for a request
-/// under an earlier revision, with the context its handshake gave.
+/// under an earlier revision, with the context its handshake gave. The
+/// steps of `Options.middleware` are around it.
 pub fn handle(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) HandleError!Reply {
+    if (s.options.middleware.len == 0 or std.mem.eql(u8, request.method, "server/discover")) return s.respond(io, arena, request, context, sink);
+    var innermost: Innermost = .{ .server = s };
+    const steps: Middleware.Next = .{ .rest = s.options.middleware, .last = &innermost.last };
+    return steps.run(io, arena, .{ .request = request, .context = context, .sink = sink });
+}
+
+/// What the last step goes on to: the server's own answer.
+const Innermost = struct {
+    last: Middleware.Last = .{ .runFn = run },
+    server: *Server,
+
+    fn run(last: *Middleware.Last, io: Io, arena: Allocator, asked: Asked) HandleError!Reply {
+        const i: *Innermost = @alignCast(@fieldParentPtr("last", last));
+        return i.server.respond(io, arena, asked.request, asked.context, asked.sink);
+    }
+};
+
+fn respond(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) HandleError!Reply {
     return s.route(io, arena, request, context, sink) catch |err| switch (err) {
         error.TooLong => failure(.internal_error, too_long),
         error.NotJson => failure(.internal_error, not_json),
@@ -884,15 +1001,20 @@ pub fn handle(s: *Server, io: Io, arena: Allocator, request: wire.Request, conte
     };
 }
 
+/// The protocol's methods the core answers, as `route` numbers them.
+const core_methods = [_][]const u8{
+    "server/discover", "tools/list",   "tools/call",   "resources/list",      "resources/templates/list",
+    "resources/read",  "prompts/list", "prompts/get",  "completion/complete", "subscriptions/listen",
+    "tasks/get",       "tasks/update", "tasks/cancel",
+};
+
+/// Those a session answers itself (`compat.Session`).
+const session_methods = [_][]const u8{ "initialize", "ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe" };
+
 fn route(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
-    const methods = [_][]const u8{
-        "server/discover", "tools/list",   "tools/call",   "resources/list",      "resources/templates/list",
-        "resources/read",  "prompts/list", "prompts/get",  "completion/complete", "subscriptions/listen",
-        "tasks/get",       "tasks/update", "tasks/cancel",
-    };
-    const index = for (methods, 0..) |name, i| {
+    const index = for (core_methods, 0..) |name, i| {
         if (std.mem.eql(u8, request.method, name)) break i;
-    } else return failure(.method_not_found, "Method not found");
+    } else return s.callMethod(io, arena, request, context, sink);
     return switch (index) {
         0 => s.discover(io, arena, context),
         1 => s.listPage(io, arena, .tools, request.params, context),
@@ -931,6 +1053,10 @@ const Result = struct {
     members: bool = false,
     /// Whether an array is open (`open`), and whether it has an item.
     items: bool = false,
+    /// The `_meta` the handler gave, one JSON object.
+    meta: ?[]const u8 = null,
+    /// Whether the handler's own members say what kind of result it is.
+    kinded: bool = false,
 
     fn begin(s: *const Server, arena: Allocator, revision: Revision) Result {
         return .{ .made = .init(arena), .target = null, .revision = revision, .limits = s.jsonLimits(), .gpa = arena };
@@ -983,37 +1109,82 @@ const Result = struct {
         if (!r.opened) {
             r.opened = true;
             try r.w().writeByte('{');
-            if (r.revision.stateless()) try r.w().writeAll("\"resultType\":\"complete\"");
-            r.members = r.revision.stateless();
+            if (r.saysKind()) try r.w().writeAll("\"resultType\":\"complete\"");
+            r.members = r.saysKind();
         }
         if (r.members) try r.w().writeByte(',');
         r.members = true;
     }
 
+    fn saysKind(r: *const Result) bool {
+        return r.revision.stateless() and !r.kinded;
+    }
+
+    /// Writes the members of `object`, a handler's own result, but its
+    /// `_meta`, kept to be written with the server's, and, `hinted`, those
+    /// the caching hint says.
+    fn splice(r: *Result, object: []const u8, hinted: bool) BuildError!void {
+        r.kinded = has(object, "resultType", r.limits);
+        var members: strand.json.Members = undefined;
+        members.init(object, .{ .limits = r.limits });
+        while (members.next() catch return error.NotJson) |m| {
+            if (m.is("_meta")) {
+                r.meta = m.value;
+                continue;
+            }
+            if (hinted and (m.is("ttlMs") or m.is("cacheScope"))) continue;
+            r.separate() catch return error.OutOfMemory;
+            r.w().writeAll(object[m.start..m.valueEnd()]) catch return error.OutOfMemory;
+        }
+        _ = members.finish() catch return error.NotJson;
+    }
+
     /// Ends the object as it is: a result inside another.
     fn endPlain(r: *Result) BuildError!void {
+        return r.finish(null);
+    }
+
+    /// Ends the object, with the `_meta` its handler gave beside `identity`.
+    fn finish(r: *Result, identity: ?[]const u8) BuildError!void {
+        if (identity != null or r.meta != null) {
+            r.separate() catch return error.OutOfMemory;
+            r.w().writeAll("\"_meta\":{") catch return error.OutOfMemory;
+            if (identity) |member| r.w().writeAll(member) catch return error.OutOfMemory;
+            if (r.meta) |object| try r.others(object, identity != null);
+            r.w().writeByte('}') catch return error.OutOfMemory;
+        }
         if (!r.opened) {
             r.opened = true;
             r.w().writeByte('{') catch return error.OutOfMemory;
-            if (r.revision.stateless()) r.w().writeAll("\"resultType\":\"complete\"") catch return error.OutOfMemory;
+            if (r.saysKind()) r.w().writeAll("\"resultType\":\"complete\"") catch return error.OutOfMemory;
         }
         r.w().writeByte('}') catch return error.OutOfMemory;
+    }
+
+    /// The members of `object`, a handler's `_meta`, but the identity, which
+    /// is the server's to say; after a member already written, or not.
+    fn others(r: *Result, object: []const u8, after: bool) BuildError!void {
+        var written = after;
+        var members: strand.json.Members = undefined;
+        members.init(object, .{ .limits = r.limits });
+        while (members.next() catch return error.NotJson) |m| {
+            if (m.is(meta.server_info)) continue;
+            if (written) r.w().writeByte(',') catch return error.OutOfMemory;
+            written = true;
+            r.w().writeAll(object[m.start..m.valueEnd()]) catch return error.OutOfMemory;
+        }
+        _ = members.finish() catch return error.NotJson;
     }
 
     /// Ends the object: caching hints when `hint` is given (2026-07-28),
     /// the server's identity when it names itself.
     fn end(r: *Result, s: *const Server, hint: ?Cache.Hint, private: bool) BuildError!void {
-        if (r.revision.stateless()) {
-            if (hint) |h| {
-                try r.field("ttlMs", types.milliseconds(h.ttl, .down));
-                try r.field("cacheScope", if (private) types.CacheScope.private else h.scope);
-            }
-            if (s.options.identify) {
-                r.separate() catch return error.OutOfMemory;
-                r.w().print("\"_meta\":{{{s}}}", .{s.identity}) catch return error.OutOfMemory;
-            }
+        if (!r.revision.stateless()) return r.finish(null);
+        if (hint) |h| {
+            try r.field("ttlMs", types.milliseconds(h.ttl, .down));
+            try r.field("cacheScope", if (private) types.CacheScope.private else h.scope);
         }
-        try r.endPlain();
+        return r.finish(if (s.options.identify) s.identity else null);
     }
 
     /// The object made whole (`begin`), ended: past the message limit, refused.
@@ -1024,8 +1195,8 @@ const Result = struct {
     }
 };
 
-/// The extension objects `server/discover` names (2026-07-28).
-const extensions_json = "{\"" ++ tasks.extension ++ "\":{}}";
+/// The extensions the server serves itself, under 2026-07-28 alone.
+const served_extensions = [_]types.Extension{.{ .name = tasks.extension }};
 
 /// What the server offers, by what `l` holds now.
 fn capabilities(s: *const Server, l: *const Lists) types.ServerCapabilities {
@@ -1043,11 +1214,22 @@ fn capabilities(s: *const Server, l: *const Lists) types.ServerCapabilities {
     };
 }
 
-/// The server's capabilities as `initialize` and `server/discover` write them.
+/// The server's capabilities as `initialize` writes them.
 pub fn capabilitiesJson(s: *Server, io: Io, arena: Allocator) HandleError![]const u8 {
     var out: Writer.Allocating = .init(arena);
-    strand.json.write(&out.writer, try s.capabilitiesNow(io), types.writeOptions(s.jsonLimits())) catch return error.OutOfMemory;
+    strand.json.write(&out.writer, try s.declared(io, arena, &.{}), types.writeOptions(s.jsonLimits())) catch return error.OutOfMemory;
     return out.written();
+}
+
+/// What the server offers now, with the extensions it declares: `served` and
+/// the program's.
+fn declared(s: *Server, io: Io, arena: Allocator, served: []const types.Extension) (Allocator.Error || Io.Cancelable)!types.ServerCapabilities {
+    var held = try s.lists.acquire(io);
+    defer held.deinit(io);
+    const l = held.value();
+    var caps = s.capabilities(l);
+    caps.extensions = try types.extensionsObject(arena, &.{ served, l.extensions.items });
+    return caps;
 }
 
 /// What the server offers now.
@@ -1065,9 +1247,7 @@ fn discover(s: *Server, io: Io, arena: Allocator, context: *const Context) Build
         break :blk names;
     };
     try r.field("supportedVersions", versions);
-    var caps = try s.capabilitiesNow(io);
-    if (s.options.tasks != null) caps.extensions = .{ .bytes = extensions_json };
-    try r.field("capabilities", caps);
+    try r.field("capabilities", try s.declared(io, arena, if (s.options.tasks != null) &served_extensions else &.{}));
     if (s.options.instructions) |text| try r.field("instructions", text);
     try r.end(s, s.options.cache.discover, false);
     return .{ .result = try r.body() };
@@ -1129,6 +1309,7 @@ fn listPage(s: *Server, io: Io, arena: Allocator, comptime which: List, params: 
         .resources => .{ "resources", s.options.cache.resources },
         .templates => .{ "resourceTemplates", s.options.cache.templates },
         .prompts => .{ "prompts", s.options.cache.prompts },
+        .methods => comptime unreachable, // unreachable: no list shows the methods
     };
     var r: Result = .begin(s, arena, context.revision);
     r.separate() catch return error.OutOfMemory;
@@ -1984,6 +2165,74 @@ fn getPrompt(s: *Server, io: Io, arena: Allocator, request: wire.Request, contex
     if (result.description) |d| try out.field("description", d);
     try out.field("messages", result.messages);
     try out.end(s, null, false);
+    return .{ .result = try out.body() };
+}
+
+/// The params of a method of the program's own: what is its handler's, and
+/// what a retry carried.
+const Parted = struct {
+    own: []const u8,
+    responses: ?Raw = null,
+    state: ?[]const u8 = null,
+};
+
+/// `params` parted, or null where they are not what a request carries.
+fn part(s: *const Server, arena: Allocator, params: ?[]const u8) Allocator.Error!?Parted {
+    const object = params orelse return .{ .own = "{}" };
+    var parted: Parted = .{ .own = "" };
+    var out: Writer.Allocating = try .initCapacity(arena, object.len);
+    const w = &out.writer;
+    w.writeByte('{') catch return error.OutOfMemory;
+    var first = true;
+    var members: strand.json.Members = undefined;
+    members.init(object, .{ .limits = s.jsonLimits() });
+    while (members.next() catch return null) |m| {
+        if (m.is("_meta")) continue;
+        if (m.is("inputResponses")) {
+            parted.responses = .{ .bytes = m.value };
+            continue;
+        }
+        if (m.is("requestState")) {
+            parted.state = strand.json.parseLeaky([]const u8, arena, m.value, types.readOptions(s.jsonLimits())) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
+            continue;
+        }
+        if (!first) w.writeByte(',') catch return error.OutOfMemory;
+        first = false;
+        w.writeAll(object[m.start..m.valueEnd()]) catch return error.OutOfMemory;
+    }
+    w.writeByte('}') catch return error.OutOfMemory;
+    parted.own = out.written();
+    return parted;
+}
+
+/// A method the protocol does not have: the program's own, if it added it.
+fn callMethod(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
+    const method = found: {
+        var held = s.lists.acquire(io) catch return error.Canceled;
+        defer held.deinit(io);
+        for (held.value().methods.items) |item| if (std.mem.eql(u8, item.name, request.method)) {
+            // Held past the lock: removing the method waits for this call.
+            item.use.calls += 1;
+            break :found item;
+        };
+        break :found null;
+    } orelse return failure(.method_not_found, "Method not found");
+    defer s.letGo(io, .methods, method);
+    if (!s.admitted(context, .methods, request.method)) return failure(.method_not_found, "Method not found");
+    const parted = try s.part(arena, request.params) orelse return failure(.invalid_params, "params are not what the schema says");
+    const named: Named = .{ .method = request.method, .subject = "", .arguments = parted.own };
+    const r = switch (try s.round(io, arena, context, named, parted.responses, parted.state)) {
+        .ok => |r| r,
+        .refused => |reply| return reply,
+    };
+    var call = s.newCall(io, arena, request, context, sink, r);
+    const result = method.handling.handler().call(&call, parted.own) catch |err| return s.outcome(io, arena, &call, err, named);
+    var out: Result = .begin(s, arena, context.revision);
+    try out.splice(result.bytes, method.cache != null and context.revision.stateless());
+    try out.end(s, method.cache, s.options.filter != null);
     return .{ .result = try out.body() };
 }
 

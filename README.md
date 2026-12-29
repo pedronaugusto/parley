@@ -155,6 +155,37 @@ siblings, called from outside any call, return once nothing runs the handler,
 so the state may be freed then. A tool added with `.listed = false` is called
 by its name and is in no list.
 
+A method MCP does not have is added as a tool is, with
+`addMethod(io, .{ .name = "com.example/nearest" }, nearest)`, and a client sends
+it with `client.request`. `addExtension` declares an extension with its
+settings, and `call.notify` sends a notification of the program's own.
+`Options.middleware` puts steps around every request, and a client's option of
+the same name around every call it makes:
+
+<!-- BEGIN GENERATED zig build docs -- method -->
+```zig
+const parley = @import("parley");
+
+/// A method of the program's own: its params and its result are Zig types.
+fn nearest(_: *parley.Call, params: struct { latitude: f64, longitude: f64 }) error{}!struct { city: []const u8 } {
+    return .{ .city = if (params.latitude > 40) "Porto" else "Faro" };
+}
+
+/// A step around every request the server answers. It may look at the
+/// request, change it, answer without going on, or time what comes back.
+const Counted = struct {
+    step: parley.Server.Middleware.Step = .{ .stepFn = around },
+    requests: std.atomic.Value(u32) = .init(0),
+
+    fn around(step: *parley.Server.Middleware.Step, io: Io, arena: std.mem.Allocator, asked: parley.Server.Asked, next: parley.Server.Middleware.Next) parley.Server.HandleError!parley.Server.Reply {
+        const counted: *Counted = @alignCast(@fieldParentPtr("step", step));
+        _ = counted.requests.fetchAdd(1, .monotonic);
+        return next.run(io, arena, asked);
+    }
+};
+```
+<!-- END GENERATED -->
+
 Over stdio, as a client launches a server:
 
 <!-- BEGIN GENERATED zig build docs -- stdio -->

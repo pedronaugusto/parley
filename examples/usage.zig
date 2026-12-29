@@ -18,6 +18,7 @@ pub fn main(init: std.process.Init) !void {
     try inMemory(io, gpa, &server);
     try overHttp(io, gpa, &server);
     try overChanges(io, gpa);
+    try ownMethod(io, gpa);
     try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
 }
 
@@ -145,6 +146,47 @@ fn overChanges(io: Io, gpa: std.mem.Allocator) !void {
     }
     // --- README:changes ---
     std.debug.assert(tools.len == 2);
+}
+
+// --- README:method ---
+/// A method of the program's own: its params and its result are Zig types.
+fn nearest(_: *parley.Call, params: struct { latitude: f64, longitude: f64 }) error{}!struct { city: []const u8 } {
+    return .{ .city = if (params.latitude > 40) "Porto" else "Faro" };
+}
+
+/// A step around every request the server answers. It may look at the
+/// request, change it, answer without going on, or time what comes back.
+const Counted = struct {
+    step: parley.Server.Middleware.Step = .{ .stepFn = around },
+    requests: std.atomic.Value(u32) = .init(0),
+
+    fn around(step: *parley.Server.Middleware.Step, io: Io, arena: std.mem.Allocator, asked: parley.Server.Asked, next: parley.Server.Middleware.Next) parley.Server.HandleError!parley.Server.Reply {
+        const counted: *Counted = @alignCast(@fieldParentPtr("step", step));
+        _ = counted.requests.fetchAdd(1, .monotonic);
+        return next.run(io, arena, asked);
+    }
+};
+// --- README:method ---
+
+fn ownMethod(io: Io, gpa: std.mem.Allocator) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var counted: Counted = .{};
+    var server = try parley.Server.init(gpa, io, .{
+        .info = .{ .name = "weather", .version = "1.0.0" },
+        .validator = null,
+        .middleware = &.{&counted.step},
+    });
+    defer server.deinit(io);
+    try server.addMethod(io, .{ .name = "com.example/nearest" }, nearest);
+    const joined = try parley.Loopback.open(gpa, io, &server, .{
+        .client = .{ .info = .{ .name = "weather-app", .version = "1.0.0" }, .validator = null },
+    });
+    defer joined.close(io);
+    try joined.client.connect(io);
+    const found = try joined.client.request(io, arena.allocator(), "com.example/nearest", .{ .latitude = 41.1, .longitude = -8.6 }, .{});
+    std.debug.assert(std.mem.find(u8, found.bytes, "Porto") != null);
+    std.debug.assert(counted.requests.load(.monotonic) == 1);
 }
 
 fn overHttp(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {

@@ -213,6 +213,16 @@ pub fn log(call: *Call, level: types.LoggingLevel, logger: ?[]const u8, data: an
     try call.sink.send(call.io, out.written());
 }
 
+/// Sends a notification of the program's own about this request:
+/// `notifications/com.example/tick`, say. `params` is any value strand
+/// writes as an object. A client that does not know it passes over it; the
+/// protocol's own have calls of theirs (`progress`, `log`).
+pub fn notify(call: *Call, method: []const u8, params: anytype) Error!void {
+    var out: std.Io.Writer.Allocating = .init(call.arena);
+    writeNotification(&out.writer, types.valueOptions(call.arena, call.limits), method, params) catch |err| return unwritten(err);
+    try call.sink.send(call.io, out.written());
+}
+
 fn unwritten(err: anytype) Error {
     return switch (err) {
         error.OutOfMemory, error.WriteFailed => error.OutOfMemory,

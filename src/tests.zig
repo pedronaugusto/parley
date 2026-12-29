@@ -14,6 +14,7 @@ test {
     _ = @import("template.zig");
     _ = @import("loopback_test.zig");
     _ = @import("client_calls_test.zig");
+    _ = @import("methods_test.zig");
     _ = @import("notice.zig");
     _ = @import("around.zig");
     _ = @import("Cache.zig");
