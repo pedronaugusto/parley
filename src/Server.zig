@@ -265,6 +265,9 @@ pub fn close(s: *Server, io: Io) void {
 // Registration. Each change to a list is a list change: the streams that
 // asked are told.
 
+/// `InvalidSchema`: a schema or a `_meta` given is not one JSON object, a
+/// schema has a mark its revision does not allow, or a name or text cannot
+/// be written as JSON.
 /// `TasksNotServed`: a tool whose calls may run as tasks, on a server that
 /// does not serve the tasks extension.
 pub const AddError = Allocator.Error || Io.Cancelable || error{ Duplicate, InvalidSchema, TasksNotServed };

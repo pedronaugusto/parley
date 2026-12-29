@@ -349,6 +349,23 @@ fn withoutMemory(gpa: std.mem.Allocator) !void {
     try testing.expectEqualStrings("{\"resultType\":\"complete\",\"sum\":3}", try answered(reply, arena.allocator()));
 }
 
+fn promptNothing(_: *Call, _: struct {}) error{}![]const u8 {
+    return "";
+}
+
+test "a `_meta` that is no object is refused with the entry it is given for" {
+    const io = testing.io;
+    var s = try newServer(testing.allocator, io);
+    defer s.deinit(io);
+    var reader: parley.ReadHandler = .{ .readFn = readNote };
+    for ([_][]const u8{ "", "[]", "null", "\"a\"", "{} {}", "{\"a\":}" }) |bytes| {
+        try expect.failure(error.InvalidSchema, s.addTool(io, .{ .name = "t", .meta = bytes }, measured));
+        try expect.failure(error.InvalidSchema, s.addResource(io, .{ .uri = "test://r", .name = "r", .meta = bytes }, &reader));
+        try expect.failure(error.InvalidSchema, s.addTemplate(io, .{ .uri_template = "test://{r}", .name = "r", .meta = bytes }, &reader));
+        try expect.failure(error.InvalidSchema, s.addPrompt(io, .{ .name = "p", .meta = bytes }, promptNothing));
+    }
+}
+
 test "a server without memory for a method or an extension fails as that, and leaks none" {
     try testing.checkAllAllocationFailures(testing.allocator, withoutMemory, .{});
 }

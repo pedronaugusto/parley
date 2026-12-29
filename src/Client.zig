@@ -146,9 +146,11 @@ pub const Limits = struct {
 };
 
 /// What hears what a server says that belongs to no call. Each is called on
-/// the task that reads the server, which reads nothing more until it
-/// returns: it takes what it needs and returns soon, and sends the server
-/// no request. What it is given is good until it returns. Their owner
+/// a task that reads the server, which reads nothing more until it returns:
+/// it takes what it needs and returns soon, and sends the server no request.
+/// Over stdio that is one task. Over HTTP each request's answer is read on
+/// the task that makes the request, so several may call at once.
+/// What it is given is good until it returns. Their owner
 /// embeds them and recovers itself with `@fieldParentPtr`.
 pub const Notices = struct {
     /// A line of the server's log (`Options.log_level`).
@@ -595,21 +597,23 @@ pub fn extension(c: *const Client, name: []const u8) ?Raw {
 }
 
 /// The transport's stream for what belongs to no request is over: the
-/// session's subscriptions end with it. A transport calls it, from the task
-/// that read the stream.
+/// session's subscriptions end with it. A transport calls it from the task
+/// that read the stream, as the last it does with the client, or from
+/// `Transport.VTable.opened` where the stream is over by then.
 pub fn disconnected(c: *Client, io: Io) void {
     c.hub.close(io);
 }
 
 /// A notification of the server's that belongs to no request. A transport
-/// calls it on the task that reads the server; one whose params are not what
-/// the schema says is passed over.
+/// calls it on a task that reads the server; several may at once, until the
+/// transport is closed. One whose params are not what the schema says is
+/// passed over.
 pub fn hear(c: *Client, io: Io, arena: Allocator, n: wire.Notification) Allocator.Error!void {
     c.heard(io, n, try notice.read(arena, n, c.jsonLimits()) orelse return);
 }
 
 /// `hear` for one read already, `said`, once the request it is of has heard
-/// it.
+/// it, on the same tasks.
 pub fn heard(c: *Client, io: Io, n: wire.Notification, said: notice.Notice) void {
     if (c.cache) |*cache| cache.hear(io, said.what);
     switch (said.what) {
@@ -1485,8 +1489,10 @@ pub fn forget(c: *Client, io: Io) void {
 /// Under 2026-07-28 it is a request of its own, held open by a task;
 /// several stand beside each other. In a session the server says on the
 /// session's own stream what it says to everyone, and a watched resource is
-/// asked for by itself; one with no such stream (HTTP without the GET) gives
-/// a subscription that is over at once.
+/// asked for by itself: where the server refuses one, the call fails and
+/// watches none. A session with no such stream (HTTP without the GET), or
+/// whose stream has ended, gives a subscription that is over at once:
+/// `connect` opens a new one.
 pub fn subscribe(c: *Client, io: Io, arena: Allocator, filter: types.SubscriptionFilter, options: CallOptions) CallError!*Subscription {
     const s = try Subscription.create(c.gpa, io, filter);
     errdefer s.destroy();

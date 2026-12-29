@@ -465,7 +465,7 @@ pub fn listTool(gpa: Allocator, limits: strand.core.Limits, spec: ToolSpec, inpu
         .outputSchema = if (output_schema) |s| .{ .bytes = s } else null,
         .annotations = spec.annotations,
         .icons = spec.icons,
-        ._meta = if (spec.meta) |m| .{ .bytes = m } else null,
+        ._meta = try objectOf(spec.meta, limits),
     });
 }
 
@@ -479,7 +479,7 @@ pub fn listResource(gpa: Allocator, limits: strand.core.Limits, spec: ResourceSp
         .annotations = spec.annotations,
         .size = spec.size,
         .icons = spec.icons,
-        .meta = if (spec.meta) |m| .{ .bytes = m } else null,
+        .meta = try objectOf(spec.meta, limits),
     });
 }
 
@@ -492,7 +492,7 @@ pub fn listTemplate(gpa: Allocator, limits: strand.core.Limits, spec: TemplateSp
         .mime_type = spec.mime_type,
         .annotations = spec.annotations,
         .icons = spec.icons,
-        .meta = if (spec.meta) |m| .{ .bytes = m } else null,
+        .meta = try objectOf(spec.meta, limits),
     });
 }
 
@@ -503,7 +503,7 @@ pub fn listPrompt(gpa: Allocator, limits: strand.core.Limits, spec: PromptSpec, 
         .description = spec.description,
         .arguments = if (arguments.len == 0) null else arguments,
         .icons = spec.icons,
-        .meta = if (spec.meta) |m| .{ .bytes = m } else null,
+        .meta = try objectOf(spec.meta, limits),
     });
 }
 
@@ -512,13 +512,21 @@ fn encode(gpa: Allocator, limits: strand.core.Limits, value: anytype) (Allocator
     defer out.deinit();
     strand.json.write(&out.writer, value, types.valueOptions(gpa, limits)) catch |err| return switch (err) {
         error.WriteFailed, error.OutOfMemory => error.OutOfMemory,
-        // A `_meta` or schema given that is not JSON.
+        // Text that is not UTF-8, or an entry past the server's limits.
         else => error.InvalidSchema,
     };
     return out.toOwnedSlice();
 }
 
-/// A schema, or an extension's settings, given as JSON must be one object.
+/// A `_meta` given, as it is written.
+fn objectOf(given: ?[]const u8, limits: strand.core.Limits) error{InvalidSchema}!?Raw {
+    const bytes = given orelse return null;
+    try checkObject(bytes, limits);
+    return .{ .bytes = bytes };
+}
+
+/// A schema, a `_meta`, or an extension's settings, given as JSON must be
+/// one object.
 pub fn checkObject(bytes: []const u8, limits: strand.core.Limits) error{InvalidSchema}!void {
     var members: strand.json.Members = undefined;
     members.init(bytes, .{ .limits = limits });
