@@ -40,6 +40,19 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   notifications and `resources/subscribe` are listeners on it. Pending changes coalesce (a flag per kind, a
   bounded set of URIs per listener), which is correct because each one means "fetch again", and a slow reader
   costs no queue.
+- **One way in for what a server says unasked.** A transport hands every notification to the client, which reads
+  it once (`notice`) and tells the one it names: the request its progress token is of, the subscription its id is
+  of, else the client. Nothing queues on the way: progress keeps the newest report, a change is a flag, a log line
+  is handed over as it is read.
+- **A subscription is one object in both eras.** `Client.subscribe` keeps the same listener a server's streams
+  are made of (`subscriptions.Listener`: a flag per list, a bit per watched name). Under 2026-07-28 the stream of
+  a `subscriptions/listen` marks it; in a session the session's own notifications do, after `resources/subscribe`.
+- **One form around a request, on both sides** (`Around`): a list of steps, each given what comes after it.
+  `Server.Middleware` and `Client.Middleware` are that form over a server's request and a client's.
+  Without steps the call goes straight on, and nothing is made for them.
+- **Extensions stand on what any program can use.** A method of a program's own (`Server.addMethod`,
+  `Client.request`), a declared extension (`Server.addExtension`, `Client.Options.extensions`) and paging
+  (`Client.listAll`) are public, and `parley.skills` and `parley.apps` are written on them alone.
 - **Authorization is clearance's.** parley holds MCP's binding (which resource, which scopes, the probe) over
   clearance's OAuth client; a server is a resource server with a verifier the caller supplies.
 - **Every limit is finite**, an aegis quantity in `Options`, raised explicitly: one message limit that bounds
@@ -194,6 +207,67 @@ is taken, its requests in one answered together as one array, and the client
 sends no batch of its own; the client never speaks HTTP+SSE. A tool call a server runs as a task
 is polled to its end, its input given as it asks, and returned as if answered
 at once (`Options.tasks`).
+
+**What a call may carry.** Each of the client's calls takes `CallOptions`: where a failure's details go, a time of
+its own, `_meta` members of the caller's (a trace context), and what hears its progress. The members the protocol
+gives a request are the client's to write; a caller's `_meta` that names one is refused and nothing is sent.
+Progress is reported on the task that made the call, while it waits, so what hears it lives no longer than the
+call: a transport that reads on a task of its own keeps the newest report for it. A report that does not pass the
+one before it is left out. Log lines name no request on stdio, so they go to the client (`Options.notices`), asked
+for at one level (`Options.log_level`: in each request's `_meta`, or `logging/setLevel` in a session).
+
+**Lists.** `listTools` and its siblings walk every page and return one slice. A cursor is the server's text and
+is never read; an empty one is a cursor. The walk ends whatever the server does: a cursor given twice, more pages
+than `Limits.pages` or more bytes than `Limits.listing` is `EndlessList`. A cursor the server refuses means the
+list changed: the walk starts again from the first page, its pages still counted. `list` stays one page as it came,
+for a program that pages itself.
+
+**Changes, at the client.** `Client.subscribe` returns once the server says what it will send, and `next` waits
+for what changed since it was last asked: which lists, which watched resources. Changes that pile up are told
+once. A server that sends a kind not asked for, or anything before its acknowledgment, is passed over. The end is
+certain: the server's answer or its `notifications/cancelled`, the transport's stream ending, or `unsubscribe`,
+after each of which `next` gives what was pending and then null; parley opens no stream again by itself, since
+what changed between is not known. Where a session's stream is HTTP's GET, the transport is closed before the
+client is freed: its task tells the client.
+
+**Answers a client may keep.** Nothing is kept unless `Options.cache` gives it room. Then a 2026-07-28 answer that
+says how long it is fresh (`ttlMs`) is kept that long (`Cache.Limits.longest` at most), by its method and params,
+for this client alone, so a private one is never shared. A notification of a change drops what it names, a
+resource's update what lies under it too; an answer asked for before a drop is not kept after it; one that took
+rounds of input is never kept. The least recently used goes first when the room is full.
+
+**Around a request.** A server's steps see every request the core answers, in both eras, with its context and
+where its notifications go; a client's see each call a program makes, once, whatever rounds and polls it takes,
+the kept answers behind them. What opens a connection (`server/discover`, `initialize`, `ping`) passes none. A step
+may answer without going on, change what it hands on, or look at what comes back. `subscriptions/listen` returns
+to a server's steps when its stream ends.
+
+**Methods and extensions of a program's own.** `Server.addMethod` serves a method parley does not have, typed as a
+tool is; the protocol's own names cannot be taken. The handler gets its params without what is the protocol's
+(`_meta`, a retry's answers and state), may ask for input as any handler may, and its result is written with
+`resultType`, the method's caching hint and the server's identity. A `Filter` is asked about it as about a tool.
+`Client.request` sends any method. What each side declares is an identifier and one JSON object of settings, read
+back with `extension`.
+
+**Template variables.** Matching a template finds what each expression stands for in the same pass, and a read
+sees them with `Call.variable`. A `{name}` value is percent-decoded; a `{+name}` or `{#name}` one stays as written,
+since its expansion does not say which escapes are its own. A decoded value may hold a `/` or `..`: it is a
+client's text, to be checked before it names a file.
+
+**Both sides in one process.** `Loopback` joins a client to a server the program holds, by two byte streams in
+memory with stdio's own two ends on them. Messages are encoded, bounded, canceled and answered as over any stdio
+stream: a shortcut around the encoding would be a transport nobody ships, tested in place of the one they do.
+
+**Apps** (`io.modelcontextprotocol/ui`, revision 2026-01-26, stable). `parley.apps` has the data that crosses MCP:
+the `ui://` resource with its `text/html;profile=mcp-app` type, what it asks for (`_meta.ui`), a tool's link to it and
+who may call the tool, and the content security policy a host builds from it, the closed one where nothing is
+asked for. The bridge between a host and its frame is `postMessage` in a browser, which parley does not run.
+
+**Skills** (`io.modelcontextprotocol/skills`, revision beta, named so in `skills.revision`). `parley.skills.Shelf` serves
+skills as resources with a manifest that names every file by its size and SHA-256, one page never splitting a
+skill, and directories read where asked for. The client lists them, and reads a file only through its manifest:
+one the manifest does not name, or whose bytes are not what it says, is refused. The wire identifiers are the
+specifications' own and carry no version, so the revision built is a constant beside them.
 
 **Authorization.** `parley.oauth.Authorizer` is a client's side, given to
 the HTTP transport as its `authorization`. The first request goes without a
