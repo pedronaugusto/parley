@@ -315,8 +315,10 @@ call. `known` gives what `connect` learned, to be stored, and `connectKnown`
 starts from it with nothing sent.
 
 Two extensions of the protocol are here. `parley.skills` is the Skills
-extension (`io.modelcontextprotocol/skills`), whose specification is a beta;
-`skills.revision` names what this version of parley speaks. On the server:
+extension (`io.modelcontextprotocol/skills`). Its specification is a beta, and
+`parley.skills` changes as it does: a version of parley may change these names
+where the specification moves, and `skills.revision` says which one it speaks.
+On the server:
 
 <!-- BEGIN GENERATED zig build docs -- skills -->
 ```zig

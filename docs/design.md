@@ -227,14 +227,31 @@ for what changed since it was last asked: which lists, which watched resources. 
 once. A server that sends a kind not asked for, or anything before its acknowledgment, is passed over. The end is
 certain: the server's answer or its `notifications/cancelled`, the transport's stream ending, or `unsubscribe`,
 after each of which `next` gives what was pending and then null; parley opens no stream again by itself, since
-what changed between is not known. Where a session's stream is HTTP's GET, the transport is closed before the
-client is freed: its task tells the client.
+what changed between is not known. A `subscriptions/listen` has no time limit of parley's: it is as long as its
+subscription. Over HTTP the reads are the `uplink.Client`'s, so an `activity` timeout set there ends a stream
+quieter than that, and the subscription says it was `lost`.
+
+**Which task calls the client.** What a transport calls of a client, and from where:
+
+| Call | From | Until |
+|---|---|---|
+| `Client.heard` | stdio's reading task; over HTTP the task of the request whose answer is read (`Exchange.inbound`) | the request is over, or the channel's `deinit` |
+| `Client.hear` | the task that reads an HTTP session's GET stream | that stream ends, or `http.Transport.close` |
+| `Client.disconnected` | the same reading task, as its last act; `connect`'s, where the output had ended by then | |
+| `stdio.Channel.deinit`, `http.Transport.close` | the owner, every call returned and every subscription ended | the reading task has ended |
+| `Client.deinit` | the owner, after that | |
+
+`hear`, `heard` and `disconnected` may run at once with each other and with any call: what they touch (the
+subscriptions, the kept answers) is behind locks, and a program's `Notices` are called outside them. `deinit` takes
+no lock: nothing may be left to call the client, which is why the transport is closed first.
 
 **Answers a client may keep.** Nothing is kept unless `Options.cache` gives it room. Then a 2026-07-28 answer that
 says how long it is fresh (`ttlMs`) is kept that long (`Cache.Limits.longest` at most), by its method and params,
 for this client alone, so a private one is never shared. A notification of a change drops what it names, a
 resource's update what lies under it too; an answer asked for before a drop is not kept after it; one that took
-rounds of input is never kept. The least recently used goes first when the room is full.
+rounds of input is never kept. An answer is of what was asked: a call with `_meta` members of the caller's is
+neither answered from what is kept nor kept, but for a trace context, which no answer depends on. New credentials
+over HTTP may be another user's, so what the old ones were answered is let go. The least recently used goes first when the room is full.
 
 **Around a request.** A server's steps see every request the core answers, in both eras, with its context and
 where its notifications go; a client's see each call a program makes, once, whatever rounds and polls it takes,
@@ -269,6 +286,29 @@ skill, and directories read where asked for. The client lists them, and reads a 
 one the manifest does not name, or whose bytes are not what it says, is refused. A skill made as it is read
 ("dynamic") is a client's to read, held to its frontmatter alone; a shelf, whose files are fixed, serves none. The wire identifiers are the
 specifications' own and carry no version, so the revision built is a constant beside them.
+
+The specification is a beta. `parley.skills` follows it and may change where it does, so nothing else of parley
+is built on it, and its types are its own.
+
+A skill's URI and a file's name one place: no empty segment, `.` or `..`, and no slash, backslash or control
+character once decoded. A server's entry that says otherwise is no skill, so a host that writes files where their
+URIs say stays in the skill's directory. When a file is not what its entry says, the entries kept are let go with
+it: the server may have changed both.
+
+**Where this differs from the SDKs of TypeScript, Python and Rust.**
+
+- A call has one time limit, `CallOptions.timeout`. TypeScript's can start again with each progress report
+  (`resetTimeoutOnProgress`), under a second limit. Here a caller gives a long call the time it may take, and
+  cancels its task to end it sooner: one limit, which no server can move.
+- A change is heard by waiting (`Subscription.next`), not in a callback on the reading task: the program fetches
+  the list again on a task of its own, where it may call the server.
+- Log lines and notifications of a program's own are heard in callbacks (`Notices`), as in all three: there is
+  nothing to fetch, and no line waits in a queue.
+- The walk of every page has limits of the client's; a server that names page after page does not hold it.
+- `Loopback` writes and reads every message as stdio does, where an in-memory transport may hand over its objects.
+- An HTTP session's GET stream that ends is not opened again: what was sent between is not known, so the
+  subscriptions say `lost`, and the program connects anew and fetches again.
+- A task reports its state and its result, and no progress or log lines: the tasks extension has none for a task.
 
 **Authorization.** `parley.oauth.Authorizer` is a client's side, given to
 the HTTP transport as its `authorization`. The first request goes without a

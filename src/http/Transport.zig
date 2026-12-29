@@ -106,6 +106,9 @@ pub const Authorization = struct {
 };
 
 /// The endpoint at `url`, reached through `http`, which the caller keeps.
+/// The timeouts of `http` hold for every read, a quiet stream's too: with an
+/// `activity` one shorter than what the server lets pass between two things
+/// it sends, a subscription and a session's own stream end when it is over.
 pub fn init(gpa: Allocator, http: *uplink.Client, url: []const u8, options: Options) Transport {
     return .{ .gpa = gpa, .http = http, .url = url, .options = options };
 }

@@ -3,6 +3,10 @@
 //! read as resources. `Shelf` serves them; `list`, `get`, `readFile` and
 //! `directory` are a client's.
 //!
+//! The specification is a beta. What is here follows it, and may change from
+//! one version of parley to the next where the rest of parley would not;
+//! `revision` names what this version speaks.
+//!
 //! A skill is another party's instructions. What comes with one is checked
 //! here to be whole and to be what its entry says; whether to follow it,
 //! and what it may do, is the program's to ask its user.

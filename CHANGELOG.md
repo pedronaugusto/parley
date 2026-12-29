@@ -8,41 +8,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- `Client.callTool`, `Client.readResource`, `Client.getPrompt` and `Client.list` end in a `Client.CallOptions` in place of a `?*Client.Diagnostics`: write `.{}` for `null`, and `.{ .diagnostics = &why }` for `&why`.
-- A client's transport is closed before the client is freed: `http.Transport.close` (as `stdio.Channel.deinit`) comes before `Client.deinit`, so `defer client.deinit()` stands above `defer remote.close(io)`. The task that reads the session's stream hands the client what it reads, and its end.
-- A `Client.Transport` of a program's own hands a notification that belongs to no request to `Client.hear`, and calls `Client.disconnected` when the stream those come on ends. `Client.Exchange` has the fields `progress`, `subscription` and `reported`, and `Client` has `cache`, `discovery`, `hub` and `watching`, which `Client.init` sets.
-- `compat.canceledRequest` is `notice.canceled`, which takes the limits last.
-- `stdio.Channel.waiting`, private, holds the exchange of each request that waits.
-
-- `Server.List.methods` is a new member: a `Server.Filter` is asked about the methods a program adds, and a switch over `Server.List` names it.
-- `registry.Resource.hidden`, `registry.ToolResult.meta`, `registry.ResourceSpec.listed`, `Server.Options.middleware`: new fields, each with a default.
+- `Client.callTool`, `Client.readResource`, `Client.getPrompt` and `Client.list` end in a `Client.CallOptions` in place of a `?*Client.Diagnostics`. Migration: write `.{}` for `null`, and `.{ .diagnostics = &why }` for `&why`.
+- A client's transport is closed before the client is freed: `http.Transport.close`, as `stdio.Channel.deinit`, comes before `Client.deinit`, since the task that reads the session's stream hands the client what it reads, and its end. Migration: `defer client.deinit()` stands above `defer remote.close(io)`.
+- `Client.Transport.VTable.notify` and `Client.Transport.notify` take the client after the `Io`: what is sent is in `client.revision`, as its requests are. Migration: a transport of a program's own gives its `notify` a parameter `client: *Client` there, and a call passes the client.
+- A `Client.Transport` of a program's own hands a notification that belongs to no request to `Client.hear`, and calls `Client.disconnected` when the stream those come on ends. Migration: call both from the task that reads; without them, a session's subscriptions hear nothing and do not end.
+- `Client.Handlers.elicit` is asked for forms alone. A server's request for a URL to be opened goes to `Client.Handlers.elicit_url`, and is refused as invalid params where that is null, as a form is where `elicit` is. Migration: a handler that took both is given to both.
+- `Server.List` has a new member, `Server.List.methods`: a `Server.Filter` is asked about the methods a program adds. Migration: a switch over `Server.List` names it; a filter that admits by name answers for it.
+- `Server.Cache.Hint` is `types.CacheHint`, with the fields it had (`Server.Cache.Hint.ttl`, `Server.Cache.Hint.scope`). Migration: none, but where its type's name is printed.
+- `compat.canceledRequest` is gone. Migration: `notice.canceled(arena, params, limits)`, which takes the limits last.
+- Fields a program does not set changed too. New, set by `Client.init`: `Client.cache`, `Client.discovery`, `Client.hub` and `Client.watching`. New with a default: `Client.Exchange.progress`, `Client.Exchange.subscription`, `Client.Exchange.reported`, `Call.variables`, `registry.Resource.hidden`. `Server.lists` holds the methods and extensions too; `Server.hub` and `compat.Session.listener` have a listener without an id, whose changes are taken together; `stdio.Channel.waiting` holds the exchange of each request that waits. Migration: none, for a program that leaves them alone.
 
 ### Added
 
 - `Server.addMethod`, `Server.addMethodFor`, `Server.addDynamicMethod` and `Server.removeMethod`: methods MCP does not have, typed as tools are, answered in either era. They may ask for input, and say how long an answer keeps (`MethodSpec.cache`).
-- `Server.addExtension`: an extension declared, with its settings, in either era.
+- `Server.addExtension`: an extension declared, with its settings, in either era. `types.Extension.isIdentifier` says whether a name is one; `Server.addExtension` refuses another as `InvalidSchema`.
 - `Server.Options.middleware`: steps around every request a server answers (`Server.Middleware`, the form a client's have).
 - `parley.apps`: the Apps extension (`io.modelcontextprotocol/ui`, revision 2026-01-26). `apps.addView` and `apps.toolMeta` give a view and link a tool to it; `apps.read`, `apps.linkOf`, `apps.writeContentPolicy` and `apps.writeAllow` are a host's. The bridge between a host and its frame is not here.
 - `types.ResourceContents.bytes`: a resource's text, or the bytes its blob stands for.
-- `parley.skills`: the Skills extension (`io.modelcontextprotocol/skills`, revision beta). `skills.Shelf` serves skills with their entries, digests and directories; `skills.list`, `skills.get`, `skills.readFile` and `skills.directory` are the client's, every file checked against its entry.
+- `parley.skills`: the Skills extension (`io.modelcontextprotocol/skills`). Its specification is a beta, which `skills.revision` names, and `parley.skills` may change with it from one version to the next. `skills.Shelf` serves skills with their entries, digests and directories; `skills.list`, `skills.get`, `skills.readFile` and `skills.directory` are the client's, every file checked against its entry. An entry the client keeps goes with the first file that is not what it says.
 - `Call.invalid`: a handler refuses its request's params, saying why.
 - `Call.notify`: a notification of the program's own on the request's stream.
 - `ToolResult.meta`: a tool result's `_meta`, written beside the server's identity.
-- `ResourceSpec.listed`: a resource read and watched by its URI, in no list.
+- `ResourceSpec.listed`: a resource read and watched by its URI, in no list. True unless given.
 - `Client.subscribe` and `Client.unsubscribe`: a `Subscription` hears that a list, a watched resource or a task changed, over `subscriptions/listen` (2026-07-28) or the session's own stream, and says why it ended.
 - `Client.CallOptions.progress`: what hears how far a call is, on the task that makes it. `Client.Options.notices` hears the server's log lines, asked for with `Client.Options.log_level`, and notifications of its own.
 - `Client.listTools`, `Client.listPrompts`, `Client.listResources`, `Client.listTemplates` and `Client.listAll`, which walk every page: a cursor given twice, more pages than `Client.Limits.pages` or more bytes than `Client.Limits.listing` is `EndlessList`.
 - `Client.CallOptions.timeout`, and `Client.CallOptions.meta`, a caller's members of the request's `_meta`.
 - `Client.complete`, `Client.ping`, `Client.request` and `Client.notify`.
-- `Client.Options.cache`: the answers a 2026-07-28 server says are fresh, kept and given again (`Cache`); `Client.forget` drops them. Off unless given.
+- `Client.Options.cache`: the answers a 2026-07-28 server says are fresh, kept and given again (`Cache`); `Client.forget` drops them, and `http.Transport` does when it gets new credentials. A call with `_meta` members of its own, but for a trace context (`meta.trace`), asks the server. Off unless given.
 - `Client.Options.middleware`: steps around every call a program makes (`around.Around`).
 - `Client.Options.extensions`, the extensions a client declares; `Client.extension` and `Client.capabilities` read the server's.
-- `Client.Handlers.elicit_url` answers a server that asks for a URL to be opened. A mode of elicitation the client did not declare is refused as invalid params.
+- `Client.Handlers.elicit_url` answers a server that asks for a URL to be opened.
 - `Client.known` and `Client.connectKnown`: a client that starts from a stored answer to `server/discover`.
 - `Client.ToolOutcome.meta`: a tool result's `_meta`.
 - `types.Tool`, a tool as listed.
 - `Call.variable(name)`: what an expression of a resource template stands for in the URI being read. `parley.template` matches a URI and gives its variables without a server.
 - `Loopback`: a client joined in memory to a server the program holds, over stdio's own two ends.
+- `notice`: a server's notifications, read; `wire.notifications` names their methods, and `meta.reserved` and `meta.subjectOf` what the protocol means by a request's `_meta` keys and by its params.
+
+### Fixed
+
+- A `_meta` given for a tool, a resource, a template or a prompt that is not one JSON object is `error.InvalidSchema`; other JSON was listed as it was given.
 
 ## [0.12.0] - 2026-12-28
 

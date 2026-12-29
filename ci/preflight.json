@@ -47,6 +47,55 @@
       "imports": [
         "http"
       ]
+    },
+    "zig build docs -- method": {
+      "source": "examples/usage.zig",
+      "region": "method",
+      "imports": [
+        "parley"
+      ]
+    },
+    "zig build docs -- changes": {
+      "source": "examples/usage.zig",
+      "region": "changes",
+      "imports": [
+        "parley"
+      ]
+    },
+    "zig build docs -- skills": {
+      "source": "examples/usage.zig",
+      "region": "skills",
+      "imports": [
+        "parley"
+      ]
+    },
+    "zig build docs -- read-skills": {
+      "source": "examples/usage.zig",
+      "region": "read-skills",
+      "imports": [
+        "parley"
+      ]
+    },
+    "zig build docs -- views": {
+      "source": "examples/usage.zig",
+      "region": "views",
+      "imports": [
+        "parley"
+      ]
+    },
+    "zig build docs -- show-views": {
+      "source": "examples/usage.zig",
+      "region": "show-views",
+      "imports": [
+        "parley"
+      ]
+    },
+    "zig build docs -- loopback": {
+      "source": "examples/usage.zig",
+      "region": "loopback",
+      "imports": [
+        "parley"
+      ]
     }
   }
 }
