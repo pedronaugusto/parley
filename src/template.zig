@@ -1,7 +1,7 @@
 //! Resource templates (RFC 6570): whether a URI is one of a template's, and
 //! what each of the template's expressions stands for in it. Literal text
-//! matches itself, `{name}` one or more characters but `/`, `{+name}` and
-//! `{#name}` one or more of any.
+//! matches itself, `{name}` one or more characters but `/`, `{+name}` one or
+//! more of any, and `{#name}` a `#` and any after it.
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;
@@ -43,7 +43,7 @@ pub fn variables(arena: Allocator, pattern: []const u8, uri: []const u8) Allocat
         const wide = isWide(expression);
         found.appendAssumeCapacity(.{
             .name = nameOf(expression),
-            .value = if (!wide) try decoded(arena, text) else if (expression[0] == '#' and text[0] == '#') text[1..] else text,
+            .value = if (!wide) try decoded(arena, text) else if (expression[0] == '#') text[1..] else text,
         });
     }
     return found.items;
@@ -112,8 +112,10 @@ fn match(pattern: []const u8, uri: []const u8, spans: []Span) bool {
                 }
             } else {
                 const close_at = std.mem.findScalarPos(u8, pattern, p, '}') orelse return false;
-                const wide = isWide(pattern[p + 1 .. close_at]);
-                if (wide or uri[u] != '/') {
+                const expression = pattern[p + 1 .. close_at];
+                const wide = isWide(expression);
+                const begins = if (wide and expression[0] == '#') uri[u] == '#' else wide or uri[u] != '/';
+                if (begins) {
                     const matched: Matched = .{ .index = index, .after = close_at + 1, .end = u + 1 };
                     if (index < spans.len) spans[index] = .{ .start = u, .end = matched.end };
                     if (wide) {

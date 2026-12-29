@@ -242,7 +242,7 @@ fn writeNotification(w: *std.Io.Writer, options: strand.json.WriteOptions, metho
     try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":");
     try wire.writeString(w, method);
     try w.writeAll(",\"params\":");
-    try strand.json.write(w, params, options);
+    try types.writeObject(w, params, options);
     try w.writeByte('}');
 }
 

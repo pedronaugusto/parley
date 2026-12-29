@@ -29,6 +29,15 @@ pub fn valueOptions(gpa: ?std.mem.Allocator, limits: strand.core.Limits) strand.
     return .{ .gpa = gpa, .nulls = .omit, .limits = limits };
 }
 
+/// `value` as the object the protocol wants of a request's or a notification's params: an empty
+/// literal (`.{}`) as `{}`, which strand takes for an empty array, and anything else as strand
+/// writes it.
+pub fn writeObject(w: *std.Io.Writer, value: anytype, options: strand.json.WriteOptions) strand.json.WriteError(@TypeOf(value))!void {
+    const T = @TypeOf(value);
+    if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return w.writeAll("{}");
+    return strand.json.write(w, value, options);
+}
+
 /// How every MCP value is read: members a type does not name passed over, so
 /// a newer peer's additions do not break an older reader, within `limits`
 /// (`wire.limitsFor` the message limit).

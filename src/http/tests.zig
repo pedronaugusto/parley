@@ -931,7 +931,7 @@ test "a session's stream is kept open by comments while it is quiet, and ends wh
             try h.core.addTool(io, .{ .name = "later" }, echo);
             var data: [1024]u8 = undefined;
             var events: uplink.wire.sse.Reader = .init(again.readEnd(io), &data);
-            try expectContains((try events.next()).?.data, "notifications/tools/list_changed");
+            try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{}}", (try events.next()).?.data);
             break;
         }
         try expect.equal(std.http.Status.conflict, again.status);

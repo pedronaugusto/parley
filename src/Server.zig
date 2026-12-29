@@ -2385,7 +2385,7 @@ pub fn notify(s: *const Server, io: Io, arena: Allocator, sink: Sink, method: []
     wire.writeString(w, method) catch return error.OutOfMemory;
     w.writeAll(",\"params\":") catch return error.OutOfMemory;
     const at = out.written().len;
-    strand.json.write(w, params, types.valueOptions(arena, s.jsonLimits())) catch return error.OutOfMemory;
+    types.writeObject(w, params, types.valueOptions(arena, s.jsonLimits())) catch return error.OutOfMemory;
     if (tag.len != 0) {
         // Into the params object, before its closing brace.
         const empty = out.written().len - at == 2;

@@ -48,6 +48,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A list's change (`notifications/tools/list_changed`, `prompts` and `resources`) is told with an object for its params, as the protocol has it. It was told with an array, and on a `subscriptions/listen` stream as text that is no JSON, so a client that reads strictly heard of no change. `Call.notify` with `.{}` for its params sends `{}` too, and `types.writeObject` writes such a value.
+- An expression `{#name}` of a resource template begins at the URI's `#`: `doc://{page}{#part}` takes `doc://intro#two` apart as `intro` and `two`, and does not match a URI with no `#`.
 - A `_meta` given for a tool, a resource, a template or a prompt that is not one JSON object is `error.InvalidSchema`; other JSON was listed as it was given.
 
 ## [0.12.0] - 2026-12-28

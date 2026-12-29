@@ -121,6 +121,7 @@ test "a subscription hears the lists and the resources it asked for, in either e
     defer server.deinit(io);
     try server.addResource(io, .{ .uri = "note://a", .name = "a" }, &read_note);
     for (eras) |era| {
+        errdefer std.debug.print("in the era {t}\n", .{era});
         const joined = try Loopback.open(testing.allocator, io, &server, .{ .client = optionsFor(era) });
         defer joined.close(io);
         const client = &joined.client;

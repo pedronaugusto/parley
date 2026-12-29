@@ -178,11 +178,11 @@ fn isDigest(text: []const u8) bool {
 /// the Agent Skills specification allows. An authority may be empty
 /// (`file:///skills/refunds`).
 pub fn isDirectory(uri: []const u8, name: []const u8) bool {
-    if (!isName(name) or !std.mem.eql(u8, lastSegment(uri), name)) return false;
     const colon = std.mem.findScalar(u8, uri, ':') orelse return false;
     if (colon == 0 or !std.ascii.isAlphabetic(uri[0])) return false;
     for (uri[0..colon]) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.findScalar(u8, "+-.", c) == null) return false;
     const path = uri[colon + 1 ..];
+    if (!isName(name) or !std.mem.eql(u8, lastSegment(path), name)) return false;
     // Up to three: those before an authority, and the one after it.
     const slashes = std.mem.findNone(u8, path, "/") orelse return false;
     return slashes <= 3 and isPath(path[slashes..]);

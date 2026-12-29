@@ -1681,15 +1681,12 @@ fn outputSchema(c: *Client, io: Io, arena: Allocator, name: []const u8, diagnost
     }
 }
 
-/// Arguments as the object a request carries: an empty literal (`.{}`) as
-/// `{}`, anything else as strand writes it, on one line: a `Raw` is checked,
-/// and its line breaks written as spaces. `Protocol`: they are not JSON
+/// Arguments as the object a request carries (`types.writeObject`), on one
+/// line: a `Raw` is checked, and its line breaks written as spaces. `Protocol`: they are not JSON
 /// within the client's limits.
 fn argumentsJson(arena: Allocator, limits: strand.core.Limits, arguments: anytype) error{ OutOfMemory, Protocol }![]const u8 {
-    const T = @TypeOf(arguments);
-    if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return "{}";
     var out: Writer.Allocating = .init(arena);
-    strand.json.write(&out.writer, arguments, types.valueOptions(arena, limits)) catch |err| return switch (err) {
+    types.writeObject(&out.writer, arguments, types.valueOptions(arena, limits)) catch |err| return switch (err) {
         error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
         else => error.Protocol,
     };
