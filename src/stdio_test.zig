@@ -365,7 +365,7 @@ fn serveOn(io: std.Io, server: *parley.Server, in: *std.Io.Reader, out: *std.Io.
     return stdio.serve(testing.allocator, io, server, .causeless(in), .causeless(out), .{});
 }
 
-test "a message there is no memory to take is freed: a request, a session's first and a batch" {
+test "a message there is no memory to take is freed: a request of either era, a session's first and a batch" {
     var server = try newServer(testing.io);
     defer server.deinit(testing.io);
     // Every message on this task: what fails is the same each time.
@@ -373,6 +373,7 @@ test "a message there is no memory to take is freed: a request, a session's firs
     const input =
         \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}
         \\{"jsonrpc":"2.0","id":2,"method":"ping"}
+        \\{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"a\nb","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}
         \\[{"jsonrpc":"2.0","id":3,"method":"ping"},{"jsonrpc":"1.0","id":4,"method":"ping"}]
         \\
     ;

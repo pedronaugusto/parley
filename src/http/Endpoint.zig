@@ -684,7 +684,7 @@ fn mismatch(e: *Endpoint, io: Io, arena: Allocator, request: *const Request, req
     if (m.version) |v| if (!std.mem.eql(u8, v, version)) return "MCP-Protocol-Version does not match _meta's protocol version";
     const method = request.headers.get(headers.method) orelse return "Mcp-Method is missing";
     if (!std.mem.eql(u8, method, req.method)) return "Mcp-Method does not match the body's method";
-    const subject: ?[]const u8 = if (parley.meta.subjectOf(req.method)) |name| member(arena, req.params, name, limits) else null;
+    const subject: ?[]const u8 = if (parley.meta.subjectOf(req.method)) |name| try member(arena, req.params, name, limits) else null;
     if (subject) |expected| {
         const raw = request.headers.get(headers.name) orelse return "Mcp-Name is missing";
         const given = headers.decode(arena, raw) catch |err| switch (err) {
@@ -718,7 +718,10 @@ fn paramMismatch(e: *Endpoint, io: Io, arena: Allocator, request: *const Request
         };
         const v = value.?;
         const same = switch (p.kind) {
-            .string => if (strand.json.parseLeaky([]const u8, arena, v, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |_| false,
+            .string => if (strand.json.parseLeaky([]const u8, arena, v, .{ .limits = limits })) |text| std.mem.eql(u8, text, given) else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => false,
+            },
             .boolean => std.mem.eql(u8, v, given),
             .integer => headers.sameNumber(v, given),
         };
@@ -743,12 +746,15 @@ fn rawMember(object: ?[]const u8, name: []const u8, limits: strand.core.Limits) 
 }
 
 /// A string member of `params`, or null.
-fn member(arena: Allocator, params: ?[]const u8, name: []const u8, limits: strand.core.Limits) ?[]const u8 {
+fn member(arena: Allocator, params: ?[]const u8, name: []const u8, limits: strand.core.Limits) Allocator.Error!?[]const u8 {
     const bytes = params orelse return null;
     var members: strand.json.Members = undefined;
     members.init(bytes, .{ .limits = limits });
     while (members.next() catch return null) |m| if (m.is(name)) {
-        return strand.json.parseLeaky([]const u8, arena, m.value, .{ .limits = limits }) catch null;
+        return strand.json.parseLeaky([]const u8, arena, m.value, .{ .limits = limits }) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => null,
+        };
     };
     return null;
 }

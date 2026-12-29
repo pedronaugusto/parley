@@ -53,6 +53,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `_meta` given for a tool, a resource, a template or a prompt that is not one JSON object is `error.InvalidSchema`; other JSON was listed as it was given.
 - `http.Transport` gives the connection of a refused request back whatever happens to the request: one that finds no memory for the server's challenge ends with `error.OutOfMemory`, and the next request has its connection.
 - `stdio.Channel` goes on reading past a line from the server it has no memory for: the requests waiting then end with `error.OutOfMemory`, as any may be the one the line answered, and those after them are answered.
+- `Client.connect`, `callTool`, `readResource` and `getPrompt` end with `error.OutOfMemory` where there is no memory to read what the server says, input it asks for and a task's status among it; `error.Protocol` and `error.Unsupported` are never said for want of memory.
+- A server with no memory to read which revision a request on stdio is of, or the name or the argument an HTTP header repeats, ends it with `error.OutOfMemory`.
 
 ## [0.12.0] - 2026-12-28
 

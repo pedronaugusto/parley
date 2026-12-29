@@ -348,7 +348,13 @@ pub const Connection = struct {
         switch (message) {
             .request => |request| {
                 job.request = request;
-                if (std.mem.eql(u8, request.method, "initialize") and c.session == null and sessionEra(job)) {
+                const opens = std.mem.eql(u8, request.method, "initialize");
+                // Which era answers it is decided here, in reading order.
+                const of_session = (opens or c.session != null) and (sessionEra(job) catch |err| {
+                    job.destroy();
+                    return err;
+                });
+                if (opens and c.session == null and of_session) {
                     const session = c.gpa.create(compat.Session) catch |err| {
                         job.destroy();
                         return err;
@@ -357,8 +363,7 @@ pub const Connection = struct {
                     session.principal = c.principal;
                     c.session = session;
                 }
-                // Which era answers it is decided here, in reading order.
-                job.session = if (c.session) |session| (if (sessionEra(job)) session else null) else null;
+                job.session = if (of_session) c.session else null;
                 const admitted = c.admit(io, job) catch |err| {
                     job.destroy();
                     return err;
@@ -492,8 +497,11 @@ pub const Connection = struct {
 
     /// Whether a request belongs to the session: its handshake, or one
     /// without the version a 2026-07-28 request carries in its `_meta`.
-    fn sessionEra(job: *Job) bool {
-        const m = meta.read(job.arena.allocator(), job.request.params, job.conn.server.jsonLimits()) catch return true;
+    fn sessionEra(job: *Job) Allocator.Error!bool {
+        const m = meta.read(job.arena.allocator(), job.request.params, job.conn.server.jsonLimits()) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Malformed => return true,
+        };
         return m.version == null;
     }
 

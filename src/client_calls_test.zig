@@ -207,8 +207,10 @@ test "every page of a list is one slice" {
 /// kept.
 const Scripted = struct {
     transport: Client.Transport = .{ .vtable = &.{ .request = request, .notify = notify, .opened = opened } },
-    /// The result, or null for a failure with `invalid_params`.
+    /// The result, or null for `refusal`.
     answer: *const fn (s: *Scripted, arena: std.mem.Allocator, exchange: *const Client.Exchange) std.mem.Allocator.Error!?[]const u8,
+    /// The failure, as JSON.
+    refusal: []const u8 = "{\"code\":-32602,\"message\":\"Invalid cursor\"}",
     asked: u32 = 0,
     last: [1024]u8 = undefined,
     last_len: usize = 0,
@@ -220,7 +222,7 @@ const Scripted = struct {
         s.asked += 1;
         const id = exchange.id.integer;
         if (result) |r| return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ id, r });
-        return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32602,\"message\":\"Invalid cursor\"}}}}", .{id});
+        return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{s}}}", .{ id, s.refusal });
     }
 
     fn notify(t: *Client.Transport, _: Io, _: *Client, message: []const u8, _: Io.Timeout) Client.RequestError!void {
@@ -681,5 +683,105 @@ test "a client without memory for a walk or a subscription fails as that, and le
             break;
         }
         try expect.failure(error.OutOfMemory, refused);
+    }
+}
+
+/// Whether `failing` had memory for all that was asked of it: a call it had
+/// none for ended `OutOfMemory`, or did without.
+fn hadMemory(failing: *const testing.FailingAllocator, ended: anyerror!void) !bool {
+    if (!failing.has_induced_failure) {
+        try ended;
+        return true;
+    }
+    ended catch |err| try expect.equal(@as(anyerror, error.OutOfMemory), err);
+    return false;
+}
+
+/// A call's result, its text with an escape, which takes memory to read.
+const said = "{\"content\":[{\"type\":\"text\",\"text\":\"a\\nb\"}]}";
+
+/// Answers a call of the tool `asks` once its URL was opened, and one of
+/// `becomes` with a task.
+fn answersEach(s: *Scripted, _: std.mem.Allocator, exchange: *const Client.Exchange) std.mem.Allocator.Error!?[]const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, exchange.method, "tools/call")) {
+        if (std.mem.find(u8, exchange.message, "\"becomes\"") != null) return "{\"resultType\":\"task\",\"taskId\":\"t\\n\",\"pollIntervalMs\":1}";
+        if (std.mem.find(u8, exchange.message, "\"asks\"") == null or s.asked != 0) return said;
+        return "{\"resultType\":\"input_required\",\"inputRequests\":{\"in\":{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"message\":\"Sign in\",\"url\":\"https://sign.example/in\"}}}}";
+    }
+    if (eql(u8, exchange.method, "tasks/get")) return "{\"status\":\"completed\",\"result\":" ++ said ++ "}";
+    if (eql(u8, exchange.method, "resources/read")) return "{\"contents\":[{\"uri\":\"note://a\",\"text\":\"a\\nnote\"}]}";
+    if (eql(u8, exchange.method, "prompts/get")) return "{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"a\\nb\"}}]}";
+    return "{}";
+}
+
+const Each = enum { plain, asks, becomes, resource, prompt };
+
+fn callEach(client: *Client, io: Io, arena: std.mem.Allocator, each: Each) Client.CallError!void {
+    switch (each) {
+        .plain, .asks, .becomes => _ = try client.callTool(io, arena, @tagName(each), .{}, .{}),
+        .resource => _ = try client.readResource(io, arena, "note://a", .{}),
+        .prompt => _ = try client.getPrompt(io, arena, "p", .{}, .{}),
+    }
+}
+
+test "a call without memory for its answer, for input or for its task fails as that" {
+    const io = testing.io;
+    for (std.enums.values(Each)) |each| {
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            var failing: testing.FailingAllocator = .init(arena.allocator(), .{ .fail_index = index, .resize_fail_index = 0 });
+            var opening: Asked = .{};
+            var options = optionsFor(.modern);
+            options.handlers = &opening.handlers;
+            var s: Scripted = .{ .answer = answersEach };
+            var client = scripted(&s, options);
+            defer client.deinit();
+            if (try hadMemory(&failing, callEach(&client, io, failing.allocator(), each))) break;
+        }
+    }
+}
+
+/// Text of `n` line breaks, escaped, which takes memory to read.
+fn escapes(arena: std.mem.Allocator, n: usize) std.mem.Allocator.Error![]const u8 {
+    const text = try arena.alloc(u8, 2 * n);
+    for (0..n) |i| @memcpy(text[2 * i ..][0..2], "\\n");
+    return text;
+}
+
+fn discovered(_: *Scripted, arena: std.mem.Allocator, _: *const Client.Exchange) std.mem.Allocator.Error!?[]const u8 {
+    return try arena.print("{{\"capabilities\":{{}},\"instructions\":\"{s}\"}}", .{try escapes(arena, 4000)});
+}
+
+/// Refuses `server/discover`, and opens a session.
+fn opensSession(_: *Scripted, arena: std.mem.Allocator, exchange: *const Client.Exchange) std.mem.Allocator.Error!?[]const u8 {
+    if (std.mem.eql(u8, exchange.method, "server/discover")) return null;
+    return try arena.print("{{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{{}},\"instructions\":\"{s}\"}}", .{try escapes(arena, 4000)});
+}
+
+test "a client without memory for what a server says as it connects fails as that" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var refusal: std.ArrayList(u8) = .empty;
+    try refusal.appendSlice(arena.allocator(), "{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[");
+    for (0..1000) |_| try refusal.appendSlice(arena.allocator(), "\"1999-01-01\",");
+    try refusal.appendSlice(arena.allocator(), "\"2025-11-25\"]}}");
+    var options = optionsFor(.modern);
+    options.revisions = &.{ .@"2026-07-28", .@"2025-11-25" };
+    for ([_]Client.Era{ .modern, .session }) |era| {
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index, .resize_fail_index = 0 });
+            var s: Scripted = .{ .answer = if (era == .modern) &discovered else &opensSession, .refusal = refusal.items };
+            var client: Client = .init(failing.allocator(), &s.transport, options);
+            defer client.deinit();
+            const ended = client.connect(io);
+            if (!try hadMemory(&failing, ended)) continue;
+            try expect.equal(era, client.era);
+            break;
+        }
     }
 }
