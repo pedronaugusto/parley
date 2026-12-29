@@ -36,6 +36,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const Raw = strand.json.Raw;
+const log = std.log.scoped(.parley);
 
 gpa: Allocator,
 options: Options,
@@ -1592,14 +1593,16 @@ fn leave(c: *Client, io: Io, s: *Subscription) void {
     defer c.watching.post(io);
     for (uris) |uri| {
         if (c.hub.watches(io, .resource, uri)) continue;
-        var scratch: std.heap.ArenaAllocator = .init(c.gpa);
-        defer scratch.deinit();
-        const arena = scratch.allocator();
-        // glint-ignore: Z026 -- a server not told goes on saying what nothing here hears
-        const params = uriParams(arena, uri) catch return;
-        // glint-ignore: Z026 -- as above, and one that does not answer once is not asked again
-        _ = c.send(io, arena, .{ .method = "resources/unsubscribe", .params = params, .era = c.era, .timeout = stop_wait.toIoDuration() }) catch return;
+        c.unwatch(io, uri) catch |err| return log.warn("the server is not told that a resource is watched no more: {t}", .{err});
     }
+}
+
+/// Tells the session's server that nothing here watches `uri` any more.
+fn unwatch(c: *Client, io: Io, uri: []const u8) RequestError!void {
+    var scratch: std.heap.ArenaAllocator = .init(c.gpa);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    _ = try c.send(io, arena, .{ .method = "resources/unsubscribe", .params = try uriParams(arena, uri), .era = c.era, .timeout = stop_wait.toIoDuration() });
 }
 
 fn uriParams(arena: Allocator, uri: []const u8) Allocator.Error![]const u8 {

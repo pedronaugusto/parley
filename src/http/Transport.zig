@@ -473,27 +473,38 @@ const GivenUp = union(enum) {
     over: Io.Cancelable!void,
 };
 
-/// Tells the server that the request `id` is given up, with a short wait of
-/// its own that a cancel does not end. It goes with the credentials there
-/// are: the wait is over for the lock on them too, which another request
-/// holds while its user signs in, and no one signs in for a notice.
+/// Tells the server that the request `id` is given up, a cancel waiting
+/// until it is done. A server that is not told goes on with a request nobody
+/// waits for: the request's own error is what its caller gets.
 fn giveUp(t: *Transport, io: Io, client: *Client, id: wire.Id) void {
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
+    t.tellGivenUp(io, client, id) catch |err| log.warn("the server is not told that a request is given up: {t}", .{err});
+}
+
+/// Sends the notice, with a short wait of its own. It goes with the
+/// credentials there are: the wait is over for the lock on them too, which
+/// another request holds while its user signs in, and no one signs in for a
+/// notice. `WriteFailed`: the id is a text too long for it, as none of the
+/// client's own is.
+fn tellGivenUp(t: *Transport, io: Io, client: *Client, id: wire.Id) (Client.RequestError || Io.Writer.Error)!void {
     var buffer: [256]u8 = undefined;
     var w: Io.Writer = .fixed(&buffer);
-    // glint-ignore: Z026 -- the client's ids are numbers, which fit
-    wire.writeCancelled(&w, id) catch return;
+    try wire.writeCancelled(&w, id);
     var ends: [2]GivenUp = undefined;
     var select: Io.Select(GivenUp) = .init(io, &ends);
     // Both tasks have ended before the notice's memory goes.
     defer select.cancelDiscard();
-    // glint-ignore: Z026 -- with no task to spare nothing keeps the wait, and nothing is told
-    select.concurrent(.over, Io.sleep, .{ io, notice_wait, .awake }) catch return;
-    // glint-ignore: Z026 -- as above: nothing is told
-    select.concurrent(.told, post, .{ t, io, client, w.buffered(), .none, .held }) catch return;
-    // glint-ignore: Z026 -- a server that does not take it answers a request nobody waits for
-    _ = select.await() catch return;
+    // With no task to spare nothing keeps the wait, and nothing is sent.
+    try select.concurrent(.over, Io.sleep, .{ io, notice_wait, .awake });
+    try select.concurrent(.told, post, .{ t, io, client, w.buffered(), .none, .held });
+    switch (try select.await()) {
+        .told => |told| return told,
+        .over => |slept| {
+            try slept;
+            return error.TimedOut;
+        },
+    }
 }
 
 fn exchanged(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, initializes: bool) Client.RequestError![]const u8 {

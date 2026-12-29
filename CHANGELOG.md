@@ -46,6 +46,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Loopback`: a client joined in memory to a server the program holds, over stdio's own two ends.
 - `notice`: a server's notifications, read; `wire.notifications` names their methods, and `meta.reserved` and `meta.subjectOf` what the protocol means by a request's `_meta` keys and by its params.
 
+### Changed
+
+- `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more. The call's own result is as before.
+
 ### Fixed
 
 - A list's change (`notifications/tools/list_changed`, `prompts` and `resources`) is told with an object for its params, as the protocol has it. It was told with an array, and on a `subscriptions/listen` stream as text that is no JSON, so a client that reads strictly heard of no change. `Call.notify` with `.{}` for its params sends `{}` too, and `types.writeObject` writes such a value.
