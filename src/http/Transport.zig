@@ -164,13 +164,13 @@ fn sendWithin(t: *Transport, io: Io, arena: Allocator, client: *Client, req: upl
         const nonce = response.headers.get("DPoP-Nonce");
         if (nonce) |value| auth.nonce(io, req.url, value);
         if (code != 401 and code != 403) return response;
-        var challenges: std.ArrayList([]const u8) = .empty;
-        var it = response.headers.iterator();
-        var asks_nonce = false;
-        while (it.next()) |f| if (std.ascii.eqlIgnoreCase(f.name, "WWW-Authenticate")) {
-            try challenges.append(arena, try arena.dupe(u8, f.value));
-            if (std.mem.find(u8, f.value, "use_dpop_nonce") != null) asks_nonce = true;
+        const challenges = challengesOf(arena, &response) catch |err| {
+            response.deinit(io);
+            return err;
         };
+        const asks_nonce = for (challenges) |challenge| {
+            if (std.mem.find(u8, challenge, "use_dpop_nonce") != null) break true;
+        } else false;
         if (asks_nonce and nonce != null and !nonce_tried) {
             nonce_tried = true;
             response.deinit(io);
@@ -183,7 +183,7 @@ fn sendWithin(t: *Transport, io: Io, arena: Allocator, client: *Client, req: upl
             kept_tried = true;
         }
         tried = true;
-        const again = auth.refused(io, if (sent) |carried| carried.authorization else null, code, challenges.items) catch |err| {
+        const again = auth.refused(io, if (sent) |carried| carried.authorization else null, code, challenges) catch |err| {
             response.deinit(io);
             return err;
         };
@@ -191,6 +191,14 @@ fn sendWithin(t: *Transport, io: Io, arena: Allocator, client: *Client, req: upl
         response.deinit(io);
         client.forget(io);
     }
+}
+
+/// The `WWW-Authenticate` values of `response`, copied on `arena`.
+fn challengesOf(arena: Allocator, response: *const uplink.Response) Allocator.Error![]const []const u8 {
+    var challenges: std.ArrayList([]const u8) = .empty;
+    var it = response.headers.iterator();
+    while (it.next()) |f| if (std.ascii.eqlIgnoreCase(f.name, "WWW-Authenticate")) try challenges.append(arena, try arena.dupe(u8, f.value));
+    return challenges.items;
 }
 
 /// Ends the session's stream; `io` is the one the client connected with.

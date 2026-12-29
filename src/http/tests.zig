@@ -1192,6 +1192,42 @@ test "answers kept for one user are let go when another signs in, and every mess
     try expect.equal(@as(u32, 0), one.unversioned.load(.acquire));
 }
 
+test "a refused request that finds no memory anywhere gives its connection back" {
+    const io = testing.io;
+    var one: OneUser = .{};
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    h.endpoint.options.access = &one.access;
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    var auth: SignsIn = .{};
+    var remote: Transport = .init(testing.allocator, &h.client, url, .{ .authorization = &auth.authorizing });
+    defer remote.deinit();
+    var client: parley.Client = .init(testing.allocator, remote.transport(), .{
+        .info = .{ .name = "c", .version = "1" },
+        .validator = null,
+        .revisions = &.{.@"2026-07-28"},
+    });
+    defer client.deinit();
+    defer remote.close(io);
+    try client.connect(io);
+    // Refused as ada and answered as bob, each allocation of the call's
+    // memory failing in turn.
+    one.user.store(.bob, .release);
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        auth.user.store(.ada, .release);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var failing: testing.FailingAllocator = .init(arena.allocator(), .{ .fail_index = index });
+        const listed = client.list(io, failing.allocator(), "tools/list", null, .{});
+        try expect.equal(@as(u32, 0), h.client.stats().in_use);
+        if (listed) |_| {} else |_| try testing.expect(failing.has_induced_failure);
+        if (!failing.has_induced_failure) break;
+    }
+}
+
 /// Has no credentials, and gets none: the user it asks to sign in does not
 /// answer, and, while it is `held`, nor does asking for what there are.
 const Unanswered = struct {
