@@ -124,7 +124,7 @@ const Held = struct {
         errdefer held.arena.deinit();
         const arena = held.arena.allocator();
         // Written as it is given, wherever the server names it.
-        for (spec.uri) |c| if (!std.ascii.isGraphic(c)) return error.InvalidSkill;
+        for (spec.uri) |c| if (!std.ascii.isGraphical(c)) return error.InvalidSkill;
         held.directory = try arena.dupe(u8, spec.uri);
         held.uri = try entry.fileUri(arena, held.directory, entry.main_file);
         const main = for (spec.files) |f| {

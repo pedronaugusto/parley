@@ -349,8 +349,8 @@ fn withoutMemory(gpa: std.mem.Allocator) !void {
     try testing.expectEqualStrings("{\"resultType\":\"complete\",\"sum\":3}", try answered(reply, arena.allocator()));
 }
 
-fn promptNothing(_: *Call, _: struct {}) error{}![]const u8 {
-    return "";
+fn promptNothing(_: *Call, _: struct {}) error{}!parley.PromptResult {
+    return .{ .messages = &.{} };
 }
 
 test "a `_meta` that is no object is refused with the entry it is given for" {
