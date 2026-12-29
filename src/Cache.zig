@@ -159,15 +159,20 @@ pub fn get(c: *Cache, io: Io, arena: Allocator, method: []const u8, params: []co
 /// kept: nothing is wrong with the answer.
 pub fn keep(c: *Cache, io: Io, scratch: Allocator, method: []const u8, params: []const u8, answer: []const u8, asked: u32, limits: strand.core.Limits) void {
     const Hint = struct { ttlMs: ?u64 = null };
-    // glint-ignore: Z026 -- an answer whose hint does not read has none, and is not kept
-    const hint = strand.json.parseLeaky(Hint, scratch, answer, types.readOptions(limits)) catch return;
+    const hint: Hint = strand.json.parseLeaky(Hint, scratch, answer, types.readOptions(limits)) catch |err| switch (err) {
+        // A hint that does not read, or that there is no memory to read, is
+        // none.
+        else => .{},
+    };
     const ttl = hint.ttlMs orelse return;
     if (ttl == 0) return;
     const said: Span = .fromIoDuration(aegis.units.Duration(.millisecond, u64).fromRaw(ttl).toIoDuration(), .exact);
     const longest: Span = .fromIoDuration(aegis.units.clampSpan(c.limits.longest), .exact);
     const fresh = if (said.compare(longest) == .lt) said else longest;
-    // glint-ignore: Z026 -- one there is no memory for is not kept
-    const entry = c.entryOf(scratch, method, params, answer, limits) catch return;
+    const made: ?Entry = c.entryOf(scratch, method, params, answer, limits) catch |err| switch (err) {
+        error.OutOfMemory => null,
+    };
+    const entry = made orelse return;
     var guard = c.held.acquireUncancelable(io);
     defer guard.deinit(io);
     const h = guard.value();

@@ -16,6 +16,7 @@ const Pipe = @import("Pipe.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const log = std.log.scoped(.parley);
 
 gpa: Allocator,
 /// The client: `client.connect` first.
@@ -66,8 +67,12 @@ pub fn open(gpa: Allocator, io: Io, server: *Server, options: Options) OpenError
 fn serve(l: *Loopback, io: Io, server: *Server, options: stdio.Options) void {
     // The client reads the end of the server's output however it stopped.
     defer l.to_client.close();
-    // glint-ignore: Z026 -- the client sees the end as its requests failing Closed; there is no one else to tell
-    stdio.serve(l.gpa, io, server, l.to_server.readEnd(), l.to_client.writeEnd(), options) catch {};
+    stdio.serve(l.gpa, io, server, l.to_server.readEnd(), l.to_client.writeEnd(), options) catch |err| switch (err) {
+        // `close` ends the serving, and this task with it.
+        error.Canceled => {},
+        // The client's requests fail `Closed`, which does not say why.
+        error.ReadFailed, error.WriteFailed, error.OutOfMemory, error.ConcurrencyUnavailable => |e| log.warn("the server beside its client stopped: {t}", .{e}),
+    };
 }
 
 /// Ends the connection and frees it. No request of the client's is under way:

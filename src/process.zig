@@ -165,9 +165,11 @@ pub const Child = struct {
         // observes what a process starts (macOS), one may have got away and
         // hold it: the reading then stops after one more grace.
         if (c.kept) |*k| if (c.descendants == .contain) if (k.task) |*task| {
-            // glint-ignore: Z026 -- ended or not, what it wrote so far is kept, and nothing reads on
-            if (k.ended.waitTimeout(io, grace)) |_| {} else |_| {}
-            task.cancel(io);
+            const ended = if (k.ended.waitTimeout(io, grace)) |_| true else |err| switch (err) {
+                error.Timeout => false,
+                error.Canceled => aegis.assert.never("a close is not canceled: its cancels are blocked"),
+            };
+            if (ended) task.await(io) else task.cancel(io);
             k.task = null;
         };
         return term;

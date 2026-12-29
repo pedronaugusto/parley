@@ -23,6 +23,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Raw = strand.json.Raw;
 const base64 = std.base64.standard;
+const log = std.log.scoped(.parley);
 
 gpa: Allocator,
 server: *Server,
@@ -244,11 +245,14 @@ pub const list_method = "skills/list";
 pub const get_method = "skills/get";
 pub const directory_method = "resources/directory/read";
 
+/// Takes back a method of a shelf that is not opened after all.
 fn forget(shelf: *Shelf, io: Io, method: []const u8) void {
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
-    // glint-ignore: Z026 -- the method is unlinked whatever this returns
-    _ = shelf.server.removeMethod(io, method, null) catch return;
+    _ = shelf.server.removeMethod(io, method, null) catch |err| switch (err) {
+        error.Canceled => aegis.assert.never("cancels are blocked here"),
+        error.WaiterLimit => aegis.assert.never("a shelf is opened before clients connect, so no call of its methods is waited for"),
+    };
 }
 
 /// Frees the shelf and its skills. Once the server answers no more requests:
@@ -343,8 +347,12 @@ fn withdraw(shelf: *Shelf, io: Io, held: *const Held, count: usize) void {
             break :shared guard.value().file(f.uri, held) != null;
         };
         if (shared) continue;
-        // glint-ignore: Z026 -- the resource is unlinked whatever this returns, and a read under way holds a copy
-        _ = shelf.server.removeResource(io, f.uri, null) catch continue;
+        if (shelf.server.removeResource(io, f.uri, null)) |_| {} else |err| switch (err) {
+            error.Canceled => aegis.assert.never("cancels are blocked here"),
+            // The server has it no more all the same. A read still under way
+            // finds the file under the shelf's lock, or finds it gone.
+            error.WaiterLimit => log.warn("a skill's file is removed without waiting for its reads: {t}", .{err}),
+        }
     }
 }
 
