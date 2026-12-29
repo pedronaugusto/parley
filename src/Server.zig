@@ -12,6 +12,7 @@ const wire = @import("wire.zig");
 const meta = @import("meta.zig");
 const state = @import("state.zig");
 const registry = @import("registry.zig");
+const template = @import("template.zig");
 const subscriptions = @import("subscriptions.zig");
 const tasks = @import("tasks.zig");
 const Call = @import("Call.zig");
@@ -376,8 +377,9 @@ pub fn removeResource(s: *Server, io: Io, uri: []const u8, from: ?*const Call) R
 }
 
 /// Adds a resource template: a URI that matches it (RFC 6570, `{name}` a
-/// segment, `{+name}` anything) is read by `handler`, which the application
-/// keeps until the template is removed (`removeTemplate`) or the server ends.
+/// segment, `{+name}` anything) is read by `handler`, which finds what each
+/// expression stands for with `Call.variable`. The application keeps it until
+/// the template is removed (`removeTemplate`) or the server ends.
 pub fn addTemplate(s: *Server, io: Io, spec: registry.TemplateSpec, handler: *registry.ReadHandler) AddError!void {
     return s.addTemplateWith(io, spec, .{ .dynamic = handler });
 }
@@ -392,14 +394,14 @@ pub fn addTemplateFor(s: *Server, io: Io, spec: registry.TemplateSpec, context: 
 }
 
 fn addTemplateWith(s: *Server, io: Io, spec: registry.TemplateSpec, handling: registry.Handling(registry.ReadHandler)) AddError!void {
-    const template = try s.gpa.create(registry.Template);
-    errdefer s.gpa.destroy(template);
+    const added = try s.gpa.create(registry.Template);
+    errdefer s.gpa.destroy(added);
     const pattern = try s.gpa.dupe(u8, spec.uri_template);
     errdefer s.gpa.free(pattern);
     const listed = try registry.listTemplate(s.gpa, s.jsonLimits(), spec);
     errdefer s.gpa.free(listed);
-    template.* = .{ .uri_template = pattern, .listed = listed, .handling = handling };
-    try s.insert(io, .templates, template, pattern);
+    added.* = .{ .uri_template = pattern, .listed = listed, .handling = handling };
+    try s.insert(io, .templates, added, pattern);
 }
 
 /// Removes the template added as `uri_template`, as `removeResource` removes
@@ -1915,6 +1917,11 @@ fn readResource(s: *Server, io: Io, arena: Allocator, request: wire.Request, con
         .refused => |reply| return reply,
     };
     var call = s.newCall(io, arena, request, context, sink, r);
+    switch (reader) {
+        .resource => {},
+        // Matched as it was found, and held since: it matches still.
+        .template => |t| call.variables = try template.variables(arena, t.uri_template, p.uri) orelse &.{},
+    }
     const result = reader.handler().read(&call, p.uri) catch |err| switch (err) {
         error.NotFound => return try notFound(arena, context.revision, p.uri),
         else => |e| return s.outcome(io, arena, &call, e, named),
@@ -1942,68 +1949,7 @@ fn notFound(arena: Allocator, revision: Revision, uri: []const u8) Allocator.Err
 /// Whether `uri` matches the RFC 6570 template `pattern`: literal text
 /// matches itself, `{name}` one or more characters but `/`, `{+name}` and
 /// `{#name}` one or more of any.
-pub fn matches(pattern: []const u8, uri: []const u8) bool {
-    // An expression matched: where the pattern goes on after it, and where
-    // what it matches ends, one character in at first and moved on where the
-    // rest of the pattern does not match from there.
-    const Matched = struct { after: usize, end: usize };
-    // The last expression of any characters, and the last of a segment's
-    // since. Nothing before either is tried again: it ends as early as it
-    // can, and the expression after it takes whatever it leaves.
-    var any: ?Matched = null;
-    var segment: ?Matched = null;
-    // Where the first segment expression since `any` begins.
-    var first: usize = 0;
-    var p: usize = 0;
-    var u: usize = 0;
-    while (p < pattern.len or u < uri.len) {
-        if (p < pattern.len and u < uri.len) {
-            if (pattern[p] != '{') {
-                if (uri[u] == pattern[p]) {
-                    p += 1;
-                    u += 1;
-                    continue;
-                }
-            } else {
-                const close_at = std.mem.findScalarPos(u8, pattern, p, '}') orelse return false;
-                const wide = pattern[p + 1] == '+' or pattern[p + 1] == '#';
-                if (wide or uri[u] != '/') {
-                    const matched: Matched = .{ .after = close_at + 1, .end = u + 1 };
-                    if (wide) {
-                        any = matched;
-                        segment = null;
-                    } else {
-                        if (segment == null) first = u;
-                        segment = matched;
-                    }
-                    p = matched.after;
-                    u = matched.end;
-                    continue;
-                }
-            }
-        }
-        // The pattern does not go on here: the last expression takes one
-        // character more.
-        if (segment) |*s| if (s.end < uri.len and uri[s.end] != '/') {
-            s.end += 1;
-            p = s.after;
-            u = s.end;
-            continue;
-        };
-        const w = if (any) |*a| a else return false;
-        if (w.end == uri.len) return false;
-        if (segment != null) {
-            // Begun anywhere in this segment, the first segment expression
-            // ends where it has ended already: it begins past the next `/`.
-            const slash = std.mem.findScalarPos(u8, uri, first, '/') orelse return false;
-            w.end += slash + 1 - first;
-            segment = null;
-        } else w.end += 1;
-        p = w.after;
-        u = w.end;
-    }
-    return true;
-}
+pub const matches = template.matches;
 
 fn getPrompt(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
     const p = try s.parseParams(types.GetPromptParams, arena, request.params) orelse return failure(.invalid_params, "params are not what the schema says");

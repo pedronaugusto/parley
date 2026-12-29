@@ -34,6 +34,8 @@ pub const PromptResult = @import("registry.zig").PromptResult;
 pub const PromptHandler = @import("registry.zig").PromptHandler;
 /// A request's `_meta`, read.
 pub const meta = @import("meta.zig");
+/// Resource templates: whether a URI is a template's, and its variables.
+pub const template = @import("template.zig");
 /// The state a handler keeps across rounds, sealed.
 pub const state = @import("state.zig");
 /// The tasks extension: the tasks a server holds, and how they are written.

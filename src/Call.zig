@@ -20,6 +20,7 @@ const std = @import("std");
 const strand = @import("strand");
 const types = @import("types.zig");
 const wire = @import("wire.zig");
+const template = @import("template.zig");
 const Validator = @import("Validator.zig");
 const Context = @import("context.zig").Context;
 const Sink = @import("context.zig").Sink;
@@ -46,6 +47,8 @@ validator: ?*const Validator,
 responses: ?[]const u8 = null,
 /// Private: the handler's state from the round before, opened.
 state_in: ?[]const u8 = null,
+/// Private: what the expressions of the template a read matched stand for.
+variables: []const template.Variable = &.{},
 /// Private: input asked for in this round.
 pending: std.ArrayList(Pending) = .empty,
 /// Private: the handler's state for the next round.
@@ -146,6 +149,18 @@ pub fn sample(call: *Call, key: []const u8, request: types.CreateMessageParams) 
 pub fn roots(call: *Call, key: []const u8) Error!?types.ListRootsResult {
     const raw = try call.input(key, .roots) orelse return null;
     return try parseAnswer(types.ListRootsResult, call.arena, raw, call.limits);
+}
+
+/// What the template's expression `name` stands for in the URI being read:
+/// `42` for `id`, where `db://users/{id}` was read as `db://users/42`. Null
+/// for a name the template does not have, and outside a template's read. A
+/// `{name}` value is percent-decoded, so it may hold a `/` or be `..`; a
+/// `{+name}` or `{#name}` one is as the URI has it. Either is the client's
+/// text: check it before it names a file.
+pub fn variable(call: *const Call, name: []const u8) ?[]const u8 {
+    return for (call.variables) |v| {
+        if (std.mem.eql(u8, v.name, name)) break v.value;
+    } else null;
 }
 
 /// Answers the request with a task (the tasks extension) and goes on as

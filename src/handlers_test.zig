@@ -395,3 +395,29 @@ fn removeCanceled(io: Io, kind: Kind) anyerror!void {
 test "a canceled remove of what is being read returns Canceled, and the last read to end frees it" {
     try simulated(removeCanceled);
 }
+
+/// Answers with what two of a template's expressions stand for, and says
+/// which name it does not have.
+fn describeCell(_: *Counter, call: *Call, uri: []const u8) Call.Error!parley.ReadResult {
+    const contents = try call.arena.alloc(parley.types.ResourceContents, 1);
+    contents[0] = .{ .uri = uri, .text = try call.arena.print("{s} of {s}, {s}", .{
+        call.variable("cell") orelse return error.HandlerFailed,
+        call.variable("sheet") orelse return error.HandlerFailed,
+        call.variable("book") orelse "no book",
+    }) };
+    return .{ .contents = contents };
+}
+
+test "a template's read sees what each expression stands for, and a resource's sees none" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var counter: Counter = .{ .name = "cells" };
+    var s = try newServer(testing.allocator, io);
+    defer s.deinit(io);
+    try s.addTemplateFor(io, .{ .uri_template = "sheet://{sheet}/{cell}", .name = "a cell" }, &counter, describeCell);
+    try s.addResourceFor(io, .{ .uri = "sheet://plain", .name = "plain" }, &counter, describeCell);
+    try expectContains(try ask(&s, io, a, "resources/read", "\"uri\":\"sheet://my%20costs/B4\","), "\"text\":\"B4 of my costs, no book\"");
+    try testing.expectEqualStrings("the handler failed", try ask(&s, io, a, "resources/read", "\"uri\":\"sheet://plain\","));
+}
