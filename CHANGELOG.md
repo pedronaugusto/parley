@@ -6,8 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `Client.callTool`, `Client.readResource`, `Client.getPrompt` and `Client.list` end in a `Client.CallOptions` in place of a `?*Client.Diagnostics`: write `.{}` for `null`, and `.{ .diagnostics = &why }` for `&why`.
+- A client's transport is closed before the client is freed: `http.Transport.close` (as `stdio.Channel.deinit`) comes before `Client.deinit`, so `defer client.deinit()` stands above `defer remote.close(io)`. The task that reads the session's stream hands the client what it reads, and its end.
+- A `Client.Transport` of a program's own hands a notification that belongs to no request to `Client.hear`, and calls `Client.disconnected` when the stream those come on ends. `Client.Exchange` has the fields `progress`, `subscription` and `reported`, and `Client` has `cache`, `discovery`, `hub` and `watching`, which `Client.init` sets.
+- `compat.canceledRequest` is `notice.canceled`, which takes the limits last.
+- `stdio.Channel.waiting`, private, holds the exchange of each request that waits.
+
 ### Added
 
+- `Client.subscribe` and `Client.unsubscribe`: a `Subscription` hears that a list, a watched resource or a task changed, over `subscriptions/listen` (2026-07-28) or the session's own stream, and says why it ended.
+- `Client.CallOptions.progress`: what hears how far a call is, on the task that makes it. `Client.Options.notices` hears the server's log lines, asked for with `Client.Options.log_level`, and notifications of its own.
+- `Client.listTools`, `Client.listPrompts`, `Client.listResources`, `Client.listTemplates` and `Client.listAll`, which walk every page: a cursor given twice, more pages than `Client.Limits.pages` or more bytes than `Client.Limits.listing` is `EndlessList`.
+- `Client.CallOptions.timeout`, and `Client.CallOptions.meta`, a caller's members of the request's `_meta`.
+- `Client.complete`, `Client.ping`, `Client.request` and `Client.notify`.
+- `Client.Options.cache`: the answers a 2026-07-28 server says are fresh, kept and given again (`Cache`); `Client.forget` drops them. Off unless given.
+- `Client.Options.middleware`: steps around every call a program makes (`around.Around`).
+- `Client.Options.extensions`, the extensions a client declares; `Client.extension` and `Client.capabilities` read the server's.
+- `Client.Handlers.elicit_url` answers a server that asks for a URL to be opened. A mode of elicitation the client did not declare is refused as invalid params.
+- `Client.known` and `Client.connectKnown`: a client that starts from a stored answer to `server/discover`.
+- `Client.ToolOutcome.meta`: a tool result's `_meta`.
+- `types.Tool`, a tool as listed.
 - `Call.variable(name)`: what an expression of a resource template stands for in the URI being read. `parley.template` matches a URI and gives its variables without a server.
 - `Loopback`: a client joined in memory to a server the program holds, over stdio's own two ends.
 
