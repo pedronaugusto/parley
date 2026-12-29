@@ -1157,21 +1157,21 @@ pub const Channel = struct {
                     }
                     _ = ch.in.reader().discardDelimiterInclusive('\n') catch |discard_err| switch (discard_err) {
                         // The server's output ended within the overlong line,
-                        // or broke: the reading ends, with a cancel of it.
-                        error.ReadFailed => return switch (ch.in.settle(error.ReadFailed)) {
-                            error.Canceled => error.Canceled,
-                            error.ReadFailed => {},
-                        },
+                        // or broke.
+                        error.ReadFailed => |e| return ch.broke(e),
                         error.EndOfStream => return,
                     };
                     continue;
                 },
-                error.ReadFailed => return,
+                error.ReadFailed => |e| return ch.broke(e),
             };
             const at_end = if (ch.in.reader().peekByte()) |_| blk: {
                 ch.in.reader().toss(1);
                 break :blk false;
-            } else |_| true;
+            } else |err| switch (err) {
+                error.EndOfStream => true,
+                error.ReadFailed => |e| return ch.broke(e),
+            };
             const bytes = std.mem.trimEnd(u8, line_buffer.written(), "\r");
             if (bytes.len != 0) ch.handle(io, client, bytes) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
@@ -1181,6 +1181,15 @@ pub const Channel = struct {
             };
             if (at_end) return;
         }
+    }
+
+    /// What a failed read of the server's output ends the reading with: a
+    /// cancel of it, or nothing where the output broke, which is its end.
+    fn broke(ch: *const Channel, failed: error{ReadFailed}) Io.Cancelable!void {
+        return switch (ch.in.settle(failed)) {
+            error.Canceled => error.Canceled,
+            error.ReadFailed => {},
+        };
     }
 
     /// One frame from the server: a message, or a batch where the
@@ -1346,3 +1355,27 @@ pub const Channel = struct {
         }
     }
 };
+
+test "a reading of the server's output that is canceled ends canceled, and one that breaks ends" {
+    const Broken = struct {
+        cause: anyerror,
+
+        fn why(context: *const anyopaque) ?anyerror {
+            const broken: *const @This() = @ptrCast(@alignCast(context)); // safe: the end below passes its Broken
+            return broken.cause;
+        }
+    };
+    const io = std.testing.io;
+    for ([_]anyerror{ error.Canceled, error.ConnectionResetByPeer }) |cause| {
+        const broken: Broken = .{ .cause = cause };
+        var buffer: [16]u8 = undefined;
+        var in: Io.Reader = .{ .vtable = Io.Reader.failing.vtable, .buffer = &buffer, .seek = 0, .end = 0 };
+        var out: Io.Writer.Discarding = .init(&.{});
+        var channel: Channel = .init(std.testing.allocator, .init(&in, &broken, Broken.why), .causeless(&out.writer));
+        var client: Client = .init(std.testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+        defer client.deinit();
+        defer channel.deinit(io);
+        const ended = channel.readLoop(io, &client);
+        if (cause == error.Canceled) try std.testing.expectError(error.Canceled, ended) else try ended;
+    }
+}
