@@ -242,12 +242,12 @@ test "a tool that is not listed is called by its name, is in no list, and tells 
     s.options.page_size = 1;
     try s.addTool(io, .{ .name = "shown" }, echo);
 
-    var listener: subscriptions.Listener = .{ .id = null, .lists = .initOne(.tools) };
+    var listener: subscriptions.Listener = .{ .lists = .initOne(.tools) };
     defer listener.deinit(testing.allocator);
     try s.hub.add(io, testing.allocator, &listener, 1);
     defer s.hub.remove(io, &listener);
     try s.addTool(io, .{ .name = "quiet", .listed = false }, echo);
-    try testing.expect(!listener.takeLists(io).contains(.tools));
+    try testing.expect(try listener.take(io, testing.allocator) == null);
 
     const listed = try ask(&s, io, a, "tools/list", "");
     try expectContains(listed, "\"name\":\"shown\"");
@@ -257,10 +257,10 @@ test "a tool that is not listed is called by its name, is in no list, and tells 
     try expectContains(try ask(&s, io, a, "tools/call", "\"name\":\"quiet\",\"arguments\":{\"text\":\"heard\"},"), "\"text\":\"heard\"");
 
     try testing.expect(try s.removeTool(io, "quiet", null));
-    try testing.expect(!listener.takeLists(io).contains(.tools));
+    try testing.expect(try listener.take(io, testing.allocator) == null);
     try expectContains(try ask(&s, io, a, "tools/call", "\"name\":\"quiet\","), "Unknown tool: quiet");
     try testing.expect(try s.removeTool(io, "shown", null));
-    try testing.expect(listener.takeLists(io).contains(.tools));
+    try testing.expect((try listener.take(io, testing.allocator)).?.lists.contains(.tools));
 }
 
 const uri_template = "test://items/{id}";

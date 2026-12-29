@@ -348,7 +348,6 @@ fn clientRound(io: Io, h: *Harness, revisions: []const parley.Revision, expected
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var answers: parley.Client.Handlers = .{ .elicit = acceptEmpty };
     var client: parley.Client = .init(testing.allocator, remote.transport(), .{
         .info = .{ .name = "c", .version = "1" },
@@ -357,16 +356,17 @@ fn clientRound(io: Io, h: *Harness, revisions: []const parley.Revision, expected
         .revisions = revisions,
     });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
     try expect.equal(expected, client.era);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    _ = try client.list(io, a, "tools/list", null, null);
-    const echoed = try client.callTool(io, a, "echo", .{ .text = "over http" }, null);
+    _ = try client.list(io, a, "tools/list", null, .{});
+    const echoed = try client.callTool(io, a, "echo", .{ .text = "over http" }, .{});
     try testing.expectEqualStrings("over http", echoed.content[0].text.text);
     // The user filled nothing: the form's default is the client's to apply.
-    const greeted = try client.callTool(io, a, "greet", .{}, null);
+    const greeted = try client.callTool(io, a, "greet", .{}, .{});
     try testing.expectEqualStrings("{\"name\":\"ada\"}", greeted.content[0].text.text);
 }
 
@@ -389,13 +389,13 @@ test "a client whose session the server ended connects again on the same transpo
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(testing.allocator, remote.transport(), .{
         .info = .{ .name = "c", .version = "1" },
         .validator = null,
         .revisions = &.{.@"2025-11-25"},
     });
     defer client.deinit();
+    defer remote.close(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -406,8 +406,55 @@ test "a client whose session the server ended connects again on the same transpo
     try expect.equal(std.http.Status.no_content, ended.status);
     try client.connect(io);
     try testing.expect(!std.mem.eql(u8, first, remote.session.?));
-    const echoed = try client.callTool(io, a, "echo", .{ .text = "again" }, null);
+    const echoed = try client.callTool(io, a, "echo", .{ .text = "again" }, .{});
     try testing.expectEqualStrings("again", echoed.content[0].text.text);
+}
+
+/// Counts the reports of a call's progress.
+const Reports = struct {
+    progress: parley.Client.Progress = .{ .reportFn = hear },
+    count: u32 = 0,
+
+    fn hear(p: *parley.Client.Progress, _: Io, _: parley.Client.Report) void {
+        const r: *Reports = @alignCast(@fieldParentPtr("progress", p));
+        r.count += 1;
+    }
+};
+
+test "a client over HTTP hears a call's progress and a list's changes, in either era" {
+    const io = testing.io;
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    for ([_]parley.Revision{ .@"2026-07-28", .@"2025-11-25" }) |revision| {
+        var remote: Transport = .init(testing.allocator, &h.client, url, .{});
+        defer remote.deinit();
+        var client: parley.Client = .init(testing.allocator, remote.transport(), .{
+            .info = .{ .name = "c", .version = "1" },
+            .validator = null,
+            .revisions = &.{revision},
+        });
+        defer client.deinit();
+        defer remote.close(io);
+        try client.connect(io);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var reports: Reports = .{};
+        _ = try client.callTool(io, a, "counted", .{}, .{ .progress = &reports.progress });
+        try expect.equal(@as(u32, 2), reports.count);
+
+        const changes = try client.subscribe(io, a, .{ .tools_list_changed = true }, .{});
+        defer client.unsubscribe(io, changes);
+        try h.core.addTool(io, .{ .name = "late" }, counted);
+        const within: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } };
+        try testing.expect((try changes.next(io, a, within)).?.tools);
+        try testing.expect(try h.core.removeTool(io, "late", null));
+        try testing.expect((try changes.next(io, a, within)).?.tools);
+        try testing.expect(changes.end(io) == null);
+    }
 }
 
 /// A session server whose answer to a call is its script's, in place of
@@ -491,7 +538,7 @@ const Scripted = struct {
     /// Connects, and calls a tool.
     fn call(s: *Scripted, io: Io, arena: std.mem.Allocator) !parley.Client.ToolOutcome {
         try s.client.connect(io);
-        return s.client.callTool(io, arena, "any", .{}, null);
+        return s.client.callTool(io, arena, "any", .{}, .{});
     }
 
     fn handle(h: *uplink.server.Handler, io: Io, request: *uplink.server.Request, response: *uplink.server.Response) anyerror!void {
@@ -697,13 +744,13 @@ test "a session client with no task for the session's stream is refused at conne
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(testing.allocator, remote.transport(), .{
         .info = .{ .name = "c", .version = "1" },
         .validator = null,
         .revisions = &.{.@"2025-11-25"},
     });
     defer client.deinit();
+    defer remote.close(io);
     try expect.failure(error.ConcurrencyUnavailable, client.connect(serial.io()));
 }
 
@@ -717,13 +764,13 @@ test "a request the Io has no task to bound is refused by name before it is sent
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(testing.allocator, remote.transport(), .{
         .info = .{ .name = "c", .version = "1" },
         .validator = null,
         .revisions = &.{.@"2025-11-25"},
     });
     defer client.deinit();
+    defer remote.close(io);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var exchange: parley.Client.Exchange = .{
@@ -772,13 +819,13 @@ test "connect returns once the session's stream is answered, however late its ta
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(testing.allocator, remote.transport(), .{
         .info = .{ .name = "c", .version = "1" },
         .validator = null,
         .revisions = &.{.@"2025-11-25"},
     });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(late.io());
     // The server holds the session's stream before the client's first
     // request: a server-to-client request a tool call starts goes to it.
@@ -1018,7 +1065,7 @@ test "a client that closes its stream stops the call: the handler is canceled" {
 fn callStall(client: *parley.Client, io: Io) parley.Client.CallError!void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    _ = try client.callTool(io, arena.allocator(), "stall", .{}, null);
+    _ = try client.callTool(io, arena.allocator(), "stall", .{}, .{});
 }
 
 test "a session's call over HTTP that times out, or is canceled, is stopped at the server" {
@@ -1031,7 +1078,6 @@ test "a session's call over HTTP that times out, or is canceled, is stopped at t
     for ([_]Io.Duration{ .fromSeconds(1), .fromSeconds(60) }, [_]bool{ false, true }) |timeout, canceled| {
         var remote: Transport = .init(testing.allocator, &h.client, url, .{});
         defer remote.deinit();
-        defer remote.close(io);
         var client: parley.Client = .init(testing.allocator, remote.transport(), .{
             .info = .{ .name = "c", .version = "1" },
             .validator = null,
@@ -1039,6 +1085,7 @@ test "a session's call over HTTP that times out, or is canceled, is stopped at t
             .timeout = timeout,
         });
         defer client.deinit();
+        defer remote.close(io);
         try client.connect(io);
         Stall.started.store(false, .release);
         Stall.canceled.store(false, .release);
@@ -1115,13 +1162,13 @@ test "a session's call canceled as its user is asked to sign in ends then, and t
         var auth: Unanswered = .{};
         var remote: Transport = .init(testing.allocator, &h.client, url, .{ .authorization = &auth.authorizing });
         defer remote.deinit();
-        defer remote.close(io);
         var client: parley.Client = .init(testing.allocator, remote.transport(), .{
             .info = .{ .name = "c", .version = "1" },
             .validator = null,
             .revisions = &.{.@"2025-11-25"},
         });
         defer client.deinit();
+        defer remote.close(io);
         try client.connect(io);
         shutting.shut.store(true, .release);
         auth.held.store(held, .release);
@@ -1151,7 +1198,7 @@ const StallStreaming = struct {
 fn callStallStreaming(client: *parley.Client, io: Io) parley.Client.CallError!void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    _ = try client.callTool(io, arena.allocator(), "stall_streaming", .{}, null);
+    _ = try client.callTool(io, arena.allocator(), "stall_streaming", .{}, .{});
 }
 
 test "a call canceled while its answer's event stream is read comes back Canceled" {
@@ -1164,13 +1211,13 @@ test "a call canceled while its answer's event stream is read comes back Cancele
     const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
     var remote: Transport = .init(testing.allocator, &h.client, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(testing.allocator, remote.transport(), .{
         .info = .{ .name = "c", .version = "1" },
         .validator = null,
         .revisions = &.{.@"2026-07-28"},
     });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
     StallStreaming.started.store(false, .release);
     var calling = try io.concurrent(callStallStreaming, .{ &client, io });

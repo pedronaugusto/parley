@@ -10,6 +10,7 @@ const strand = @import("strand");
 const types = @import("types.zig");
 const wire = @import("wire.zig");
 const meta = @import("meta.zig");
+const notice = @import("notice.zig");
 const state = @import("state.zig");
 const registry = @import("registry.zig");
 const template = @import("template.zig");
@@ -478,7 +479,7 @@ pub fn setCompleter(s: *Server, completer: *Completer) void {
 
 /// The resource `uri` changed: streams watching it are told.
 pub fn resourceUpdated(s: *Server, io: Io, uri: []const u8) void {
-    s.hub.changed(io, .resource, uri);
+    s.hub.changed(io, .resource, uri, .itself);
 }
 
 fn keyOf(entry: anytype) []const u8 {
@@ -1651,7 +1652,7 @@ fn recordRound(s: *Server, run: *Run, returned: Call.Error!registry.ToolResult) 
         run.release();
         return;
     };
-    s.hub.changed(io, .task, &n.id);
+    s.hub.changed(io, .task, &n.id, .itself);
     // Let go after the next round holds the tool: between, a remove could free it.
     defer run.release();
     if (n.again) try s.startRound(io, task, run.tool, null, n.state);
@@ -1832,7 +1833,7 @@ fn taskRequest(s: *Server, io: Io, arena: Allocator, request: wire.Request, cont
             },
         }
     }
-    if (changed) s.hub.changed(io, .task, &id);
+    if (changed) s.hub.changed(io, .task, &id, .itself);
     if (next) |responses| try s.startRound(io, task, tool.?, responses, task.state);
     var out: Result = .begin(s, arena, context.revision);
     try out.end(s, null, false);
@@ -1840,7 +1841,7 @@ fn taskRequest(s: *Server, io: Io, arena: Allocator, request: wire.Request, cont
 }
 
 /// The task `id` as `form` writes it, or null when it is not held.
-fn taskJson(s: *Server, io: Io, arena: Allocator, id: []const u8, principal: ?[]const u8, form: tasks.Form) BuildError!?[]const u8 {
+fn taskJson(s: *Server, io: Io, arena: Allocator, id: []const u8, principal: ?[]const u8, form: tasks.Form) Allocator.Error!?[]const u8 {
     const table = &s.task_table.?;
     var held = table.lock(io);
     defer held.deinit(io);
@@ -2025,7 +2026,7 @@ fn complete(s: *Server, io: Io, arena: Allocator, request: wire.Request, context
 fn listen(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
     const p = try s.parseParams(types.ListenParams, arena, request.params) orelse return failure(.invalid_params, "params are not what the schema says");
     const caps = try s.capabilitiesNow(io);
-    var listener: subscriptions.Listener = .{ .id = request.id, .lists = .empty };
+    var listener: subscriptions.Listener = .{ .lists = .empty };
     defer listener.deinit(s.gpa);
     var agreed: types.SubscriptionFilter = .{};
     if ((p.notifications.tools_list_changed orelse false) and caps.tools != null) {
@@ -2085,7 +2086,7 @@ fn listen(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: 
     defer if (sink.end) |end| end.detach(io);
 
     const tag = try subscriptionMeta(arena, request.id);
-    try s.notify(io, arena, sink, "notifications/subscriptions/acknowledged", .{ .notifications = agreed }, tag);
+    try s.notify(io, arena, sink, wire.notifications.acknowledged, .{ .notifications = agreed }, tag);
     var seen: u32 = 0;
     while (true) {
         const timeout: Io.Timeout = if (sink.keep_alive) |every| .{ .duration = .{ .raw = aegis.units.clampSpan(every), .clock = .awake } } else .none;
@@ -2099,31 +2100,25 @@ fn listen(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: 
         if (listener.ended(io)) return error.Closed;
         var turn: std.heap.ArenaAllocator = .init(s.gpa);
         defer turn.deinit();
-        const changed = listener.takeLists(io);
-        if (changed.contains(.tools)) try s.notify(io, turn.allocator(), sink, "notifications/tools/list_changed", .{}, tag);
-        if (changed.contains(.prompts)) try s.notify(io, turn.allocator(), sink, "notifications/prompts/list_changed", .{}, tag);
-        if (changed.contains(.resources)) try s.notify(io, turn.allocator(), sink, "notifications/resources/list_changed", .{}, tag);
-        if (changed.contains(.resource)) {
-            const uris = listener.takeChanged(io, turn.allocator(), .resource) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.Canceled => return error.Canceled,
-            };
-            for (uris) |uri| try s.notify(io, turn.allocator(), sink, "notifications/resources/updated", .{ .uri = uri }, tag);
-        }
-        if (changed.contains(.task)) {
-            const ids = listener.takeChanged(io, turn.allocator(), .task) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.Canceled => return error.Canceled,
-            };
-            for (ids) |id| if (try s.taskJson(io, turn.allocator(), id, context.principal, .notified)) |json| {
-                try s.notify(io, turn.allocator(), sink, "notifications/tasks", Raw{ .bytes = json }, tag);
-            };
-        }
+        try s.notifyChanges(io, turn.allocator(), &listener, context, sink, tag);
         if (listener.closed(io)) break;
     }
     var out: Writer.Allocating = .init(arena);
     out.writer.print("{{\"resultType\":\"complete\",\"_meta\":{{{s}}}}}", .{tag}) catch return error.OutOfMemory;
     return .{ .result = .{ .json = out.written() } };
+}
+
+/// Writes what `listener` has pending, a notification each, `tag` in each
+/// one's `_meta` as `notify` takes it.
+pub fn notifyChanges(s: *Server, io: Io, arena: Allocator, listener: *subscriptions.Listener, context: *const Context, sink: Sink, tag: []const u8) HandleError!void {
+    const taken = try listener.take(io, arena) orelse return;
+    for ([_]subscriptions.Kind{ .tools, .prompts, .resources }) |kind| {
+        if (taken.lists.contains(kind)) try s.notify(io, arena, sink, notice.listChanged(kind), .{}, tag);
+    }
+    for (taken.resources) |uri| try s.notify(io, arena, sink, wire.notifications.updated, .{ .uri = uri }, tag);
+    for (taken.tasks) |id| if (try s.taskJson(io, arena, id, context.principal, .notified)) |json| {
+        try s.notify(io, arena, sink, wire.notifications.task, Raw{ .bytes = json }, tag);
+    };
 }
 
 /// `"io.modelcontextprotocol/subscriptionId":<id>`.

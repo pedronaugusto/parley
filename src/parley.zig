@@ -12,6 +12,14 @@ pub const Revision = @import("revision.zig").Revision;
 pub const Server = @import("Server.zig");
 pub const stdio = @import("stdio.zig");
 pub const Client = @import("Client.zig");
+/// What a server says changed, as `Client.subscribe` gives it.
+pub const Subscription = @import("Subscription.zig");
+/// The notifications of a server's, read.
+pub const notice = @import("notice.zig");
+/// The form of what a program puts around a request (`Client.Middleware`).
+pub const around = @import("around.zig");
+/// The answers a client keeps, where it is told to (`Client.Options.cache`).
+pub const Cache = @import("Cache.zig");
 /// A client and a server the program holds, joined in memory.
 pub const Loopback = @import("Loopback.zig");
 /// The revisions before 2026-07-28: a session opened by `initialize`.

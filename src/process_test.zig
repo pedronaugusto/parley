@@ -37,7 +37,7 @@ test "a server process answers its client, and ends when its input does" {
     try testing.expectEqualStrings("parley-fixture", child.client.server_info.?.name);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const echoed = try child.client.callTool(io, arena.allocator(), "echo", .{ .text = "over a pipe" }, null);
+    const echoed = try child.client.callTool(io, arena.allocator(), "echo", .{ .text = "over a pipe" }, .{});
     try testing.expectEqualStrings("over a pipe", echoed.content[0].text.text);
     const term = try child.close(io);
     try expect.equal(@as(?u32, 0), process.exitCode(term));
@@ -59,7 +59,7 @@ test "the README's server answers a call of its tool" {
     try testing.expectEqualStrings("parley-example", child.client.server_info.?.name);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const added = try child.client.callTool(io, arena.allocator(), "add", .{ .numbers = [_]i64{ 1, 2, 39 } }, null);
+    const added = try child.client.callTool(io, arena.allocator(), "add", .{ .numbers = [_]i64{ 1, 2, 39 } }, .{});
     try testing.expect(!added.is_error);
     try testing.expectEqualStrings("{\"total\":42}", added.structured.?.bytes);
     try expect.equal(@as(?u32, 0), process.exitCode(try child.close(io)));
@@ -98,7 +98,7 @@ test "a server given the longest grace ends when its input does" {
 }
 
 fn callEcho(child: *process.Child, io: std.Io, arena: std.mem.Allocator, text: []const u8) parley.Client.CallError!parley.Client.ToolOutcome {
-    return child.client.callTool(io, arena, "echo", .{ .text = text }, null);
+    return child.client.callTool(io, arena, "echo", .{ .text = text }, .{});
 }
 
 /// Kills the server after ten seconds: what waits on its input ends then.

@@ -383,9 +383,9 @@ fn run(gpa: std.mem.Allocator, io: Io, web: *uplink.Client, url: []const u8, opt
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, web, url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
 }
 
@@ -1161,15 +1161,15 @@ test "a client signs in when the server asks, and steps up for a tool that needs
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    _ = try client.list(io, arena, "tools/list", null, null);
-    _ = try client.callTool(io, arena, "read", .{}, null);
+    _ = try client.list(io, arena, "tools/list", null, .{});
+    _ = try client.callTool(io, arena, "read", .{}, .{});
     provider.mutex.lockUncancelable(io);
     try expect.equal(@as(u32, 1), provider.sign_ins);
     try expect.equal(@as(u32, 1), provider.registrations);
@@ -1182,7 +1182,7 @@ test "a client signs in when the server asks, and steps up for a tool that needs
 
     // A tool that needs a scope the token lacks: a 403, and a step-up that
     // keeps what was granted.
-    _ = try client.callTool(io, arena, "write", .{}, null);
+    _ = try client.callTool(io, arena, "write", .{}, .{});
     provider.mutex.lockUncancelable(io);
     try expect.equal(@as(u32, 2), provider.sign_ins);
     try expect.equal(@as(u32, 1), provider.registrations);
@@ -1239,13 +1239,13 @@ fn dpopRound(nonces: bool) !void {
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    _ = try client.callTool(io, arena_state.allocator(), "read", .{}, null);
+    _ = try client.callTool(io, arena_state.allocator(), "read", .{}, .{});
     {
         provider.mutex.lockUncancelable(io);
         defer provider.mutex.unlock(io);
@@ -1254,7 +1254,7 @@ fn dpopRound(nonces: bool) !void {
     }
     // The MCP server challenges with both schemes, and names the scope in
     // the DPoP one, by which the token came.
-    _ = try client.callTool(io, arena_state.allocator(), "write", .{}, null);
+    _ = try client.callTool(io, arena_state.allocator(), "write", .{}, .{});
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
     try expect.equal(@as(u32, 2), provider.sign_ins);
@@ -1386,15 +1386,15 @@ test "enterprise-managed authorization: no sign-in; the identity provider's ID-J
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    _ = try client.callTool(io, arena, "read", .{}, null);
-    _ = try client.callTool(io, arena, "write", .{}, null);
+    _ = try client.callTool(io, arena, "read", .{}, .{});
+    _ = try client.callTool(io, arena, "write", .{}, .{});
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
     try expect.equal(@as(u32, 0), provider.sign_ins);
@@ -1427,13 +1427,13 @@ test "a workload's token as the grant: no client, no sign-in" {
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, mcp.url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "parley-test", .version = "0" }, .validator = null });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    _ = try client.callTool(io, arena_state.allocator(), "read", .{}, null);
+    _ = try client.callTool(io, arena_state.allocator(), "read", .{}, .{});
     provider.mutex.lockUncancelable(io);
     defer provider.mutex.unlock(io);
     try expect.equal(@as(u32, 0), provider.sign_ins);

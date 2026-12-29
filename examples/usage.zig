@@ -17,6 +17,7 @@ pub fn main(init: std.process.Init) !void {
     try overStdio(io, gpa, &server);
     try inMemory(io, gpa, &server);
     try overHttp(io, gpa, &server);
+    try overChanges(io, gpa);
     try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
 }
 
@@ -47,7 +48,7 @@ fn overProcess(io: Io, gpa: std.mem.Allocator, self: []const u8) !void {
     });
     defer child.deinit(io);
     try child.client.connect(io);
-    const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Porto" }, null);
+    const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Porto" }, .{});
     // --- README:process ---
     std.debug.assert(std.mem.find(u8, outcome.structured.?.bytes, "Porto") != null);
 }
@@ -115,9 +116,35 @@ fn inMemory(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {
     });
     defer joined.close(io);
     try joined.client.connect(io);
-    const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Faro" }, null);
+    const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Faro" }, .{});
     // --- README:loopback ---
     std.debug.assert(std.mem.find(u8, outcome.structured.?.bytes, "Faro") != null);
+}
+
+fn overChanges(io: Io, gpa: std.mem.Allocator) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var server = try newServer(gpa, io);
+    defer server.deinit(io);
+    const joined = try parley.Loopback.open(gpa, io, &server, .{
+        .client = .{ .info = .{ .name = "weather-app", .version = "1.0.0" }, .validator = null },
+    });
+    defer joined.close(io);
+    const client = &joined.client;
+    try client.connect(io);
+    // The server ends its streams, so the example's loop ends.
+    server.close(io);
+    // --- README:changes ---
+    // Every page of a list as one slice, fetched again when the server says
+    // it changed: the loop ends when the subscription does.
+    const changes = try client.subscribe(io, arena.allocator(), .{ .tools_list_changed = true }, .{});
+    defer client.unsubscribe(io, changes);
+    var tools = try client.listTools(io, arena.allocator(), .{});
+    while (try changes.next(io, arena.allocator(), .none)) |changed| {
+        if (changed.tools) tools = try client.listTools(io, arena.allocator(), .{});
+    }
+    // --- README:changes ---
+    std.debug.assert(tools.len == 2);
 }
 
 fn overHttp(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {
@@ -156,14 +183,14 @@ fn askOverHttp(io: Io, gpa: std.mem.Allocator, port: u16) !void {
     defer web.deinit(io);
     var remote: http.Transport = .init(gpa, &web, url, .{});
     defer remote.deinit();
-    defer remote.close(io);
     var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "weather-app", .version = "1.0.0" }, .validator = &validation.json_schema });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const outcome = try client.callTool(io, arena.allocator(), "forecast", .{ .city = "Lisbon" }, null);
+    const outcome = try client.callTool(io, arena.allocator(), "forecast", .{ .city = "Lisbon" }, .{});
     std.debug.assert(std.mem.find(u8, outcome.structured.?.bytes, "Lisbon") != null);
     // --- README:client ---
 }

@@ -198,7 +198,7 @@ pub fn progress(call: *Call, done: f64, total: ?f64, message: ?[]const u8) Error
     call.progress_sent = done;
     var out: std.Io.Writer.Allocating = .init(call.arena);
     const Params = struct { progressToken: types.Token, progress: f64, total: ?f64, message: ?[]const u8 };
-    writeNotification(&out.writer, types.valueOptions(call.arena, call.limits), "notifications/progress", Params{ .progressToken = token, .progress = done, .total = total, .message = message }) catch |err| return unwritten(err);
+    writeNotification(&out.writer, types.valueOptions(call.arena, call.limits), wire.notifications.progress, Params{ .progressToken = token, .progress = done, .total = total, .message = message }) catch |err| return unwritten(err);
     try call.sink.send(call.io, out.written());
 }
 
@@ -232,7 +232,7 @@ fn writeNotification(w: *std.Io.Writer, options: strand.json.WriteOptions, metho
 /// takes a `std.json.Value` only so.
 fn writeLog(w: *std.Io.Writer, options: strand.json.WriteOptions, level: types.LoggingLevel, logger: ?[]const u8, data: anytype) !void {
     const Named = struct { level: types.LoggingLevel, logger: ?[]const u8 };
-    try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":");
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"" ++ wire.notifications.log ++ "\",\"params\":");
     var params = try strand.json.writeObjectOpen(w, Named{ .level = level, .logger = logger }, options);
     try params.member("data", data);
     try params.close();

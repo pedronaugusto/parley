@@ -16,6 +16,27 @@ pub const subscription_id = "io.modelcontextprotocol/subscriptionId";
 pub const server_info = "io.modelcontextprotocol/serverInfo";
 pub const progress_token = "progressToken";
 
+/// The keys whose meaning in a request's `_meta` is the protocol's.
+pub const reserved = [_][]const u8{ protocol_version, client_info, client_capabilities, log_level, subscription_id, server_info, progress_token };
+
+/// The member of a request's params that names what it is about: a tool or a
+/// prompt, a resource, a task. HTTP carries it in `Mcp-Name` too
+/// (2026-07-28). Null for a method that has none.
+pub fn subjectOf(method: []const u8) ?[]const u8 {
+    const subjects = [_]struct { []const u8, []const u8 }{
+        .{ "tools/call", "name" },
+        .{ "prompts/get", "name" },
+        .{ "resources/read", "uri" },
+        // The tasks extension.
+        .{ "tasks/get", "taskId" },
+        .{ "tasks/update", "taskId" },
+        .{ "tasks/cancel", "taskId" },
+    };
+    return for (subjects) |s| {
+        if (std.mem.eql(u8, method, s[0])) break s[1];
+    } else null;
+}
+
 /// What `_meta` holds that a server acts on. A key that is absent is null.
 pub const Meta = struct {
     /// The version the request is in, as written.

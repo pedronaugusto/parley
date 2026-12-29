@@ -85,18 +85,18 @@ test "a 2026-07-28 server: discovered, listed, called, input given across rounds
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const listed = try client.list(io, a, "tools/list", null, null);
+    const listed = try client.list(io, a, "tools/list", null, .{});
     try testing.expect(std.mem.find(u8, listed, "\"name\":\"greet\"") != null);
-    const echoed = try client.callTool(io, a, "echo", .{ .text = "hello" }, null);
+    const echoed = try client.callTool(io, a, "echo", .{ .text = "hello" }, .{});
     try testing.expectEqualStrings("hello", echoed.content[0].text.text);
     var why: Client.Diagnostics = .{};
-    const greeted = client.callTool(io, a, "greet", .{}, &why) catch |err| {
+    const greeted = client.callTool(io, a, "greet", .{}, .{ .diagnostics = &why }) catch |err| {
         if (why.failure) |f| std.debug.print("greet: {t} {s}\n", .{ f.code, f.message });
         return err;
     };
     try testing.expectEqualStrings("{\"name\":\"ada\"}", greeted.content[0].text.text);
     var diagnostics: Client.Diagnostics = .{};
-    try expect.failure(error.Failed, client.callTool(io, a, "nope", .{}, &diagnostics));
+    try expect.failure(error.Failed, client.callTool(io, a, "nope", .{}, .{ .diagnostics = &diagnostics }));
     try expect.equal(parley.wire.Code.invalid_params, diagnostics.failure.?.code);
     wiring.to_server.close();
 }
@@ -113,7 +113,7 @@ fn answerSlowly(_: *Client.Handlers, io: Io, _: std.mem.Allocator, _: []const u8
 fn callGreet(client: *Client, io: Io) Client.CallError!void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    _ = try client.callTool(io, arena.allocator(), "greet", .{}, null);
+    _ = try client.callTool(io, arena.allocator(), "greet", .{}, .{});
 }
 
 test "a call canceled while the application answers the server's input comes back Canceled" {
@@ -182,12 +182,12 @@ test "a Raw's arguments: laid out over lines they are one message, and ones that
     const a = arena.allocator();
     cleaned.store(0, .monotonic);
     const laid_out: strand.json.Raw = .{ .bytes = "{\r\n  \"path\": \"/tmp\"\n}\n" };
-    const called = try client.callTool(io, a, "clean", laid_out, null);
+    const called = try client.callTool(io, a, "clean", laid_out, .{});
     try testing.expectEqualStrings("/tmp", called.content[0].text.text);
     // A trailing comma, values nested deeper than the client reads, and nothing at all.
     const nested = "{\"path\":" ++ @as([200]u8, @splat('[')) ++ @as([200]u8, @splat(']')) ++ "}";
     for ([_][]const u8{ "{\"path\":\"/tmp\",}", nested, "" }) |bytes| {
-        try expect.failure(error.Protocol, client.callTool(io, a, "clean", @as(strand.json.Raw, .{ .bytes = bytes }), null));
+        try expect.failure(error.Protocol, client.callTool(io, a, "clean", @as(strand.json.Raw, .{ .bytes = bytes }), .{}));
     }
     try expect.equal(1, cleaned.load(.monotonic));
     wiring.to_server.close();
@@ -215,7 +215,7 @@ test "arguments held as a std.json.Value are sent as they stand" {
     defer arena.deinit();
     const a = arena.allocator();
     const arguments = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"path\":\"/var\"}", .{});
-    const called = try client.callTool(io, a, "clean", arguments, null);
+    const called = try client.callTool(io, a, "clean", arguments, .{});
     try testing.expectEqualStrings("/var", called.content[0].text.text);
     wiring.to_server.close();
 }
@@ -262,10 +262,10 @@ test "a call the server runs as a task: polled, its input given, answered as if 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const knocked = try client.callTool(io, a, "knock", .{}, null);
+    const knocked = try client.callTool(io, a, "knock", .{}, .{});
     try testing.expectEqualStrings("{\"name\":\"ada\"}", knocked.content[0].text.text);
     var why: Client.Diagnostics = .{};
-    try expect.failure(error.Failed, client.callTool(io, a, "refuse", .{}, &why));
+    try expect.failure(error.Failed, client.callTool(io, a, "refuse", .{}, .{ .diagnostics = &why }));
     try expect.equal(parley.wire.Code.internal_error, why.failure.?.code);
     wiring.to_server.close();
 }
@@ -306,7 +306,7 @@ const Counting = struct {
 const Ended = union(enum) { called: Client.CallError!Client.ToolOutcome, late: Io.Cancelable!void };
 
 fn callNamed(client: *Client, io: Io, arena: std.mem.Allocator, name: []const u8, why: *Client.Diagnostics) Client.CallError!Client.ToolOutcome {
-    return client.callTool(io, arena, name, .{}, why);
+    return client.callTool(io, arena, name, .{}, .{ .diagnostics = why });
 }
 
 /// Calls the tool `name`: `error.Unended` when the call has not ended within
@@ -478,7 +478,7 @@ test "an input request's method is written back as JSON, its quotes and backslas
     // The method names nothing this client serves, which is what the call says: a method written
     // back unescaped makes a message that does not read, a protocol error.
     var why: Client.Diagnostics = .{};
-    try expect.failure(error.Failed, client.callTool(io, arena.allocator(), "odd", .{}, &why));
+    try expect.failure(error.Failed, client.callTool(io, arena.allocator(), "odd", .{}, .{ .diagnostics = &why }));
     try testing.expectEqualStrings("the input the task asks for was not given: MethodNotFound", why.failure.?.message);
     wiring.to_server.close();
 }
@@ -532,17 +532,17 @@ test "a tools/list that runs out of memory anywhere leaves the client whole" {
             var own: testing.FailingAllocator = .init(testing.allocator, .{});
             var client: Client = .init(own.allocator(), &canned.transport, .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
             defer client.deinit();
-            _ = try client.list(io, call.allocator(), "tools/list", null, null);
+            _ = try client.list(io, call.allocator(), "tools/list", null, .{});
             const failing = if (of_call) &call else &own;
             failing.fail_index = failing.alloc_index + index;
             // Growing in place counts as no allocation: none does.
             failing.resize_fail_index = failing.resize_index;
-            const listed = client.list(io, call.allocator(), "tools/list", null, null);
+            const listed = client.list(io, call.allocator(), "tools/list", null, .{});
             failing.fail_index = std.math.maxInt(usize);
             failing.resize_fail_index = std.math.maxInt(usize);
             if (listed) |_| {} else |_| try testing.expect(failing.has_induced_failure);
             if (!failing.has_induced_failure) break;
-            _ = try client.list(io, call.allocator(), "tools/list", null, null);
+            _ = try client.list(io, call.allocator(), "tools/list", null, .{});
         }
     }
 }
@@ -859,7 +859,7 @@ test "a session server: discover not understood, so initialize, then requests wi
     try expect.equal(parley.Revision.@"2025-06-18", client.revision);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const called = try client.callTool(io, arena.allocator(), "anything", .{}, null);
+    const called = try client.callTool(io, arena.allocator(), "anything", .{}, .{});
     try testing.expectEqualStrings("old school", called.content[0].text.text);
     wiring.to_server.close();
 }
@@ -918,7 +918,7 @@ test "a 2024-11-05 server: its revision taken, a batch from it taken, its reques
     try expect.equal(parley.Revision.@"2024-11-05", client.revision);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const called = try client.callTool(io, arena.allocator(), "anything", .{}, null);
+    const called = try client.callTool(io, arena.allocator(), "anything", .{}, .{});
     try testing.expectEqualStrings("batched", called.content[0].text.text);
     try server.answered.wait(io);
     wiring.to_server.close();
@@ -964,28 +964,28 @@ test "a tool's structured content is checked against the output schema tools/lis
     defer arena.deinit();
     const a = arena.allocator();
     // Before a listing there is nothing to check against.
-    _ = try client.callTool(io, a, "count", .{ .mode = "bad" }, null);
-    _ = try client.list(io, a, "tools/list", null, null);
-    const counted = try client.callTool(io, a, "count", .{ .mode = "good" }, null);
+    _ = try client.callTool(io, a, "count", .{ .mode = "bad" }, .{});
+    _ = try client.list(io, a, "tools/list", null, .{});
+    const counted = try client.callTool(io, a, "count", .{ .mode = "good" }, .{});
     try testing.expectEqualStrings("{\"count\":3,\"tag\":\"aa\"}", counted.structured.?.bytes);
     try expect.equal(0, counted.unchecked.len);
     var why: Client.Diagnostics = .{};
-    try expect.failure(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "bad" }, &why));
+    try expect.failure(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "bad" }, .{ .diagnostics = &why }));
     try testing.expectEqualStrings("/count", why.schema.?.instance_location);
     why = .{};
-    try expect.failure(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "none" }, &why));
+    try expect.failure(error.StructuredContentInvalid, client.callTool(io, a, "count", .{ .mode = "none" }, .{ .diagnostics = &why }));
     try testing.expect(why.schema.?.message.len != 0);
     // An error result answers the model, and is not checked.
-    try testing.expect((try client.callTool(io, a, "count", .{ .mode = "fail" }, null)).is_error);
-    const tagged = try client.callTool(io, a, "tagged", .{ .mode = "good" }, null);
+    try testing.expect((try client.callTool(io, a, "count", .{ .mode = "fail" }, .{})).is_error);
+    const tagged = try client.callTool(io, a, "tagged", .{ .mode = "good" }, .{});
     try expect.equal(1, tagged.unchecked.len);
     why = .{};
-    try expect.failure(error.OutputSchemaRefused, client.callTool(io, a, "broken", .{ .mode = "good" }, &why));
+    try expect.failure(error.OutputSchemaRefused, client.callTool(io, a, "broken", .{ .mode = "good" }, .{ .diagnostics = &why }));
     try testing.expect(std.mem.endsWith(u8, why.schema.?.schema_location, "/properties/count/type"));
     // A tool with no output schema is not checked.
-    _ = try client.callTool(io, a, "unlisted", .{ .mode = "bad" }, null);
+    _ = try client.callTool(io, a, "unlisted", .{ .mode = "bad" }, .{});
     // Without a validator, nothing is.
     client.options.validator = null;
-    _ = try client.callTool(io, a, "count", .{ .mode = "bad" }, null);
+    _ = try client.callTool(io, a, "count", .{ .mode = "bad" }, .{});
     wiring.to_server.close();
 }

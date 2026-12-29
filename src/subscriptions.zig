@@ -1,6 +1,8 @@
 //! Change notifications: the open `subscriptions/listen` streams (and a
 //! legacy session's stream, which is one more listener), each with the kinds
-//! it asked for, and the changes waiting for it.
+//! it asked for, and the changes waiting for it. A server's streams write
+//! what a listener has pending; a client's subscription hands it to the
+//! application.
 //!
 //! A change never queues: each listener keeps a flag per kind of list and
 //! one bit per resource it watches, set by whoever changes something and
@@ -18,7 +20,6 @@
 const std = @import("std");
 const expect = @import("shakedown").expect;
 const aegis = @import("aegis");
-const wire = @import("wire.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -52,6 +53,13 @@ const Watched = struct {
     /// One per name: changed and not yet written.
     changed: std.ArrayList(bool) = .empty,
 
+    /// The names that changed, as copies on `arena`.
+    fn copyChanged(w: *const Watched, arena: Allocator) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (w.changed.items, w.names.items) |changed, name| if (changed) try out.append(arena, try arena.dupe(u8, name));
+        return out.items;
+    }
+
     fn deinit(w: *Watched, gpa: Allocator) void {
         for (w.names.items) |n| gpa.free(n);
         w.names.deinit(gpa);
@@ -59,12 +67,29 @@ const Watched = struct {
     }
 };
 
+/// What `Listener.take` takes.
+pub const Taken = struct {
+    lists: std.EnumSet(Kind),
+    /// The watched URIs updated, and the watched tasks changed.
+    resources: []const []const u8,
+    tasks: []const []const u8,
+};
+
+/// Which watched names a change of one tells: itself, or also those it lies
+/// under, as an update may name a part of the resource that is watched
+/// (2026-07-28, `notifications/resources/updated`).
+pub const Reach = enum { itself, above };
+
+/// Whether `uri` is `watched`, or lies under it: past a `/`, a `?` or a `#`.
+pub fn covers(watched: []const u8, uri: []const u8) bool {
+    if (!std.mem.startsWith(u8, uri, watched)) return false;
+    if (uri.len == watched.len) return true;
+    if (std.mem.endsWith(u8, watched, "/")) return true;
+    return std.mem.findScalar(u8, "/?#", uri[watched.len]) != null;
+}
+
 /// One open stream.
 pub const Listener = struct {
-    /// The `subscriptions/listen` request's id, which every notification on
-    /// the stream carries; null for a legacy session's stream, whose
-    /// notifications carry none.
-    id: ?wire.Id,
     /// The kinds of list change asked for.
     lists: std.EnumSet(Kind),
     /// Private: what changed and is not yet written, and whether the
@@ -182,28 +207,78 @@ pub const Listener = struct {
         }
     }
 
-    /// The kinds changed since the last call, cleared.
-    pub fn takeLists(l: *Listener, io: Io) std.EnumSet(Kind) {
-        var order: Locks.Context = .{};
-        var held = l.state.acquireOrderedUncancelable(io, &order);
-        defer held.deinit(io);
-        const st = held.value();
-        const set = st.pending;
-        st.pending = .empty;
-        return set;
-    }
-
-    /// The watched names of `which` changed since the last call, cleared,
-    /// as copies on `arena`.
-    pub fn takeChanged(l: *Listener, io: Io, arena: Allocator, which: Watch) (Allocator.Error || Io.Cancelable)![]const []const u8 {
+    /// What changed since the last call, cleared, the names as copies on
+    /// `arena`; null when nothing did. `OutOfMemory`: nothing is cleared,
+    /// and the next call has it all.
+    pub fn take(l: *Listener, io: Io, arena: Allocator) (Allocator.Error || Io.Cancelable)!?Taken {
         var order: Locks.Context = .{};
         var held = try l.state.acquireOrdered(io, &order);
         defer held.deinit(io);
-        const w = held.value().watched.getPtr(which);
-        var out: std.ArrayList([]const u8) = .empty;
-        for (w.changed.items, w.names.items) |changed, name| if (changed) try out.append(arena, try arena.dupe(u8, name));
-        @memset(w.changed.items, false);
-        return out.items;
+        const st = held.value();
+        if (st.pending.count() == 0) return null;
+        const taken: Taken = .{
+            .lists = st.pending,
+            .resources = try st.watched.getPtr(.resource).copyChanged(arena),
+            .tasks = try st.watched.getPtr(.task).copyChanged(arena),
+        };
+        st.pending = .empty;
+        for (&st.watched.values) |*w| @memset(w.changed.items, false);
+        return taken;
+    }
+
+    /// Whether `name` is watched.
+    fn watches(l: *Listener, io: Io, order: *Locks.Context, which: Watch, name: []const u8) bool {
+        var held = l.state.acquireOrderedUncancelable(io, order);
+        defer held.deinit(io);
+        return for (held.value().watched.getPtr(which).names.items) |n| {
+            if (std.mem.eql(u8, n, name)) break true;
+        } else false;
+    }
+
+    /// The list `kind` changed, where the listener asked for it.
+    pub fn listChanged(l: *Listener, io: Io, kind: Kind) void {
+        var order: Locks.Context = .{};
+        l.markList(io, &order, kind);
+    }
+
+    fn markList(l: *Listener, io: Io, order: *Locks.Context, kind: Kind) void {
+        aegis.assert.invariant(kind != .resource and kind != .task, "a resource's update and a task's change name what changed");
+        if (!l.lists.contains(kind)) return;
+        var held = l.state.acquireOrderedUncancelable(io, order);
+        defer held.deinit(io);
+        l.mark(io, held.value(), kind);
+    }
+
+    /// The resource or task `name` changed, where the listener watches it.
+    pub fn changed(l: *Listener, io: Io, which: Watch, name: []const u8, reach: Reach) void {
+        var order: Locks.Context = .{};
+        l.markName(io, &order, which, name, reach);
+    }
+
+    fn markName(l: *Listener, io: Io, order: *Locks.Context, which: Watch, name: []const u8, reach: Reach) void {
+        var held = l.state.acquireOrderedUncancelable(io, order);
+        defer held.deinit(io);
+        const st = held.value();
+        const w = st.watched.getPtr(which);
+        for (w.names.items, w.changed.items) |n, *flag| {
+            const reached = switch (reach) {
+                .itself => std.mem.eql(u8, n, name),
+                .above => covers(n, name),
+            };
+            if (!reached) continue;
+            flag.* = true;
+            l.mark(io, st, switch (which) {
+                .resource => .resource,
+                .task => .task,
+            });
+        }
+    }
+
+    /// The other side ended the stream: what is pending is still taken,
+    /// and then it is over.
+    pub fn finish(l: *Listener, io: Io) void {
+        var order: Locks.Context = .{};
+        l.close(io, &order);
     }
 
     /// Watches `name` too (for resources, also a legacy
@@ -285,7 +360,7 @@ pub const End = struct {
     }
 };
 
-/// Every open listener of a server. Its lock comes before a listener's.
+/// Every open listener of a server, or of a client's session. Its lock comes before a listener's.
 pub const Hub = struct {
     listeners: Locks.Ordered(aegis.BlockingGuarded(Listeners), 1) = .init(.init(.{})),
 
@@ -322,37 +397,37 @@ pub const Hub = struct {
 
     /// A list changed: every listener that asked for `kind` learns it.
     pub fn listChanged(h: *Hub, io: Io, kind: Kind) void {
-        aegis.assert.invariant(kind != .resource and kind != .task, "a resource's update and a task's change name what changed");
         var order: Locks.Context = .{};
         var held = h.listeners.acquireOrderedUncancelable(io, &order);
         defer held.deinit(io);
-        for (held.value().list.items) |l| if (l.lists.contains(kind)) {
-            var state = l.state.acquireOrderedUncancelable(io, &order);
-            defer state.deinit(io);
-            l.mark(io, state.value(), kind);
-        };
+        for (held.value().list.items) |l| l.markList(io, &order, kind);
     }
 
     /// The resource or task `name` changed: every listener watching it
     /// learns it.
-    pub fn changed(h: *Hub, io: Io, which: Watch, name: []const u8) void {
-        const kind: Kind = switch (which) {
-            .resource => .resource,
-            .task => .task,
-        };
+    pub fn changed(h: *Hub, io: Io, which: Watch, name: []const u8, reach: Reach) void {
         var order: Locks.Context = .{};
         var held = h.listeners.acquireOrderedUncancelable(io, &order);
         defer held.deinit(io);
-        for (held.value().list.items) |l| {
-            var state = l.state.acquireOrderedUncancelable(io, &order);
-            defer state.deinit(io);
-            const st = state.value();
-            const w = st.watched.getPtr(which);
-            for (w.names.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) {
-                w.changed.items[i] = true;
-                l.mark(io, st, kind);
-            };
-        }
+        for (held.value().list.items) |l| l.markName(io, &order, which, name, reach);
+    }
+
+    /// Whether a listener watches `name`.
+    pub fn watches(h: *Hub, io: Io, which: Watch, name: []const u8) bool {
+        var order: Locks.Context = .{};
+        var held = h.listeners.acquireOrderedUncancelable(io, &order);
+        defer held.deinit(io);
+        return for (held.value().list.items) |l| {
+            if (l.watches(io, &order, which, name)) break true;
+        } else false;
+    }
+
+    /// Takes listeners that stream, after a `close`: those closed stay so.
+    pub fn open(h: *Hub, io: Io) void {
+        var order: Locks.Context = .{};
+        var held = h.listeners.acquireOrderedUncancelable(io, &order);
+        defer held.deinit(io);
+        held.value().closed = false;
     }
 
     /// Ends every stream: each listener's task sees it closed and returns.
@@ -374,11 +449,11 @@ test "a stream's end, before or after it starts, ends its wait" {
     const io = std.testing.io;
     var early: End = .{};
     early.end(io);
-    var unstarted: Listener = .{ .id = null, .lists = .empty };
+    var unstarted: Listener = .{ .lists = .empty };
     try std.testing.expect(!early.attach(io, &unstarted));
 
     var end: End = .{};
-    var listener: Listener = .{ .id = null, .lists = .empty };
+    var listener: Listener = .{ .lists = .empty };
     try std.testing.expect(end.attach(io, &listener));
     try expect.equal(@as(?u32, null), try listener.wait(io, 0, .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } }));
     end.end(io);
@@ -396,4 +471,47 @@ test "a stream's end, before or after it starts, ends its wait" {
     try std.testing.expect(last.attach(io, &listener));
     try std.testing.expect(listener.over(io));
     last.detach(io);
+}
+
+test "what a listener takes is all that changed, once, and kept where memory runs out" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var hub: Hub = .{};
+    defer hub.deinit(gpa);
+    var l: Listener = .{ .lists = .initOne(.tools) };
+    defer l.deinit(gpa);
+    try l.watch(io, gpa, .resource, "file:///a", 2);
+    try l.watch(io, gpa, .resource, "file:///b", 2);
+    try expect.failure(error.TooMany, l.watch(io, gpa, .resource, "file:///c", 2));
+    try hub.add(io, gpa, &l, 1);
+    defer hub.remove(io, &l);
+    try std.testing.expect(try l.take(io, arena.allocator()) == null);
+    hub.listChanged(io, .tools);
+    hub.listChanged(io, .tools);
+    hub.listChanged(io, .prompts);
+    hub.changed(io, .resource, "file:///a/part", .itself);
+    hub.changed(io, .resource, "file:///b/part", .above);
+    try expect.failure(error.OutOfMemory, l.take(io, std.testing.failing_allocator));
+    const taken = (try l.take(io, arena.allocator())).?;
+    try std.testing.expect(taken.lists.contains(.tools));
+    try std.testing.expect(!taken.lists.contains(.prompts));
+    try expect.equal(@as(usize, 1), taken.resources.len);
+    try std.testing.expectEqualStrings("file:///b", taken.resources[0]);
+    try std.testing.expect(try l.take(io, arena.allocator()) == null);
+    try std.testing.expect(hub.watches(io, .resource, "file:///a"));
+    try std.testing.expect(!hub.watches(io, .task, "file:///a"));
+}
+
+test "a resource covers itself and what lies under it" {
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "file:///a", "file:///a", true },
+        .{ "file:///a", "file:///a/b", true },
+        .{ "file:///a/", "file:///a/b", true },
+        .{ "db://t", "db://t?row=1", true },
+        .{ "db://t", "db://t#1", true },
+        .{ "file:///a", "file:///ab", false },
+        .{ "file:///a/b", "file:///a", false },
+    }) |case| try expect.equal(case[2], covers(case[0], case[1]));
 }

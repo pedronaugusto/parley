@@ -440,8 +440,8 @@ fn serveSession(e: *Endpoint, io: Io, arena: Allocator, request: *Request, respo
 /// A notification on a session: its handshake done, or a request canceled,
 /// which is all that cancels one (a disconnect does not, in its revisions).
 fn notice(io: Io, arena: Allocator, session: *parley.compat.Session, n: wire.Notification) Allocator.Error!void {
-    if (std.mem.eql(u8, n.method, "notifications/cancelled")) try session.cancel(io, arena, n.params);
-    if (std.mem.eql(u8, n.method, "notifications/initialized")) _ = session.initialized(io);
+    if (std.mem.eql(u8, n.method, wire.notifications.canceled)) try session.cancel(io, arena, n.params);
+    if (std.mem.eql(u8, n.method, wire.notifications.initialized)) _ = session.initialized(io);
 }
 
 /// Ends the response of a request nothing answers: an event stream that
@@ -684,15 +684,7 @@ fn mismatch(e: *Endpoint, io: Io, arena: Allocator, request: *const Request, req
     if (m.version) |v| if (!std.mem.eql(u8, v, version)) return "MCP-Protocol-Version does not match _meta's protocol version";
     const method = request.headers.get(headers.method) orelse return "Mcp-Method is missing";
     if (!std.mem.eql(u8, method, req.method)) return "Mcp-Method does not match the body's method";
-    const subject: ?[]const u8 = if (std.mem.eql(u8, req.method, "tools/call") or std.mem.eql(u8, req.method, "prompts/get"))
-        member(arena, req.params, "name", limits)
-    else if (std.mem.eql(u8, req.method, "resources/read"))
-        member(arena, req.params, "uri", limits)
-    else if (taskMethod(req.method))
-        // The tasks extension: a task's requests name it, for routing.
-        member(arena, req.params, "taskId", limits)
-    else
-        null;
+    const subject: ?[]const u8 = if (parley.meta.subjectOf(req.method)) |name| member(arena, req.params, name, limits) else null;
     if (subject) |expected| {
         const raw = request.headers.get(headers.name) orelse return "Mcp-Name is missing";
         const given = headers.decode(arena, raw) catch |err| switch (err) {
@@ -748,13 +740,6 @@ fn rawMember(object: ?[]const u8, name: []const u8, limits: strand.core.Limits) 
     members.init(bytes, .{ .limits = limits });
     while (members.next() catch return null) |m| if (m.is(name)) return m.value;
     return null;
-}
-
-/// `tasks/get`, `tasks/update` and `tasks/cancel`, the methods that name a
-/// task (the tasks extension, Streamable HTTP routing headers).
-fn taskMethod(method: []const u8) bool {
-    for ([_][]const u8{ "tasks/get", "tasks/update", "tasks/cancel" }) |m| if (std.mem.eql(u8, method, m)) return true;
-    return false;
 }
 
 /// A string member of `params`, or null.

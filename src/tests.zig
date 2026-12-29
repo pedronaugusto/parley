@@ -13,4 +13,9 @@ test {
     _ = @import("handlers_test.zig");
     _ = @import("template.zig");
     _ = @import("loopback_test.zig");
+    _ = @import("client_calls_test.zig");
+    _ = @import("notice.zig");
+    _ = @import("around.zig");
+    _ = @import("Cache.zig");
+    _ = @import("Subscription.zig");
 }

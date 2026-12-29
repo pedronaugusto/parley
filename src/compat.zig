@@ -15,6 +15,7 @@ const strand = @import("strand");
 const types = @import("types.zig");
 const wire = @import("wire.zig");
 const meta = @import("meta.zig");
+const notice = @import("notice.zig");
 const subscriptions = @import("subscriptions.zig");
 const Server = @import("Server.zig");
 const Revision = @import("revision.zig").Revision;
@@ -179,7 +180,7 @@ pub const Session = struct {
         lists.insert(.tools);
         lists.insert(.prompts);
         lists.insert(.resources);
-        return .{ .gpa = gpa, .server = server, .options = options, .held = .init(.{ .arena = .init(gpa) }), .listener = .{ .id = null, .lists = lists } };
+        return .{ .gpa = gpa, .server = server, .options = options, .held = .init(.{ .arena = .init(gpa) }), .listener = .{ .lists = lists } };
     }
 
     pub fn deinit(s: *Session) void {
@@ -311,7 +312,7 @@ pub const Session = struct {
     /// answering it, is stopped. One it does not name, or one already
     /// answered, is passed over (cancellation §error handling).
     pub fn cancel(s: *Session, io: Io, arena: Allocator, params: ?[]const u8) Allocator.Error!void {
-        const id = try canceledRequest(arena, s.server.jsonLimits(), params) orelse return;
+        const id = try notice.canceled(arena, params, s.server.jsonLimits()) orelse return;
         var guard = s.held.acquireUncancelable(io);
         defer guard.deinit(io);
         // One canceled twice was stopped by the first.
@@ -419,18 +420,9 @@ pub const Session = struct {
             if (s.listener.over(io)) return;
             var turn: std.heap.ArenaAllocator = .init(s.gpa);
             defer turn.deinit();
-            const a = turn.allocator();
-            const changed = s.listener.takeLists(io);
-            if (changed.contains(.tools)) try s.server.notify(io, a, sink, "notifications/tools/list_changed", .{}, "");
-            if (changed.contains(.prompts)) try s.server.notify(io, a, sink, "notifications/prompts/list_changed", .{}, "");
-            if (changed.contains(.resources)) try s.server.notify(io, a, sink, "notifications/resources/list_changed", .{}, "");
-            if (changed.contains(.resource)) {
-                const uris = s.listener.takeChanged(io, a, .resource) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.Canceled => return error.Canceled,
-                };
-                for (uris) |uri| try s.server.notify(io, a, sink, "notifications/resources/updated", .{ .uri = uri }, "");
-            }
+            // Null for no task: a session's stream watches none.
+            const context = s.contextOf(io, .{});
+            try s.server.notifyChanges(io, turn.allocator(), &s.listener, &context, sink, "");
         }
     }
 
@@ -585,21 +577,6 @@ pub const Session = struct {
         };
     }
 };
-
-/// The request the params of a `notifications/cancelled` name, on `arena`,
-/// or null where they name none that reads.
-pub fn canceledRequest(arena: Allocator, limits: strand.core.Limits, params: ?[]const u8) Allocator.Error!?wire.Id {
-    const p = strand.json.parseLeaky(types.CancelledParams, arena, params orelse return null, types.readOptions(limits)) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // One that does not read names no request.
-        else => return null,
-    };
-    return wire.idFrom(arena, p.request_id.bytes, limits) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // One naming no valid id names no request.
-        error.Invalid => return null,
-    };
-}
 
 /// A request of the client's being answered, and whether it was canceled.
 const Running = struct {

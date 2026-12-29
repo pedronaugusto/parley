@@ -96,10 +96,26 @@ pub fn limitsFor(message: aegis.units.Bytes(u32)) strand.core.Limits {
     };
 }
 
+/// The methods of MCP's notifications.
+pub const notifications = struct {
+    pub const canceled = "notifications/cancelled";
+    pub const initialized = "notifications/initialized";
+    pub const progress = "notifications/progress";
+    pub const log = "notifications/message";
+    pub const tools_changed = "notifications/tools/list_changed";
+    pub const prompts_changed = "notifications/prompts/list_changed";
+    pub const resources_changed = "notifications/resources/list_changed";
+    pub const updated = "notifications/resources/updated";
+    /// 2026-07-28: what a `subscriptions/listen` was granted.
+    pub const acknowledged = "notifications/subscriptions/acknowledged";
+    /// The tasks extension: a task's status.
+    pub const task = "notifications/tasks";
+};
+
 /// Writes `notifications/cancelled` for the request `id`, whose answer
 /// whoever sent it waits for no more.
 pub fn writeCancelled(w: *Writer, id: Id) Writer.Error!void {
-    try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":");
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"" ++ notifications.canceled ++ "\",\"params\":{\"requestId\":");
     try id.write(w);
     try w.writeAll("}}");
 }

@@ -801,7 +801,7 @@ test "clients are told a tool is gone while a call of it still runs" {
             var s: Server = undefined;
             try slowServer(&s, io, &slow);
             defer s.deinit(io);
-            var listener: subscriptions.Listener = .{ .id = null, .lists = .initOne(.tools) };
+            var listener: subscriptions.Listener = .{ .lists = .initOne(.tools) };
             defer listener.deinit(testing.allocator);
             try s.hub.add(io, testing.allocator, &listener, 1);
             defer s.hub.remove(io, &listener);
@@ -809,7 +809,7 @@ test "clients are told a tool is gone while a call of it still runs" {
             while (slow.running.load(.acquire) == 0) try io.sleep(.fromMilliseconds(1), .awake);
             var removal = try io.concurrent(removeSlow, .{ &s, io, &slow, @as(u8, 0) });
             try io.sleep(.fromMilliseconds(5), .awake);
-            try testing.expect(listener.takeLists(io).contains(.tools));
+            try testing.expect((try listener.take(io, testing.allocator)).?.lists.contains(.tools));
             try testing.expect(!slow.removed.load(.acquire));
             slow.gate.store(true, .release);
             try removal.await(io);

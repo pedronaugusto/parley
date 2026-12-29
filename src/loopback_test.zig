@@ -37,7 +37,7 @@ test "a client calls the server beside it, in either era" {
         defer arena.deinit();
         // Far more than either stream holds at once.
         const long: [100_000]u8 = @splat('m');
-        const echoed = try joined.client.callTool(io, arena.allocator(), "echo", .{ .text = @as([]const u8, &long) }, null);
+        const echoed = try joined.client.callTool(io, arena.allocator(), "echo", .{ .text = @as([]const u8, &long) }, .{});
         try testing.expectEqualStrings(&long, echoed.content[0].text.text);
     }
 }

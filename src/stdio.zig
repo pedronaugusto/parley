@@ -16,6 +16,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
 const wire = @import("wire.zig");
+const notices = @import("notice.zig");
 const Server = @import("Server.zig");
 const compat = @import("compat.zig");
 const subscriptions = @import("subscriptions.zig");
@@ -393,8 +394,8 @@ pub const Connection = struct {
     /// A notification from the client: a request canceled, or the session
     /// begun.
     fn notice(c: *Connection, io: Io, arena: Allocator, n: wire.Notification) ServeError!void {
-        if (std.mem.eql(u8, n.method, "notifications/cancelled")) try c.cancel(io, arena, n.params);
-        if (std.mem.eql(u8, n.method, "notifications/initialized")) if (c.session) |session| {
+        if (std.mem.eql(u8, n.method, wire.notifications.canceled)) try c.cancel(io, arena, n.params);
+        if (std.mem.eql(u8, n.method, wire.notifications.initialized)) if (c.session) |session| {
             if (session.initialized(io)) {
                 // The session's list changes go out on stdout from here.
                 try c.group.concurrent(io, streamSession, .{ c, io, session });
@@ -548,7 +549,7 @@ pub const Connection = struct {
     /// is canceled. One it does not name, or one already answered, is
     /// passed over (cancellation §error handling).
     fn cancel(c: *Connection, io: Io, arena: Allocator, params: ?[]const u8) ServeError!void {
-        const id = try compat.canceledRequest(arena, c.server.jsonLimits(), params) orelse return;
+        const id = try notices.canceled(arena, params, c.server.jsonLimits()) orelse return;
         var held = try c.jobs.acquire(io);
         defer held.deinit(io);
         for (held.value().items) |j| if (j.request.id.eql(id)) j.stop(io);
@@ -856,10 +857,18 @@ pub const Channel = struct {
         closed: bool = false,
     };
 
+    /// A request waiting, what came for it under the waiting list's lock:
+    /// the reader never runs what the program hears its progress with.
     const Waiter = struct {
-        id: wire.Id,
-        /// The answer, once it comes or the channel ends first.
-        answer: aegis.Signal(Answered) = .{},
+        exchange: *Client.Exchange,
+        /// The answer, once it comes or the channel ends first; nothing is
+        /// taken for the request after it.
+        answer: ?Answered = null,
+        /// The newest of its progress not told yet, its message on the
+        /// channel's allocator: one the program is too slow for is replaced.
+        report: ?Client.Report = null,
+        /// Signaled by both.
+        news: aegis.Condition = .init(),
     };
 
     const Answered = union(enum) {
@@ -912,7 +921,7 @@ pub const Channel = struct {
         // included.
         const timeout: Io.Timeout = .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } };
         const deadline = timeout.toDeadline(io);
-        var waiter: Waiter = .{ .id = exchange.id };
+        var waiter: Waiter = .{ .exchange = exchange };
         {
             var held = try ch.waiting.acquire(io);
             defer held.deinit(io);
@@ -929,10 +938,11 @@ pub const Channel = struct {
         }
         defer {
             ch.retire(io, &waiter);
-            if (waiter.answer.get()) |a| switch (a.*) {
+            if (waiter.answer) |a| switch (a) {
                 .bytes => |bytes| ch.gpa.free(bytes),
                 .closed, .out_of_memory => {},
             };
+            if (waiter.report) |report| ch.freeReport(report);
         }
         var notice_buffer: [256]u8 = undefined;
         const notice = cancelNotice(&notice_buffer, exchange.id);
@@ -940,7 +950,7 @@ pub const Channel = struct {
         // Answered before it was read whole: the rest is written with the
         // next message.
         defer _ = sending.cancel(io);
-        const got = waiter.answer.waitTimeout(io, deadline) catch |err| {
+        const got = ch.awaitAnswer(io, &waiter, deadline) catch |err| {
             // Canceled or out of time: the server is told, and stops. One it
             // has not read whole is stopped partway, and the notice goes
             // after the rest of it.
@@ -950,12 +960,44 @@ pub const Channel = struct {
                 error.Timeout => error.TimedOut,
             };
         };
-        return switch (got.*) {
+        return switch (got) {
             // Freed with the waiter, as it is retired.
             .bytes => |bytes| arena.dupe(u8, bytes),
             .closed => error.Closed,
             .out_of_memory => error.OutOfMemory,
         };
+    }
+
+    /// The answer to `waiter`'s request, its progress told on this task
+    /// until it comes. A server that reports without end holds up neither
+    /// the request's time nor its cancel.
+    fn awaitAnswer(ch: *Channel, io: Io, waiter: *Waiter, deadline: Io.Timeout) (Io.Cancelable || Io.Timeout.Error)!Answered {
+        while (true) {
+            const report = blk: {
+                var held = try ch.waiting.acquire(io);
+                defer held.deinit(io);
+                while (true) {
+                    if (waiter.report) |report| {
+                        waiter.report = null;
+                        break :blk report;
+                    }
+                    if (waiter.answer) |answer| return answer;
+                    held.wait(&waiter.news, io, deadline) catch |err| return switch (err) {
+                        error.Canceled => error.Canceled,
+                        error.Timeout => error.Timeout,
+                        error.WaiterLimit => aegis.assert.never("one task waits for a request's answer, the one that made it"),
+                    };
+                }
+            };
+            defer ch.freeReport(report);
+            waiter.exchange.report(io, report);
+            try io.checkCancel();
+            if (deadline.toDurationFromNow(io)) |left| if (left.raw.nanoseconds <= 0) return error.Timeout;
+        }
+    }
+
+    fn freeReport(ch: *Channel, report: Client.Report) void {
+        if (report.message) |message| ch.gpa.free(message);
     }
 
     /// Writes a request, on a task of its own: the task that waits for its
@@ -1036,9 +1078,14 @@ pub const Channel = struct {
     fn settle(ch: *Channel, io: Io, waiter: *Waiter, how: Answered) void {
         var held = ch.waiting.acquireUncancelable(io);
         defer held.deinit(io);
-        if (waiter.answer.get() == null) {
-            aegis.assert.invariant(waiter.answer.set(io, how), "an answer is set under the waiting list's lock, checked unset here");
-        }
+        give(io, waiter, how);
+    }
+
+    /// `waiter`'s answer, unless it has one; the waiting list's lock is held.
+    fn give(io: Io, waiter: *Waiter, how: Answered) void {
+        if (waiter.answer != null) return;
+        waiter.answer = how;
+        waiter.news.signal(io);
     }
 
     fn retire(ch: *Channel, io: Io, waiter: *Waiter) void {
@@ -1053,15 +1100,15 @@ pub const Channel = struct {
 
     /// `Canceled`: `deinit` stopped the reading.
     fn readLoop(ch: *Channel, io: Io, client: *Client) Io.Cancelable!void {
+        // Nothing the server says comes any more.
+        defer client.disconnected(io);
         defer {
             var held = ch.waiting.acquireUncancelable(io);
             defer held.deinit(io);
             const waiting = held.value();
             waiting.closed = true;
             // A waiter answered already keeps its answer.
-            for (waiting.list.items) |w| if (w.answer.get() == null) {
-                aegis.assert.invariant(w.answer.set(io, .closed), "an answer is set under the waiting list's lock, checked unset here");
-            };
+            for (waiting.list.items) |w| give(io, w, .closed);
         }
         var line_buffer: Io.Writer.Allocating = .init(ch.gpa);
         defer line_buffer.deinit();
@@ -1115,7 +1162,7 @@ pub const Channel = struct {
                 .result => |r| ch.answered(io, element.bytes, r.id),
                 .failure => |f| if (f.id) |id| ch.answered(io, element.bytes, id),
                 .request => asks = true,
-                .notification => {},
+                .notification => |n| try ch.told(io, client, arena.allocator(), n),
             },
         };
         if (!asks) return;
@@ -1216,12 +1263,43 @@ pub const Channel = struct {
     fn answered(ch: *Channel, io: Io, bytes: []const u8, id: wire.Id) void {
         var held = ch.waiting.acquireUncancelable(io);
         defer held.deinit(io);
-        for (held.value().list.items) |w| if (w.id.eql(id) and w.answer.get() == null) {
+        for (held.value().list.items) |w| if (w.exchange.id.eql(id) and w.answer == null) {
             // One that cannot be copied fails its request for want of memory.
-            const answer: Answered = if (ch.gpa.dupe(u8, bytes)) |copy| .{ .bytes = copy } else |_| .out_of_memory;
-            // Under the waiting list's lock, where the channel's end sets it too: unset here.
-            aegis.assert.invariant(w.answer.set(io, answer), "an answer is set under the waiting list's lock, checked unset above");
-            return;
+            return give(io, w, if (ch.gpa.dupe(u8, bytes)) |copy| .{ .bytes = copy } else |_| .out_of_memory);
         };
+    }
+
+    /// A notification: handed to the request it is of, where one waits, and
+    /// to the client.
+    fn told(ch: *Channel, io: Io, client: *Client, arena: Allocator, n: wire.Notification) Allocator.Error!void {
+        const said = try notices.read(arena, n, client.jsonLimits()) orelse return;
+        try ch.tellWaiter(io, said);
+        client.heard(io, n, said);
+    }
+
+    fn tellWaiter(ch: *Channel, io: Io, said: notices.Notice) Allocator.Error!void {
+        var held = ch.waiting.acquireUncancelable(io);
+        defer held.deinit(io);
+        const w = for (held.value().list.items) |w| {
+            if (w.answer == null and w.exchange.owns(said)) break w;
+        } else return;
+        switch (said.what) {
+            .progress => |p| {
+                var newest = p.report;
+                if (newest.message) |message| newest.message = try ch.gpa.dupe(u8, message);
+                if (w.report) |older| {
+                    // No further than the one it would replace: passed over.
+                    if (newest.progress <= older.progress) return ch.freeReport(newest);
+                    ch.freeReport(older);
+                }
+                w.report = newest;
+                w.news.signal(io);
+            },
+            else => {
+                if (w.exchange.subscription) |s| s.hear(io, said.what);
+                // The server ended it so: no answer follows.
+                if (said.what == .canceled) give(io, w, .closed);
+            },
+        }
     }
 };

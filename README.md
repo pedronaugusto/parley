@@ -222,14 +222,14 @@ var web: uplink.Client = .init(gpa, .{});
 defer web.deinit(io);
 var remote: http.Transport = .init(gpa, &web, url, .{});
 defer remote.deinit();
-defer remote.close(io);
 var client: parley.Client = .init(gpa, remote.transport(), .{ .info = .{ .name = "weather-app", .version = "1.0.0" }, .validator = &validation.json_schema });
 defer client.deinit();
+defer remote.close(io);
 try client.connect(io);
 
 var arena: std.heap.ArenaAllocator = .init(gpa);
 defer arena.deinit();
-const outcome = try client.callTool(io, arena.allocator(), "forecast", .{ .city = "Lisbon" }, null);
+const outcome = try client.callTool(io, arena.allocator(), "forecast", .{ .city = "Lisbon" }, .{});
 std.debug.assert(std.mem.find(u8, outcome.structured.?.bytes, "Lisbon") != null);
 ```
 <!-- END GENERATED -->
@@ -251,9 +251,37 @@ const child = try process.Child.spawn(gpa, io, .{
 });
 defer child.deinit(io);
 try child.client.connect(io);
-const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Porto" }, null);
+const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Porto" }, .{});
 ```
 <!-- END GENERATED -->
+
+Each call takes `CallOptions`: where a failure's details go, a timeout of its
+own, members for the request's `_meta` (a trace context), and what hears its
+progress. `listTools`, `listPrompts`, `listResources` and `listTemplates` walk
+every page, within the client's limits whatever the server does. A
+subscription says when to fetch again:
+
+<!-- BEGIN GENERATED zig build docs -- changes -->
+```zig
+const parley = @import("parley");
+
+// Every page of a list as one slice, fetched again when the server says
+// it changed: the loop ends when the subscription does.
+const changes = try client.subscribe(io, arena.allocator(), .{ .tools_list_changed = true }, .{});
+defer client.unsubscribe(io, changes);
+var tools = try client.listTools(io, arena.allocator(), .{});
+while (try changes.next(io, arena.allocator(), .none)) |changed| {
+    if (changed.tools) tools = try client.listTools(io, arena.allocator(), .{});
+}
+```
+<!-- END GENERATED -->
+
+`complete` and `ping` are calls too, and `request` sends any other method. A
+client keeps no answer unless `Options.cache` gives it room: then what a
+2026-07-28 server says is fresh is given again until it is not, or is said to
+have changed. `Options.middleware` puts steps of the program's own around every
+call. `known` gives what `connect` learned, to be stored, and `connectKnown`
+starts from it with nothing sent.
 
 A client and a server in one program, joined in memory, every message written
 and read as over stdio:
@@ -269,7 +297,7 @@ const joined = try parley.Loopback.open(gpa, io, server, .{
 });
 defer joined.close(io);
 try joined.client.connect(io);
-const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Faro" }, null);
+const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Faro" }, .{});
 ```
 <!-- END GENERATED -->
 

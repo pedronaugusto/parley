@@ -189,6 +189,7 @@ fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, rene
 }
 
 /// Ends the session's stream; `io` is the one the client connected with.
+/// Before the client's `deinit`: the stream's task hands it what it reads.
 pub fn close(t: *Transport, io: Io) void {
     t.stream.cancel(io);
 }
@@ -210,7 +211,8 @@ fn freeMarked(gpa: Allocator, tool: []const u8, params: []const parley.registry.
     parley.registry.freeHeaderParams(gpa, params);
 }
 
-/// The transport as a client's. The transport must outlive the client.
+/// The transport as a client's. The transport must outlive the client, but
+/// for its session's stream (`close`).
 pub fn transport(t: *Transport) *Client.Transport {
     return &t.transporting;
 }
@@ -254,6 +256,8 @@ fn sessionStream(t: *Transport, io: Io) Io.Cancelable!void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const client = t.client orelse return;
+    // What belongs to no request comes no more, or never did.
+    defer client.disconnected(io);
     t.readSession(io, arena, client) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
         // Requests still go by POST.
@@ -300,8 +304,8 @@ fn readSession(t: *Transport, io: Io, arena: Allocator, client: *Client) (Io.Can
     }
 }
 
-/// One event of the session's stream: the server's requests it holds,
-/// answered together. `OutOfMemory`: the event, or its answers, could not
+/// One event of the session's stream: its notifications handed to the
+/// client, and the server's requests it holds answered together. `OutOfMemory`: the event, or its answers, could not
 /// be held.
 fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Cancelable || Allocator.Error)!void {
     var turn: std.heap.ArenaAllocator = .init(t.gpa);
@@ -316,7 +320,9 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
     for (elements) |element| switch (element.read) {
         .message => |message| switch (message) {
             .request => |r| try replies.add(try client.serveRequest(io, a, r)),
-            else => {},
+            .notification => |n| try client.hear(io, a, n),
+            // No request of the client's is answered on this stream.
+            .result, .failure => {},
         },
         .refused => {},
     };
@@ -581,8 +587,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
                     .failure => |f| if (f.id) |id| if (id.eql(exchange.id)) {
                         found = element.bytes;
                     },
-                    .request => try replies.add(try exchange.inbound(io, a, message)),
-                    .notification => {},
+                    .request, .notification => try replies.add(try exchange.inbound(io, a, message)),
                 },
                 .refused => {},
             };

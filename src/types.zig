@@ -88,16 +88,54 @@ pub const ClientCapabilities = struct {
         };
     }
 
-    /// Whether `name` is among the client's extensions, read within
-    /// `limits` (those the capabilities were read with).
+    /// The settings the client declares for the extension `name`, one JSON
+    /// object; null where it does not declare it. Read within `limits`
+    /// (those the capabilities were read with).
+    pub fn extension(c: ClientCapabilities, name: []const u8, limits: strand.core.Limits) ?Raw {
+        return declared(c.extensions, name, limits);
+    }
+
+    /// Whether `name` is among the client's extensions.
     pub fn hasExtension(c: ClientCapabilities, name: []const u8, limits: strand.core.Limits) bool {
-        const raw = c.extensions orelse return false;
-        var members: strand.json.Members = undefined;
-        members.init(raw.bytes, .{ .limits = limits });
-        while (members.next() catch return false) |m| if (m.is(name)) return true;
-        return false;
+        return c.extension(name, limits) != null;
     }
 };
+
+/// An extension a program declares, of its own or a specification's.
+pub const Extension = struct {
+    /// Its identifier, with a prefix: `com.example/search`.
+    name: []const u8,
+    /// Its settings, one JSON object.
+    settings: Raw = .{ .bytes = "{}" },
+};
+
+/// The settings of the extension `name` in an `extensions` object.
+fn declared(extensions: ?Raw, name: []const u8, limits: strand.core.Limits) ?Raw {
+    const raw = extensions orelse return null;
+    var members: strand.json.Members = undefined;
+    members.init(raw.bytes, .{ .limits = limits });
+    while (members.next() catch return null) |m| if (m.is(name)) return .{ .bytes = m.value };
+    return null;
+}
+
+/// The `extensions` object that declares `lists`, on `arena`, or null where
+/// they are all empty. Settings that are not a JSON object are found by
+/// whoever writes it.
+pub fn extensionsObject(arena: std.mem.Allocator, lists: []const []const Extension) std.mem.Allocator.Error!?Raw {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    var count: usize = 0;
+    for (lists) |list| for (list) |e| {
+        w.writeByte(if (count == 0) '{' else ',') catch return error.OutOfMemory;
+        strand.json.writeString(w, e.name, .replace) catch return error.OutOfMemory;
+        w.writeByte(':') catch return error.OutOfMemory;
+        w.writeAll(e.settings.bytes) catch return error.OutOfMemory;
+        count += 1;
+    };
+    if (count == 0) return null;
+    w.writeByte('}') catch return error.OutOfMemory;
+    return .{ .bytes = out.written() };
+}
 
 /// The kinds of input a server may ask a client for.
 pub const InputKind = enum { elicit_form, elicit_url, sample, roots };
@@ -110,6 +148,12 @@ pub const ServerCapabilities = struct {
     resources: ?Resources = null,
     tools: ?ListChanged = null,
     extensions: ?Raw = null,
+
+    /// The settings the server declares for the extension `name`, one JSON
+    /// object; null where it does not declare it.
+    pub fn extension(c: ServerCapabilities, name: []const u8, limits: strand.core.Limits) ?Raw {
+        return declared(c.extensions, name, limits);
+    }
 
     pub const ListChanged = struct {
         list_changed: ?bool = null,
@@ -223,6 +267,21 @@ pub const ContentBlock = union(enum) {
     pub fn ofText(text: []const u8) ContentBlock {
         return .{ .text = .{ .text = text } };
     }
+};
+
+/// A tool as `tools/list` gives it.
+pub const Tool = struct {
+    name: []const u8,
+    title: ?[]const u8 = null,
+    description: ?[]const u8 = null,
+    /// JSON Schemas, as the server wrote them.
+    input_schema: Raw,
+    output_schema: ?Raw = null,
+    annotations: ?ToolAnnotations = null,
+    icons: ?[]const Icon = null,
+    meta: ?Raw = null,
+
+    pub const strand = .{ .rename_all = .camel_case, .fields = .{ .meta = .{ .name = "_meta" } } };
 };
 
 pub const PromptArgument = struct {

@@ -206,7 +206,6 @@ pub fn main(init: std.process.Init) !void {
     defer authorizer.deinit();
     var remote: http.Transport = .init(gpa, &web, url, .{ .authorization = authorizer.authorization() });
     defer remote.deinit();
-    defer remote.close(io);
     // The suite names the revision a scenario runs at: the client speaks it
     // alone, as the suite asks.
     const asked: ?parley.Revision = if (init.environ_map.get("MCP_CONFORMANCE_PROTOCOL_VERSION")) |v| parley.Revision.named(v) else null;
@@ -219,22 +218,23 @@ pub fn main(init: std.process.Init) !void {
         .handlers = &answers.handlers,
     });
     defer client.deinit();
+    defer remote.close(io);
     try client.connect(io);
 
-    const listed = try client.list(io, arena, "tools/list", null, null);
+    const listed = try client.list(io, arena, "tools/list", null, .{});
     const Context = struct { toolCalls: []const struct { name: []const u8, arguments: Raw = .{ .bytes = "{}" } } = &.{} };
     const context: Context = if (raw_context) |raw|
         strand.json.parseLeaky(Context, arena, raw, read_options) catch .{}
     else
         .{};
     if (context.toolCalls.len != 0) {
-        for (context.toolCalls) |call| _ = client.callTool(io, arena, call.name, call.arguments, null) catch |err| std.log.warn("{s}: {t}", .{ call.name, err });
+        for (context.toolCalls) |call| _ = client.callTool(io, arena, call.name, call.arguments, .{}) catch |err| std.log.warn("{s}: {t}", .{ call.name, err });
         return;
     }
     const Listed = struct { tools: []const struct { name: []const u8 } = &.{} };
     const tools = (strand.json.parseLeaky(Listed, arena, listed, read_options) catch Listed{}).tools;
     if (std.mem.eql(u8, scenario, "initialize") or std.mem.eql(u8, scenario, "tools_call") or std.mem.eql(u8, scenario, "tools-call")) {
-        if (tools.len != 0) _ = try client.callTool(io, arena, tools[0].name, .{ .a = 2, .b = 3 }, null);
+        if (tools.len != 0) _ = try client.callTool(io, arena, tools[0].name, .{ .a = 2, .b = 3 }, .{});
         return;
     }
     if (std.mem.eql(u8, scenario, "json-schema-ref-no-deref") or std.mem.eql(u8, scenario, "request-metadata")) return;
@@ -246,10 +246,10 @@ pub fn main(init: std.process.Init) !void {
         for (listed_schemas) |tool| if (std.mem.eql(u8, tool.name, "json_schema_2020_12_tool")) {
             const schema = tool.inputSchema orelse return error.NoSchema;
             const arguments: Raw = .{ .bytes = try std.mem.concat(arena, u8, &.{ "{\"schema\":", schema.bytes, "}" }) };
-            _ = try client.callTool(io, arena, "json_schema_echo", arguments, null);
+            _ = try client.callTool(io, arena, "json_schema_echo", arguments, .{});
         };
         return;
     }
     // Every other scenario: each tool, once, with no arguments.
-    for (tools) |tool| _ = client.callTool(io, arena, tool.name, .{}, null) catch |err| std.log.warn("{s}: {t}", .{ tool.name, err });
+    for (tools) |tool| _ = client.callTool(io, arena, tool.name, .{}, .{}) catch |err| std.log.warn("{s}: {t}", .{ tool.name, err });
 }
