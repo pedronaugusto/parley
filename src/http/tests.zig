@@ -1295,6 +1295,13 @@ test "a session's call canceled as its user is asked to sign in ends then, and t
         try expect.failure(@as(parley.Client.CallError, error.Canceled), calling.cancel(io));
         try testing.expect(canceled.untilNow(io, .awake).toSeconds() < 30);
         try expect.equal(@as(u32, if (held) 0 else 1), auth.asked.load(.acquire));
+        // The server took no notice of it, which is said once, until it takes
+        // something again.
+        try testing.expect(client.hearing.load(.acquire) == .untold);
+        auth.held.store(false, .release);
+        shutting.shut.store(false, .release);
+        try client.ping(io, .{});
+        try testing.expect(client.hearing.load(.acquire) == .told);
     }
 }
 

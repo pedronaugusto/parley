@@ -51,6 +51,8 @@ server_capabilities: ?[]const u8 = null,
 server_info: ?types.Implementation = null,
 instructions: ?[]const u8 = null,
 next_id: aegis.Atomic(Requests) = .init(.fromRaw(1)),
+/// Private: whether the server takes what it is sent (`told`, `untold`).
+hearing: aegis.Atomic(Hearing) = .init(.told),
 /// Private: the output schema of each tool `tools/list` named, compiled
 /// (`Options.validator`), by the tool's name.
 outputs: aegis.BlockingGuarded(Outputs) = .init(.empty),
@@ -75,6 +77,10 @@ const Output = union(enum) {
 /// The requests the client has sent, which number the next: one at a time,
 /// it never reaches 2^63.
 const Requests = aegis.units.Count(enum { requests }, i64);
+
+/// `untold`: the server could not be told something no caller hears of, and
+/// has taken nothing since.
+const Hearing = enum(u8) { told, untold };
 
 /// Which era the server is in, once `connect` has asked.
 pub const Era = enum { unknown, modern, session };
@@ -270,11 +276,14 @@ pub const Transport = struct {
     };
 
     pub fn request(t: *Transport, io: Io, arena: Allocator, exchange: *Exchange) RequestError![]const u8 {
-        return t.vtable.request(t, io, arena, exchange);
+        const answer = try t.vtable.request(t, io, arena, exchange);
+        exchange.client.told();
+        return answer;
     }
 
     pub fn notify(t: *Transport, io: Io, client: *Client, message: []const u8, timeout: Io.Timeout) RequestError!void {
-        return t.vtable.notify(t, io, client, message, timeout);
+        try t.vtable.notify(t, io, client, message, timeout);
+        client.told();
     }
 };
 
@@ -1593,8 +1602,22 @@ fn leave(c: *Client, io: Io, s: *Subscription) void {
     defer c.watching.post(io);
     for (uris) |uri| {
         if (c.hub.watches(io, .resource, uri)) continue;
-        c.unwatch(io, uri) catch |err| return log.warn("the server is not told that a resource is watched no more: {t}", .{err});
+        c.unwatch(io, uri) catch |err| return c.untold("a resource is watched no more", err);
     }
+}
+
+/// Private: a transport's, once the server took what it was sent.
+pub fn told(c: *Client) void {
+    c.hearing.store(.told, .release);
+}
+
+/// Private: a transport's, where the server could not be told `what` and no
+/// caller hears of it. One log line says so, and no other until the server
+/// takes something again: a server that is gone is one fact, however many
+/// calls end on it.
+pub fn untold(c: *Client, what: []const u8, err: anyerror) void {
+    if (c.hearing.swap(.untold, .acq_rel) == .untold) return;
+    log.warn("the server is not told that {s}: {t}", .{ what, err });
 }
 
 /// Tells the session's server that nothing here watches `uri` any more.

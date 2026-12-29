@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Server.List` has a new member, `Server.List.methods`: a `Server.Filter` is asked about the methods a program adds. Migration: a switch over `Server.List` names it; a filter that admits by name answers for it.
 - `Server.Cache.Hint` is `types.CacheHint`, with the fields it had (`Server.Cache.Hint.ttl`, `Server.Cache.Hint.scope`). Migration: none, but where its type's name is printed.
 - `compat.canceledRequest` is gone. Migration: `notice.canceled(arena, params, limits)`, which takes the limits last.
-- Fields a program does not set changed too. New, set by `Client.init`: `Client.cache`, `Client.discovery`, `Client.hub` and `Client.watching`. New with a default: `Client.Exchange.progress`, `Client.Exchange.subscription`, `Client.Exchange.reported`, `Call.variables`, `registry.Resource.hidden`. `Server.lists` holds the methods and extensions too; `Server.hub` and `compat.Session.listener` have a listener without an id, whose changes are taken together; `stdio.Channel.waiting` holds the exchange of each request that waits. Migration: none, for a program that leaves them alone. A listener is private: `Listener.take` takes at once what `Listener.takeLists` and `Listener.takeChanged` took apart, and `Listener.id` is its stream's to keep. A literal of `Client` names `Client.cache` too. Migration: `Client.init` makes one.
+- Fields a program does not set changed too. New, set by `Client.init`: `Client.cache`, `Client.discovery`, `Client.hub` and `Client.watching`. New with a default: `Client.Exchange.progress`, `Client.Exchange.subscription`, `Client.Exchange.reported`, `Client.hearing`, `Call.variables`, `registry.Resource.hidden`. `Server.lists` holds the methods and extensions too; `Server.hub` and `compat.Session.listener` have a listener without an id, whose changes are taken together; `stdio.Channel.waiting` holds the exchange of each request that waits. Migration: none, for a program that leaves them alone. A listener is private: `Listener.take` takes at once what `Listener.takeLists` and `Listener.takeChanged` took apart, and `Listener.id` is its stream's to keep. A literal of `Client` names `Client.cache` too. Migration: `Client.init` makes one.
 
 ### Added
 
@@ -48,7 +48,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more. The call's own result is as before.
+- `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more: once for a client, and again only after the server has taken something it was sent. The call's own result is as before.
 
 ### Fixed
 

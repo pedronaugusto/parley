@@ -479,7 +479,7 @@ const GivenUp = union(enum) {
 fn giveUp(t: *Transport, io: Io, client: *Client, id: wire.Id) void {
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
-    t.tellGivenUp(io, client, id) catch |err| log.warn("the server is not told that a request is given up: {t}", .{err});
+    if (t.tellGivenUp(io, client, id)) |_| client.told() else |err| client.untold("a request is given up", err);
 }
 
 /// Sends the notice, with a short wait of its own. It goes with the
