@@ -50,7 +50,7 @@ pub fn open(gpa: Allocator, io: Io, server: *Server, options: Options) OpenError
     const l = try gpa.create(Loopback);
     errdefer gpa.destroy(l);
     const size: usize = @max(least_buffer, options.buffer.raw());
-    const storage = try gpa.alloc(u8, try std.math.mul(usize, size, 6) catch return error.OutOfMemory);
+    const storage = try gpa.alloc(u8, std.math.mul(usize, size, 6) catch return error.OutOfMemory);
     errdefer gpa.free(storage);
     l.gpa = gpa;
     l.storage = storage;
