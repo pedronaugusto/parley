@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `Call.variable(name)`: what an expression of a resource template stands for in the URI being read. `parley.template` matches a URI and gives its variables without a server.
+- `Loopback`: a client joined in memory to a server the program holds, over stdio's own two ends.
+
 ## [0.12.0] - 2026-12-28
 
 ### Breaking

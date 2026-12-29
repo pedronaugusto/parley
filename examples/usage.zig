@@ -15,6 +15,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len > 1 and std.mem.eql(u8, args[1], "--serve")) return serveStdio(io, gpa, &server);
     try overStdio(io, gpa, &server);
+    try inMemory(io, gpa, &server);
     try overHttp(io, gpa, &server);
     try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
 }
@@ -101,6 +102,22 @@ fn overStdio(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {
     // Ends that record no cause: every failure is the stream broken.
     try parley.stdio.serve(gpa, io, server, .causeless(&in), .causeless(&out.writer), .{});
     std.debug.assert(std.mem.find(u8, out.written(), "\"protocolVersion\":\"2025-06-18\"") != null);
+}
+
+fn inMemory(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // --- README:loopback ---
+    // A client joined to a server the program holds: a test of the server,
+    // or a program that is its own server's client.
+    const joined = try parley.Loopback.open(gpa, io, server, .{
+        .client = .{ .info = .{ .name = "weather-test", .version = "1.0.0" }, .validator = &validation.json_schema },
+    });
+    defer joined.close(io);
+    try joined.client.connect(io);
+    const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Faro" }, null);
+    // --- README:loopback ---
+    std.debug.assert(std.mem.find(u8, outcome.structured.?.bytes, "Faro") != null);
 }
 
 fn overHttp(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {

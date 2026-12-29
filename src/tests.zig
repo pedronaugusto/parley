@@ -12,4 +12,5 @@ test {
     _ = @import("spans_test.zig");
     _ = @import("handlers_test.zig");
     _ = @import("template.zig");
+    _ = @import("loopback_test.zig");
 }

@@ -7,7 +7,7 @@ const aegis = @import("aegis");
 const parley = @import("parley.zig");
 const validation = @import("parley.validation");
 const stdio = @import("stdio.zig");
-const Pipe = @import("testing/Pipe.zig");
+const Pipe = @import("Pipe.zig");
 
 const testing = std.testing;
 const expect = @import("shakedown").expect;

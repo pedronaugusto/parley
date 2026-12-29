@@ -144,6 +144,9 @@ fn newServer(gpa: std.mem.Allocator, io: Io) !parley.Server {
 ```
 <!-- END GENERATED -->
 
+A resource template's read finds what each of its expressions stands for with
+`call.variable("city")`.
+
 A handler with state of its own takes it before the call, typed:
 `addToolFor(io, .{ .name = "add" }, &counter, Counter.add)`, where
 `Counter.add` is `fn (*Counter, *parley.Call, Args) E!Out`. `addPromptFor`,
@@ -249,6 +252,24 @@ const child = try process.Child.spawn(gpa, io, .{
 defer child.deinit(io);
 try child.client.connect(io);
 const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Porto" }, null);
+```
+<!-- END GENERATED -->
+
+A client and a server in one program, joined in memory, every message written
+and read as over stdio:
+
+<!-- BEGIN GENERATED zig build docs -- loopback -->
+```zig
+const parley = @import("parley");
+
+// A client joined to a server the program holds: a test of the server,
+// or a program that is its own server's client.
+const joined = try parley.Loopback.open(gpa, io, server, .{
+    .client = .{ .info = .{ .name = "weather-test", .version = "1.0.0" }, .validator = &validation.json_schema },
+});
+defer joined.close(io);
+try joined.client.connect(io);
+const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Faro" }, null);
 ```
 <!-- END GENERATED -->
 

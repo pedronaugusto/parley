@@ -6,7 +6,7 @@ const strand = @import("strand");
 const parley = @import("parley.zig");
 const validation = @import("parley.validation");
 const stdio = @import("stdio.zig");
-const Pipe = @import("testing/Pipe.zig");
+const Pipe = @import("Pipe.zig");
 const shakedown = @import("shakedown");
 
 const testing = std.testing;
