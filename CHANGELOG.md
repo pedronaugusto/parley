@@ -55,6 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stdio.Channel` goes on reading past a line from the server it has no memory for: the requests waiting then end with `error.OutOfMemory`, as any may be the one the line answered, and those after them are answered.
 - `Client.connect`, `callTool`, `readResource` and `getPrompt` end with `error.OutOfMemory` where there is no memory to read what the server says, input it asks for and a task's status among it; `error.Protocol` and `error.Unsupported` are never said for want of memory.
 - A server with no memory to read which revision a request on stdio is of, or the name or the argument an HTTP header repeats, ends it with `error.OutOfMemory`.
+- A task whose next round finds no memory to start is told as `failed` to the clients that watch it, as every other end of a task is.
 
 ## [0.12.0] - 2026-12-28
 

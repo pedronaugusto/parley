@@ -1934,16 +1934,21 @@ fn failUnwritten(table: *tasks.Table, h: *tasks.Table.Held, task: *tasks.Task, a
 }
 
 /// Starts a round of `task`'s handler with `responses` (its `inputResponses`)
-/// and `state`; one that cannot start ends the task failed. `Canceled`: no
-/// task was free, the round ran on this one, and this one was canceled.
+/// and `state`; one that cannot start ends the task failed, as those who
+/// watch it are told. `Canceled`: no task was free, the round ran on this
+/// one, and this one was canceled.
 fn startRound(s: *Server, io: Io, task: *tasks.Task, tool: *registry.Tool, responses: ?[]const u8, state_in: ?[]const u8) Io.Cancelable!void {
     const table = &s.task_table.?;
     const run = Run.create(s, io, task, tool, false, .{ .string = &task.id }, .none, responses, state_in) catch {
-        var held = table.lock(io);
-        defer held.deinit(io);
-        table.failOutOfMemory(held.value(), task, tasks.now(io));
-        task.running = false;
-        return;
+        const id = ended: {
+            var held = table.lock(io);
+            defer held.deinit(io);
+            table.failOutOfMemory(held.value(), task, tasks.now(io));
+            task.running = false;
+            // Copied: a task no round runs may be let go once the lock is.
+            break :ended task.id;
+        };
+        return s.hub.changed(io, .task, &id, .itself);
     };
     table.group.concurrent(io, runRound, .{run}) catch return runRound(run);
 }

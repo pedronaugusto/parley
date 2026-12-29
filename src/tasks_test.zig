@@ -6,6 +6,7 @@ const std = @import("std");
 const strand = @import("strand");
 const shakedown = @import("shakedown");
 const parley = @import("parley.zig");
+const subscriptions = @import("subscriptions.zig");
 const validation = @import("parley.validation");
 
 const testing = std.testing;
@@ -453,6 +454,11 @@ const Starved = struct {
         const id = try field(a, try askOn(&s, io, a, "tools/call", "\"name\":\"confirm\",\"arguments\":{}", true), "taskId");
         try io.sleep(settle, .awake);
         try testing.expectEqualStrings("input_required", try status(&s, io, a, id));
+        var listener: subscriptions.Listener = .{ .lists = .empty };
+        defer listener.deinit(testing.allocator);
+        try listener.watch(io, testing.allocator, .task, id, 1);
+        try s.hub.add(io, failing.allocator(), &listener, 1);
+        defer s.hub.remove(io, &listener);
 
         failing.fail_index = failing.alloc_index + allowed;
         // How the request ends is not what is checked: what the task then says is.
@@ -461,7 +467,13 @@ const Starved = struct {
         failing.fail_index = std.math.maxInt(usize);
         starved.* = failing.has_induced_failure;
         const left = try status(&s, io, a, id);
-        if (std.mem.eql(u8, left, "failed")) return testing.expect(starved.*);
+        if (std.mem.eql(u8, left, "failed")) {
+            try testing.expect(starved.*);
+            // Who watches it is told twice: that it works again, and that it
+            // failed.
+            const told = try listener.wait(io, 0, .{ .duration = .{ .raw = settle, .clock = .awake } });
+            return expect.equal(@as(?u32, 2), told);
+        }
         if (std.mem.eql(u8, left, "input_required")) {
             // Its answers are given again.
             try update(&s, io, id);
@@ -471,7 +483,7 @@ const Starved = struct {
     }
 };
 
-test "an update there is no memory to take leaves its task waiting, or ends it: never working with nothing running it" {
+test "an update there is no memory to take leaves its task waiting, or ends it and tells who watches it: never working with nothing running it" {
     var allowed: usize = 0;
     var starved = true;
     while (starved) : (allowed += 1) {
