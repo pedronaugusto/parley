@@ -147,8 +147,9 @@ const WrittenWants = struct {
 };
 
 /// Whether `text` names an origin a policy may: `http`, `https`, `ws` or
-/// `wss`, a host, `*.` before it for those under it, and a port. Anything
-/// else could say more in a policy than it seems to.
+/// `wss`, a host by its name or IPv4 address, `*.` before it for those under
+/// it, and a port. Anything else could say more in a policy than it seems
+/// to; an IPv6 address is none, as a policy's grammar has no place for one.
 pub fn isOrigin(text: []const u8) bool {
     const rest = for ([_][]const u8{ "https://", "http://", "wss://", "ws://" }) |begins| {
         if (std.ascii.startsWithIgnoreCase(text, begins)) break text[begins.len..];
@@ -168,7 +169,15 @@ pub fn isOrigin(text: []const u8) bool {
     return true;
 }
 
-/// `InvalidView`: a view's URI does not begin with `ui://`, its type is
+/// Whether `uri` is one a view has: `ui://`, then what names it, with no
+/// space or control character.
+fn isView(uri: []const u8) bool {
+    if (uri.len == scheme.len or !std.mem.startsWith(u8, uri, scheme)) return false;
+    for (uri) |c| if (c <= ' ' or c == std.ascii.control_code.del) return false;
+    return true;
+}
+
+/// `InvalidView`: a view's URI is not `ui://` and a name, its type is
 /// another, its HTML is not text, or an origin it declares is none
 /// (`isOrigin`).
 pub const ViewError = error{InvalidView};
@@ -191,7 +200,7 @@ pub const View = struct {
 /// points to, outlive it: until a `Server.removeResource` of its URI from
 /// outside any call, or the server's end.
 pub fn addView(server: *Server, io: Io, view: View) (Server.AddError || ViewError)!void {
-    if (!std.mem.startsWith(u8, view.uri, scheme) or !std.unicode.utf8ValidateSlice(view.html)) return error.InvalidView;
+    if (!isView(view.uri) or !std.unicode.utf8ValidateSlice(view.html)) return error.InvalidView;
     const o = view.wants.origins;
     for ([_][]const []const u8{ o.connect, o.resource, o.frame, o.base }) |origins| {
         for (origins) |origin| if (!isOrigin(origin)) return error.InvalidView;
@@ -260,7 +269,7 @@ const WrittenLink = struct {
 
 /// The `_meta` that gives a tool `link` (`ToolSpec.meta`), on `arena`.
 pub fn toolMeta(arena: Allocator, link: Link) (Allocator.Error || ViewError)![]const u8 {
-    if (link.view) |uri| if (!std.mem.startsWith(u8, uri, scheme)) return error.InvalidView;
+    if (link.view) |uri| if (!isView(uri)) return error.InvalidView;
     const both = [_][]const u8{ "model", "app" };
     const visibility: ?[]const []const u8 = if (link.model and link.app) null else both[@intFromBool(!link.model) .. @as(usize, 1) + @intFromBool(link.app)];
     return metaOf(arena, WrittenLink{ .resourceUri = link.view, .visibility = visibility }, .{});
@@ -272,7 +281,7 @@ pub fn toolMeta(arena: Allocator, link: Link) (Allocator.Error || ViewError)![]c
 /// a tool is for is not known.
 pub fn linkOf(arena: Allocator, tool: *const types.Tool, limits: Limits) (Allocator.Error || ViewError)!Link {
     const written = try uiOf(WrittenLink, arena, tool.meta, limits) orelse return .{};
-    if (written.resourceUri) |uri| if (!std.mem.startsWith(u8, uri, scheme)) return error.InvalidView;
+    if (written.resourceUri) |uri| if (!isView(uri)) return error.InvalidView;
     var link: Link = .{ .view = written.resourceUri };
     if (written.visibility) |to| {
         link.model = holds(to, "model");
@@ -299,7 +308,7 @@ pub const ReadError = Client.CallError || ViewError;
 /// Reads the view `uri`, on `arena`: refused unless it is one, of the type
 /// `mime_type`. `Client.Options.cache` keeps it as it does any read.
 pub fn read(client: *Client, io: Io, arena: Allocator, uri: []const u8, options: Client.CallOptions) ReadError!Page {
-    if (!std.mem.startsWith(u8, uri, scheme)) return error.InvalidView;
+    if (!isView(uri)) return error.InvalidView;
     const contents = for (try client.readResource(io, arena, uri, options)) |given| {
         if (std.mem.eql(u8, given.uri, uri)) break given;
     } else return error.InvalidView;

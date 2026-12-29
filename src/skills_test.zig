@@ -86,6 +86,11 @@ test "a skill that is not one is not added" {
         .{ .uri = "skill://a", .files = &.{ .{ .path = "SKILL.md", .bytes = good }, .{ .path = "SKILL.md", .bytes = good } } },
         .{ .uri = "skill://a", .files = &.{.{ .path = "SKILL.md", .bytes = "---\nname: a\ndescription: \"\"\n---\n" }} },
         .{ .uri = "skill://a", .files = &.{.{ .path = "SKILL.md", .bytes = "---\nname: a\ndescription: b\nn: .inf\n---\n" }} },
+        .{ .uri = "a", .files = &.{.{ .path = "SKILL.md", .bytes = good }} },
+        .{ .uri = "skill://b c/a", .files = &.{.{ .path = "SKILL.md", .bytes = good }} },
+        .{ .uri = "skill://b/../a", .files = &.{.{ .path = "SKILL.md", .bytes = good }} },
+        .{ .uri = "skill://b?c/a", .files = &.{.{ .path = "SKILL.md", .bytes = good }} },
+        .{ .uri = "skill://a", .files = &.{ .{ .path = "SKILL.md", .bytes = good }, .{ .path = "b\\c", .bytes = "" } } },
         skillOf("A", "A"),
         skillOf("a--b", "a--b"),
         skillOf("-a", "-a"),
@@ -120,7 +125,7 @@ test "a client lists skills, reads their files checked, and sees one change" {
     var server = try newServer(testing.allocator, io);
     defer server.deinit(io);
     server.options.cache.read = .{ .ttl = .fromSeconds(600), .scope = .private };
-    const shelf = try skills.Shelf.open(testing.allocator, io, &server, .{ .page_size = 1 });
+    const shelf = try skills.Shelf.open(testing.allocator, io, &server, .{ .page_size = 1, .cache = .{ .ttl = .fromSeconds(600) } });
     defer shelf.deinit();
     try shelf.add(io, pdf);
     const image = [_]u8{ 0x89, 'P', 'N', 'G', 0xff, 0 };
@@ -162,6 +167,46 @@ test "a client lists skills, reads their files checked, and sees one change" {
     const now = try skills.get(client, io, a, first.uri, .{});
     try testing.expectEqualStrings(changed.files[0].bytes, try skills.readFile(client, io, a, &now, now.uri, .{}));
     try expect.failure(error.Unverified, skills.readFile(client, io, a, first, first.uri, .{}));
+
+    // An entry kept from before a change is let go with the first file that
+    // is not what it says.
+    shelf.server.options.cache.read = .{};
+    try testing.expect(try shelf.remove(io, "skill://pdf-processing"));
+    try shelf.add(io, pdf);
+    client.forget(io);
+    const kept = try skills.get(client, io, a, first.uri, .{});
+    try testing.expect(try shelf.remove(io, "skill://pdf-processing"));
+    try shelf.add(io, changed);
+    try expect.failure(error.Unverified, skills.readFile(client, io, a, &kept, kept.uri, .{}));
+    const fresh = try skills.get(client, io, a, first.uri, .{});
+    try testing.expectEqualStrings("Another", fresh.description);
+}
+
+test "a page of skills has one at the least, and no more than its share of a message" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var server = try newServer(testing.allocator, io);
+    defer server.deinit(io);
+    const shelf = try skills.Shelf.open(testing.allocator, io, &server, .{ .page_size = 0 });
+    defer shelf.deinit();
+    // Entries of some 1200 bytes each.
+    const long: [1000]u8 = @splat('d');
+    for ([_][]const u8{ "a", "b", "c" }) |name| {
+        const text = try arena.allocator().print("---\nname: {s}\ndescription: {s}\n---\n", .{ name, &long });
+        try shelf.add(io, .{ .uri = try arena.allocator().print("skill://{s}", .{name}), .files = &.{.{ .path = "SKILL.md", .bytes = text }} });
+    }
+    const joined = try join(io, &server, null);
+    defer joined.close(io);
+    // One a page; all on one; then two on the first, by their length.
+    for ([_]struct { u32, u32, u32 }{ .{ 0, 16 << 20, 3 }, .{ 100, 16 << 20, 1 }, .{ 100, 6000, 2 } }) |case| {
+        shelf.options.page_size = case[0];
+        server.options.limits.message = .fromRaw(case[1]);
+        joined.client.options.limits.pages = case[2];
+        try expect.equal(@as(usize, 3), (try skills.list(&joined.client, io, arena.allocator(), .{})).skills.len);
+        joined.client.options.limits.pages = case[2] - 1;
+        try expect.failure(error.EndlessList, skills.list(&joined.client, io, arena.allocator(), .{}));
+    }
 }
 
 test "a skill within another shares its files, and each stays while the other goes" {

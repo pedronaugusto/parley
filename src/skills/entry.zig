@@ -125,7 +125,7 @@ pub fn readSkill(arena: Allocator, bytes: []const u8, limits: Limits) (Allocator
         .meta = written.meta,
     };
     if (!std.mem.endsWith(u8, skill.uri, "/" ++ main_file)) return error.InvalidSkill;
-    if (skill.name.len == 0 or !std.mem.eql(u8, lastSegment(skill.directory()), skill.name)) return error.InvalidSkill;
+    if (!isDirectory(skill.directory(), skill.name)) return error.InvalidSkill;
     if (std.mem.eql(u8, written.resources.bytes, "\"dynamic\"")) return skill;
     const files = try parse([]const File, arena, written.resources.bytes, limits);
     try checkFiles(arena, &skill, files);
@@ -173,6 +173,32 @@ fn isDigest(text: []const u8) bool {
     return true;
 }
 
+/// Whether `uri` may be the directory of a skill called `name`: a scheme,
+/// then a path that names one place, whose last segment is `name`, itself one
+/// the Agent Skills specification allows. An authority may be empty
+/// (`file:///skills/refunds`).
+pub fn isDirectory(uri: []const u8, name: []const u8) bool {
+    if (!isName(name) or !std.mem.eql(u8, lastSegment(uri), name)) return false;
+    const colon = std.mem.findScalar(u8, uri, ':') orelse return false;
+    if (colon == 0 or !std.ascii.isAlphabetic(uri[0])) return false;
+    for (uri[0..colon]) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.findScalar(u8, "+-.", c) == null) return false;
+    const path = uri[colon + 1 ..];
+    // Up to three: those before an authority, and the one after it.
+    const slashes = std.mem.findNone(u8, path, "/") orelse return false;
+    return slashes <= 3 and isPath(path[slashes..]);
+}
+
+/// Whether `name` is one the Agent Skills specification allows.
+fn isName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 64 or name[0] == '-' or name[name.len - 1] == '-') return false;
+    if (std.mem.find(u8, name, "--") != null) return false;
+    for (name) |c| switch (c) {
+        'a'...'z', '0'...'9', '-' => {},
+        else => return false,
+    };
+    return true;
+}
+
 /// What follows the last slash of `uri`.
 pub fn lastSegment(uri: []const u8) []const u8 {
     const slash = std.mem.findScalarLast(u8, uri, '/') orelse return uri;
@@ -187,11 +213,38 @@ pub fn under(directory: []const u8, uri: []const u8) ?[]const u8 {
 }
 
 /// Whether `uri` is of a file under `directory`, by a path that does not
-/// lead out of it, however its dots are written.
+/// lead out of it, however it is written.
 fn isWithin(directory: []const u8, uri: []const u8) bool {
-    var segments = std.mem.splitScalar(u8, under(directory, uri) orelse return false, '/');
-    while (segments.next()) |segment| if (segment.len == 0 or isDots(segment)) return false;
+    return isPath(under(directory, uri) orelse return false);
+}
+
+/// Whether `path`, of a URI, is segments that each name one thing within the
+/// one before: none empty, `.` or `..`, and none that parts in two, or ends
+/// the path, once it is decoded or written to a disk.
+fn isPath(path: []const u8) bool {
+    var segments = std.mem.splitScalar(u8, path, '/');
+    while (segments.next()) |segment| {
+        if (segment.len == 0 or isDots(segment)) return false;
+        var rest = segment;
+        while (rest.len != 0) {
+            if (rest[0] != '%') {
+                if (rest[0] == '?' or rest[0] == '#' or !isNameByte(rest[0])) return false;
+                rest = rest[1..];
+                continue;
+            }
+            if (rest.len < 3) return false;
+            const high = std.fmt.charToDigit(rest[1], 16) catch return false;
+            const low = std.fmt.charToDigit(rest[2], 16) catch return false;
+            if (!isNameByte((high << 4) | low)) return false;
+            rest = rest[3..];
+        }
+    }
     return true;
+}
+
+/// Whether the name of a file may hold `c` wherever it is kept.
+fn isNameByte(c: u8) bool {
+    return c != '/' and c != '\\' and !std.ascii.isControl(c);
 }
 
 /// Whether a segment is `.` or `..`, a dot also written `%2e`.
@@ -209,8 +262,9 @@ fn isDots(segment: []const u8) bool {
 }
 
 /// The URI of the file at `path` within `directory`, on `arena`. A path is
-/// relative, its segments parted by `/`, none of them empty, `.` or `..`; a
-/// byte a URI's path does not take is percent-encoded.
+/// relative, its segments parted by `/`, none of them empty, `.` or `..`, and
+/// none with a backslash or a control character; a byte a URI's path does not
+/// take is percent-encoded.
 pub fn fileUri(arena: Allocator, directory: []const u8, path: []const u8) (Allocator.Error || error{InvalidSkill})![]const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
@@ -220,6 +274,7 @@ pub fn fileUri(arena: Allocator, directory: []const u8, path: []const u8) (Alloc
         if (segment.len == 0 or isDots(segment)) return error.InvalidSkill;
         w.writeByte('/') catch return error.OutOfMemory;
         for (segment) |c| {
+            if (!isNameByte(c)) return error.InvalidSkill;
             const plain = std.ascii.isAlphanumeric(c) or std.mem.findScalar(u8, "-._~!$&'()*+,;=:@", c) != null;
             (if (plain) w.writeByte(c) else w.print("%{X:0>2}", .{c})) catch return error.OutOfMemory;
         }
@@ -380,11 +435,25 @@ test "a path names a file within its directory, and never one outside" {
     const a = arena.allocator();
     try testing.expectEqualStrings("skill://a/b/my%20file%25.md", try fileUri(a, "skill://a", "b/my file%.md"));
     try testing.expectEqualStrings("skill://a/%C3%A9.md", try fileUri(a, "skill://a", "é.md"));
-    for ([_][]const u8{ "", "/", "/etc/passwd", "a//b", "../b", "a/..", "./a", "a/", "%2E%2e/b" }) |path|
+    for ([_][]const u8{ "", "/", "/etc/passwd", "a//b", "../b", "a/..", "./a", "a/", "%2E%2e/b", "a\\b", "a\x00", "a\nb" }) |path|
         try testing.expectError(error.InvalidSkill, fileUri(a, "skill://a", path));
-    try testing.expect(isWithin("skill://a", "skill://a/...b/c"));
+    for ([_][]const u8{ "skill://a/...b/c", "skill://a/my%20file%3F.md", "skill://a/%C3%A9" }) |uri|
+        try testing.expect(isWithin("skill://a", uri));
+    for ([_][]const u8{ "skill://a/..%2fb", "skill://a/x%2F..%2F..%2Fb", "skill://a/..\\b", "skill://a/..%5cb", "skill://a/x%00", "skill://a/x?y", "skill://a/x#y", "skill://a/%", "skill://a/%2", "skill://a/%+1" }) |uri|
+        try testing.expect(!isWithin("skill://a", uri));
     for ([_][]const u8{ "skill://a", "skill://a/", "skill://ab/c", "skill://a/../b", "skill://a/%2e%2E/b", "skill://a/.%2e/b", "http://a/b" }) |uri|
         try testing.expect(!isWithin("skill://a", uri));
+}
+
+test "a skill's directory is a URI of one place, under the skill's own name" {
+    for ([_][]const u8{ "skill://a", "skill://acme/billing/a", "github://owner/repo/a", "file:///skills/a", "x:a", "x+y.z-1:/b/a" }) |uri|
+        try testing.expect(isDirectory(uri, "a"));
+    for ([_][]const u8{ "", "a", "/a", "://a", "1x://a", "skill://", "skill://b", "skill://a/", "skill:////a", "skill://b//a", "skill://../a", "skill://b/%2e%2E/a", "skill://b%2f../a", "skill://b?/a", "skill://b#/a", "skill://b\\/a" }) |uri|
+        try testing.expect(!isDirectory(uri, "a"));
+    for ([_][]const u8{ "..", ".", "A", "a_b", "a--b", "-a", "a-", &@as([65]u8, @splat('a')) }) |name| {
+        var buffer: [80]u8 = undefined;
+        try testing.expect(!isDirectory(try std.mem.print(&buffer, "skill://x/{s}", .{name}), name));
+    }
 }
 
 const digest_a = digest_prefix ++ @as([64]u8, @splat('a'));

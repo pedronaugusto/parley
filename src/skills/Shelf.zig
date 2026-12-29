@@ -39,7 +39,9 @@ pub const Options = struct {
     /// How long a client may keep the list, an entry and a directory, and
     /// who may share them.
     cache: types.CacheHint = .{},
-    /// Entries per page.
+    /// Entries per page, one at the least. A page is shorter where they are
+    /// long: they take half of what one message holds
+    /// (`Server.Limits.message`), or are one entry.
     page_size: u32 = 100,
 };
 
@@ -62,7 +64,9 @@ pub const Spec = struct {
     /// skill of its own beside this one.
     files: []const File,
     /// Whether `skills/list` and `resources/list` name it. False: it is
-    /// given to a client that knows its URI.
+    /// given to a client that knows its URI. A skill within one that is there
+    /// already is named by `skills/list` alone, its files being resources of
+    /// that one's.
     listed: bool = true,
 };
 
@@ -119,6 +123,8 @@ const Held = struct {
         held.* = .{ .arena = .init(gpa), .uri = "", .directory = "", .listing = "", .files = &.{}, .listed = spec.listed };
         errdefer held.arena.deinit();
         const arena = held.arena.allocator();
+        // Written as it is given, wherever the server names it.
+        for (spec.uri) |c| if (!std.ascii.isGraphic(c)) return error.InvalidSkill;
         held.directory = try arena.dupe(u8, spec.uri);
         held.uri = try entry.fileUri(arena, held.directory, entry.main_file);
         const main = for (spec.files) |f| {
@@ -128,7 +134,7 @@ const Held = struct {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         const front = try entry.frontmatterOf(scratch.allocator(), main.bytes, limits);
-        if (!isName(front.name) or !std.mem.eql(u8, front.name, entry.lastSegment(held.directory))) return error.InvalidSkill;
+        if (!entry.isDirectory(held.directory, front.name)) return error.InvalidSkill;
         const characters = std.unicode.utf8CountCodepoints(front.description) catch return error.InvalidSkill;
         if (characters == 0 or characters > 1024) return error.InvalidSkill;
         held.files = try copyFiles(arena, held.directory, spec.files, front);
@@ -141,17 +147,6 @@ const Held = struct {
         gpa.destroy(held);
     }
 };
-
-/// Whether `name` is one the Agent Skills specification allows.
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or name.len > 64 or name[0] == '-' or name[name.len - 1] == '-') return false;
-    if (std.mem.find(u8, name, "--") != null) return false;
-    for (name) |c| switch (c) {
-        'a'...'z', '0'...'9', '-' => {},
-        else => return false,
-    };
-    return true;
-}
 
 fn copyFiles(arena: Allocator, root: []const u8, files: []const File, front: entry.Frontmatter) (Allocator.Error || error{InvalidSkill})![]const Stored {
     const stored = try arena.alloc(Stored, files.len);
@@ -392,11 +387,15 @@ fn list(shelf: *Shelf, call: *Call, params: struct { cursor: ?[]const u8 = null 
     const st = guard.value();
     var at = try startOf(call, params.cursor, st.generation);
     var skills: std.ArrayList(Raw) = .empty;
+    const room = shelf.server.options.limits.message.convert(usize).divTrunc(2) catch aegis.assert.never("two is not zero");
+    var size: aegis.units.Bytes(usize) = .fromRaw(0);
     while (at < st.skills.items.len) : (at += 1) {
         const held = st.skills.items[at];
         if (!held.listed or !shelf.admits(call, held.uri)) continue;
+        size = size.add(.fromRaw(held.listing.len)) catch aegis.assert.never("what is in memory is no more than memory");
+        const full = skills.items.len >= shelf.options.page_size or size.compare(room) == .gt;
         // Another page is named only where it has an entry.
-        if (skills.items.len >= shelf.options.page_size) return .{ .skills = skills.items, .nextCursor = try cursor.write(arena, st.generation, at) };
+        if (skills.items.len != 0 and full) return .{ .skills = skills.items, .nextCursor = try cursor.write(arena, st.generation, at) };
         try skills.append(arena, .{ .bytes = try arena.dupe(u8, held.listing) });
     }
     return .{ .skills = skills.items, .nextCursor = null };

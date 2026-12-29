@@ -72,7 +72,8 @@ pub fn list(client: *Client, io: Io, arena: Allocator, options: Client.CallOptio
 
 pub const GetError = Client.CallError || Flaw || error{NotDeclared};
 
-/// The skill whose `SKILL.md` is `uri`, as it is now, listed or not. A
+/// The skill whose `SKILL.md` is `uri`, listed or not, as it is now or as the
+/// client keeps it (`Client.Options.cache`). A
 /// server that serves none there answers with a failure (`Failed`).
 pub fn get(client: *Client, io: Io, arena: Allocator, uri: []const u8, options: Client.CallOptions) GetError!Skill {
     if (client.extension(extension) == null) return error.NotDeclared;
@@ -91,7 +92,8 @@ pub const ReadError = Client.CallError || error{Unverified};
 
 /// The bytes of the file `uri` of `skill`, on `arena`, checked against the
 /// entry (`Skill.check`). A file the entry does not name is not asked for:
-/// `Unverified`, as one whose bytes are others is.
+/// `Unverified`, as one whose bytes are others is. After it, `get` and `list`
+/// ask the server, whatever the client keeps.
 ///
 /// Of a skill made as it is read (`Skill.files` null) nothing vouches for
 /// the bytes but the frontmatter of its `SKILL.md`; a host may refuse such
@@ -102,7 +104,9 @@ pub fn readFile(client: *Client, io: Io, arena: Allocator, skill: *const Skill, 
     return checked(client, arena, skill, uri, read) catch |err| {
         // An answer kept from before the skill changed is asked for again.
         if (err != error.Unverified) return err;
-        if (client.cache) |*cache| cache.drop(io, "resources/read") else return err;
+        const cache = if (client.cache) |*held| held else return err;
+        // The entry may be the older one: what gives it is the server's too.
+        for ([_][]const u8{ "resources/read", Shelf.list_method, Shelf.get_method }) |method| cache.drop(io, method);
         return checked(client, arena, skill, uri, try fetch(client, io, arena, uri, options));
     };
 }

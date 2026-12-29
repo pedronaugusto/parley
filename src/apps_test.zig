@@ -91,7 +91,7 @@ test "a tool is for whom its link says, and for no one known where it does not r
     try testing.expectEqualDeep(apps.Link{}, try linkFrom(a, "{\"other\":1}"));
     try testing.expectEqualDeep(apps.Link{ .app = false }, try linkFrom(a, "{\"ui\":{\"visibility\":[\"model\",\"later\"]}}"));
     try testing.expectEqualDeep(apps.Link{ .model = false, .app = false }, try linkFrom(a, "{\"ui\":{\"visibility\":[]}}"));
-    for ([_][]const u8{ "[]", "{\"ui\":3}", "{\"ui\":{\"visibility\":\"model\"}}", "{\"ui\":{\"resourceUri\":\"file:///etc/passwd\"}}" }) |meta|
+    for ([_][]const u8{ "[]", "{\"ui\":3}", "{\"ui\":{\"visibility\":\"model\"}}", "{\"ui\":{\"resourceUri\":\"file:///etc/passwd\"}}", "{\"ui\":{\"resourceUri\":\"ui://\"}}" }) |meta|
         try testing.expectError(error.InvalidView, linkFrom(a, meta));
 }
 
@@ -101,6 +101,9 @@ test "a view that is none is not added" {
     defer server.deinit(io);
     const cases = [_]apps.View{
         .{ .uri = "https://example.com", .name = "v", .html = "" },
+        .{ .uri = "ui://", .name = "v", .html = "" },
+        .{ .uri = "ui://v w", .name = "v", .html = "" },
+        .{ .uri = "ui://v\r\nx", .name = "v", .html = "" },
         .{ .uri = "ui://v", .name = "v", .html = "\xff" },
         .{ .uri = "ui://v", .name = "v", .html = "", .wants = .{ .origins = .{ .frame = &.{"example.com"} } } },
         .{ .uri = "ui://v", .name = "v", .html = "", .wants = .{ .origins = .{ .base = &.{"*"} } } },
