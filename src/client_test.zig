@@ -632,6 +632,79 @@ test "a request canceled partway out: the server reads it whole, then its cancel
     try testing.expectEqualStrings(answer, try second.await(io));
 }
 
+/// Memory with no room for anything longer than `longest`.
+const Narrow = struct {
+    longest: usize,
+
+    fn allocator(n: *const Narrow) std.mem.Allocator {
+        return .{ .ptr = @constCast(n), .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn holds(context: *anyopaque, len: usize) bool {
+        const n: *const Narrow = @ptrCast(@alignCast(context)); // safe: `allocator` passes its Narrow
+        return len <= n.longest;
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        return if (holds(context, len)) testing.allocator.rawAlloc(len, alignment, return_address) else null;
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, return_address: usize) bool {
+        return holds(context, len) and testing.allocator.rawResize(memory, alignment, len, return_address);
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, return_address: usize) ?[*]u8 {
+        return if (holds(context, len)) testing.allocator.rawRemap(memory, alignment, len, return_address) else null;
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, return_address: usize) void {
+        testing.allocator.rawFree(memory, alignment, return_address);
+    }
+};
+
+test "an answer there is no memory for fails its request with OutOfMemory, and the next request is answered" {
+    const io = testing.io;
+    // One line too long to hold, and one whose elements are.
+    for ([_]bool{ false, true }) |batch| {
+        var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+        wiring.init(io);
+        var writer_buffer: [4096]u8 = undefined;
+        var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+        const narrow: Narrow = .{ .longest = 4096 };
+        var channel: stdio.Channel = .init(narrow.allocator(), .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+        var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+        defer client.deinit();
+        defer channel.deinit(io);
+        client.revision = .@"2025-03-26";
+        var arenas: [3]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+        defer for (&arenas) |*arena| arena.deinit();
+        const a = arenas[2].allocator();
+
+        var first = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}", .fromSeconds(20) });
+        defer _ = first.cancel(io) catch "";
+        _ = try nextLine(&wiring.to_server, a);
+        var line: std.ArrayList(u8) = .empty;
+        if (batch) {
+            try line.append(a, '[');
+            for (0..200) |_| try line.appendSlice(a, "{},");
+            try line.appendSlice(a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}]\n");
+        } else {
+            try line.appendSlice(a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"");
+            try line.appendNTimes(a, 'x', 20_000);
+            try line.appendSlice(a, "\"}}\n");
+        }
+        try wiring.from_server.write(line.items);
+        try expect.failure(@as(Client.RequestError, error.OutOfMemory), first.await(io));
+
+        var second = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[1].allocator(), 2, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}", .fromSeconds(20) });
+        defer _ = second.cancel(io) catch "";
+        _ = try nextLine(&wiring.to_server, a);
+        const answer = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}";
+        try wiring.from_server.write(answer ++ "\n");
+        try testing.expectEqualStrings(answer, try second.await(io));
+    }
+}
+
 /// Answers a form once it is let to, as a user who takes their time does.
 const Patient = struct {
     handlers: Client.Handlers = .{ .elicit = elicit },

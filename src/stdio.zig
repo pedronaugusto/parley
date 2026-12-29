@@ -879,7 +879,8 @@ pub const Channel = struct {
         bytes: []u8,
         /// The channel ended first.
         closed,
-        /// The answer came, and could not be copied for want of memory.
+        /// The answer came, or may have, and could not be held for want of
+        /// memory.
         out_of_memory,
     };
 
@@ -1103,6 +1104,15 @@ pub const Channel = struct {
         waiter.news.signal(io);
     }
 
+    /// Something the server said could not be held for want of memory, and
+    /// what it was is not known: each request waiting fails for that, as any
+    /// may be the one it answered.
+    fn unheard(ch: *Channel, io: Io) void {
+        var held = ch.waiting.acquireUncancelable(io);
+        defer held.deinit(io);
+        for (held.value().list.items) |w| give(io, w, .out_of_memory);
+    }
+
     fn retire(ch: *Channel, io: Io, waiter: *Waiter) void {
         var held = ch.waiting.acquireUncancelable(io);
         defer held.deinit(io);
@@ -1130,7 +1140,13 @@ pub const Channel = struct {
         while (true) {
             line_buffer.clearRetainingCapacity();
             _ = ch.in.reader().streamDelimiterLimit(&line_buffer.writer, '\n', .limited(@as(usize, client.options.limits.message.raw()) + 1)) catch |err| switch (err) {
-                error.StreamTooLong => {
+                error.StreamTooLong, error.WriteFailed => {
+                    // A line there is no memory for: the reading goes on
+                    // past it, as past one longer than a message may be.
+                    if (err == error.WriteFailed) {
+                        log.warn("a line from the server is passed over: out of memory", .{});
+                        ch.unheard(io);
+                    }
                     _ = ch.in.reader().discardDelimiterInclusive('\n') catch |discard_err| switch (discard_err) {
                         // The server's output ended within the overlong line,
                         // or broke: the reading ends, with a cancel of it.
@@ -1142,7 +1158,7 @@ pub const Channel = struct {
                     };
                     continue;
                 },
-                else => return,
+                error.ReadFailed => return,
             };
             const at_end = if (ch.in.reader().peekByte()) |_| blk: {
                 ch.in.reader().toss(1);
@@ -1164,11 +1180,15 @@ pub const Channel = struct {
     /// requests, a session server's own, are answered on a task of their
     /// own, as the application may take its time over them, and the next
     /// frame is read meanwhile. `Canceled`: the reading was. `OutOfMemory`:
-    /// the frame, or its answers, could not be held.
+    /// the frame could not be held, and the requests waiting are told so, or
+    /// a notification or a request in it could not.
     fn handle(ch: *Channel, io: Io, client: *Client, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
         var arena: std.heap.ArenaAllocator = .init(ch.gpa);
         defer arena.deinit();
-        const elements = try frame(client, arena.allocator(), bytes);
+        const elements = frame(client, arena.allocator(), bytes) catch |err| {
+            ch.unheard(io);
+            return err;
+        };
         var asks = false;
         for (elements) |element| switch (element.read) {
             // An element the server got wrong is passed over, as a line is.
