@@ -238,9 +238,10 @@ pub const Transport = struct {
         /// Sends `exchange.message` and returns the answer, one JSON-RPC
         /// message, on `arena`.
         request: *const fn (t: *Transport, io: Io, arena: Allocator, exchange: *Exchange) RequestError![]const u8,
-        /// Sends a notification, whole within `timeout`: a server that does
-        /// not take it by then is `TimedOut`.
-        notify: *const fn (t: *Transport, io: Io, message: []const u8, timeout: Io.Timeout) RequestError!void,
+        /// Sends a notification of `client`'s, whole within `timeout`: a
+        /// server that does not take it by then is `TimedOut`. It is in
+        /// `client.revision`, as the client's requests are.
+        notify: *const fn (t: *Transport, io: Io, client: *Client, message: []const u8, timeout: Io.Timeout) RequestError!void,
         /// The session was opened (`initialize` answered at
         /// `client.revision`): a transport with a stream of the session's
         /// own (an HTTP GET) opens it, for the server's requests and
@@ -267,8 +268,8 @@ pub const Transport = struct {
         return t.vtable.request(t, io, arena, exchange);
     }
 
-    pub fn notify(t: *Transport, io: Io, message: []const u8, timeout: Io.Timeout) RequestError!void {
-        return t.vtable.notify(t, io, message, timeout);
+    pub fn notify(t: *Transport, io: Io, client: *Client, message: []const u8, timeout: Io.Timeout) RequestError!void {
+        return t.vtable.notify(t, io, client, message, timeout);
     }
 };
 
@@ -561,7 +562,7 @@ fn openSession(c: *Client, io: Io, arena: Allocator) ConnectError!void {
     c.hub.open(io);
     try c.transport.vtable.opened(c.transport, io, c);
     const timeout: Io.Timeout = .{ .duration = .{ .raw = aegis.units.clampSpan(c.options.timeout), .clock = .awake } };
-    try c.transport.notify(io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", timeout);
+    try c.transport.notify(io, c, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", timeout);
     if (c.transport.vtable.established) |wait| try wait(c.transport, io, timeout);
     const level = c.options.log_level orelse return;
     if ((try c.capabilities(arena)).logging == null) return;
@@ -1419,7 +1420,7 @@ pub fn notify(c: *Client, io: Io, arena: Allocator, method: []const u8, params: 
     var out: Writer.Allocating = .init(arena);
     const bytes = try argumentsJson(arena, c.jsonLimits(), params);
     wire.writeNotification(&out.writer, .{ .method = method, .params = bytes }, .{}) catch return error.OutOfMemory;
-    return c.transport.notify(io, out.written(), .{ .duration = .{ .raw = aegis.units.clampSpan(c.options.timeout), .clock = .awake } });
+    return c.transport.notify(io, c, out.written(), .{ .duration = .{ .raw = aegis.units.clampSpan(c.options.timeout), .clock = .awake } });
 }
 
 /// What the server would complete an argument of a prompt or a resource

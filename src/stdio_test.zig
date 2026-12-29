@@ -516,10 +516,12 @@ test "a channel's write canceled returns Canceled, not Closed" {
     var buffer: [256]u8 = undefined;
     var to_server = file.writerStreaming(fio.io(), &buffer);
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&from_server), .fromFile(&to_server));
+    var client: parley.Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
     defer channel.deinit(testing.io);
     // Where the end could not say why, a canceled write was the server's
     // input gone.
-    try expect.failure(error.Canceled, channel.transport().notify(testing.io, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", .none));
+    try expect.failure(error.Canceled, channel.transport().notify(testing.io, &client, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", .none));
     try expect.equal(@as(usize, 1), fio.fired().len);
 }
 

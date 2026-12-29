@@ -508,7 +508,7 @@ const Canned = struct {
         return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ exchange.id.integer, c.result });
     }
 
-    fn notify(_: *Client.Transport, _: Io, _: []const u8, _: Io.Timeout) Client.RequestError!void {}
+    fn notify(_: *Client.Transport, _: Io, _: *Client, _: []const u8, _: Io.Timeout) Client.RequestError!void {}
 
     fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}
 };
@@ -770,7 +770,7 @@ test "a notification first starts none, and the request after it does" {
     var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
     defer for (&arenas) |*arena| arena.deinit();
     const notice = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}";
-    try channel.transport().notify(io, notice, .none);
+    try channel.transport().notify(io, &client, notice, .none);
     try testing.expectEqualStrings(notice, try nextLine(&wiring.to_server, arenas[1].allocator()));
     try expect.equal(0, readers.load(.monotonic));
 
@@ -783,6 +783,32 @@ test "a notification first starts none, and the request after it does" {
     try expect.equal(1, readers.load(.monotonic));
 }
 
+test "a session that opens once its server's output has ended is over, and its subscriptions with it" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var from_server: Io.Reader = .fixed("");
+    var buffer: [4096]u8 = undefined;
+    var to_server: Io.Writer = .fixed(&buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&from_server), .causeless(&to_server));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    defer channel.deinit(io);
+    // The first request starts the reading, which ends with the output.
+    try expect.failure(error.Closed, exchangeOver(&channel, &client, io, a, 1, "{\"id\":1}", .fromSeconds(60)));
+    try channel.reading.await(io);
+    client.era = .session;
+    client.server_capabilities = "{\"tools\":{\"listChanged\":true}}";
+    client.hub.open(io);
+    const t = channel.transport();
+    try t.vtable.opened(t, io, &client);
+    const changes = try client.subscribe(io, a, .{ .tools_list_changed = true }, .{});
+    defer client.unsubscribe(io, changes);
+    try testing.expect(try changes.next(io, a, .none) == null);
+    try expect.equal(@as(?parley.Subscription.End, .lost), changes.end(io));
+}
+
 test "a notification to a server that does not read is given up on when its time ends" {
     const io = testing.io;
     var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
@@ -790,10 +816,12 @@ test "a notification to a server that does not read is given up on when its time
     var writer_buffer: [4096]u8 = undefined;
     var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
     var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
     defer channel.deinit(io);
     // Longer than all there is between the two.
     const long: [64 << 10]u8 = @splat(' ');
-    try expect.failure(error.TimedOut, channel.transport().notify(io, &long, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }));
+    try expect.failure(error.TimedOut, channel.transport().notify(io, &client, &long, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }));
 }
 
 /// A group's `concurrent` with no task to spare.

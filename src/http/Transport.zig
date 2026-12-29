@@ -116,9 +116,9 @@ pub fn init(gpa: Allocator, http: *uplink.Client, url: []const u8, options: Opti
 /// bettered once in their turn. A refusal that asks a DPoP proof to carry a
 /// nonce it gives is answered once besides, whichever send it came to (RFC
 /// 9449 §9). A refusal that stands is the answer, for the caller to read.
-fn send(t: *Transport, io: Io, arena: Allocator, req: uplink.Request) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
+fn send(t: *Transport, io: Io, arena: Allocator, client: *Client, req: uplink.Request) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
     var until: Io.Timeout = undefined;
-    return t.sendWithin(io, arena, req, .renewed, &until);
+    return t.sendWithin(io, arena, client, req, .renewed, &until);
 }
 
 /// Which credentials a request the server refuses has besides those it was
@@ -129,8 +129,9 @@ const Renewal = enum { renewed, held };
 /// `send`, with better credentials as `renewal` says, and in `until` when
 /// the time of the request that was answered is over. Each send has the
 /// whole of `req.timeout`: what the user takes to sign in between two is not
-/// the server's.
-fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, renewal: Renewal, until: *Io.Timeout) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
+/// the server's. Better credentials may be another user's: the answers
+/// `client` keeps are the ones the old gave, and are let go.
+fn sendWithin(t: *Transport, io: Io, arena: Allocator, client: *Client, req: uplink.Request, renewal: Renewal, until: *Io.Timeout) (uplink.Client.SendError || Authorization.Error)!uplink.Response {
     var asked = req;
     const auth = t.options.authorization orelse {
         until.* = req.timeout.toDeadline(io);
@@ -185,6 +186,7 @@ fn sendWithin(t: *Transport, io: Io, arena: Allocator, req: uplink.Request, rene
         };
         if (!again) return response;
         response.deinit(io);
+        client.forget(io);
     }
 }
 
@@ -274,7 +276,7 @@ fn readSession(t: *Transport, io: Io, arena: Allocator, client: *Client) (Io.Can
         .{ .name = headers.protocol_version, .value = client.revision.text() },
     });
     if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
-    const sent = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items });
+    const sent = t.send(io, arena, client, .{ .method = .get, .url = t.url, .headers = fields.items });
     // Answered (or refused, or out of reach): what the server sends from
     // here has the stream, or there is none to wait for.
     t.answered(io);
@@ -329,7 +331,7 @@ fn sessionEvent(t: *Transport, io: Io, client: *Client, data: []const u8) (Io.Ca
     const answer = (try replies.message()) orelse return;
     // Within a request's time: the stream's next event is read after it.
     const timeout: Io.Timeout = .{ .duration = .{ .raw = aegis.units.clampSpan(client.options.timeout), .clock = .awake } };
-    t.postAnswer(io, a, client.revision, answer, timeout) catch |err| switch (err) {
+    t.postAnswer(io, a, client, answer, timeout) catch |err| switch (err) {
         error.Canceled, error.OutOfMemory => |e| return e,
         // an answer the server cannot take leaves its request unanswered, which it times out
         else => {},
@@ -450,7 +452,7 @@ fn request(ct: *Client.Transport, io: Io, arena: Allocator, exchange: *Client.Ex
     return t.exchanged(io, arena, exchange, initializes) catch |err| {
         // In a session a response closed cancels nothing: its server is
         // told, and stops. `initialize` is never canceled.
-        if ((err == error.Canceled or err == error.TimedOut) and !exchange.revision.stateless() and !initializes) t.giveUp(io, exchange.id);
+        if ((err == error.Canceled or err == error.TimedOut) and !exchange.revision.stateless() and !initializes) t.giveUp(io, exchange.client, exchange.id);
         return err;
     };
 }
@@ -464,7 +466,7 @@ const GivenUp = union(enum) {
 /// its own that a cancel does not end. It goes with the credentials there
 /// are: the wait is over for the lock on them too, which another request
 /// holds while its user signs in, and no one signs in for a notice.
-fn giveUp(t: *Transport, io: Io, id: wire.Id) void {
+fn giveUp(t: *Transport, io: Io, client: *Client, id: wire.Id) void {
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
     var buffer: [256]u8 = undefined;
@@ -478,7 +480,7 @@ fn giveUp(t: *Transport, io: Io, id: wire.Id) void {
     // glint-ignore: Z026 -- with no task to spare nothing keeps the wait, and nothing is told
     select.concurrent(.over, Io.sleep, .{ io, notice_wait, .awake }) catch return;
     // glint-ignore: Z026 -- as above: nothing is told
-    select.concurrent(.told, post, .{ t, io, w.buffered(), .none, .held }) catch return;
+    select.concurrent(.told, post, .{ t, io, client, w.buffered(), .none, .held }) catch return;
     // glint-ignore: Z026 -- a server that does not take it answers a request nobody waits for
     _ = select.await() catch return;
 }
@@ -497,7 +499,7 @@ fn exchanged(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange
     } else if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
 
     var until: Io.Timeout = undefined;
-    var response = t.sendWithin(io, arena, .{
+    var response = t.sendWithin(io, arena, exchange.client, .{
         .method = .post,
         .url = t.url,
         .headers = fields.items,
@@ -591,7 +593,7 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
                 },
                 .refused => {},
             };
-            if (try replies.message()) |answer| try t.postAnswer(io, a, exchange.revision, answer, until);
+            if (try replies.message()) |answer| try t.postAnswer(io, a, exchange.client, answer, until);
             if (found) |bytes| return arena.dupe(u8, bytes);
         }
         // Closed before the answer: a session's stream is resumed after the
@@ -613,44 +615,43 @@ fn events(t: *Transport, io: Io, arena: Allocator, exchange: *Client.Exchange, f
         if (reopened) |*r| r.deinit(io);
         // Freed already, should the next not be answered.
         reopened = null;
-        reopened = t.send(io, arena, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = until }) catch |err| return sendError(err);
+        reopened = t.send(io, arena, exchange.client, .{ .method = .get, .url = t.url, .headers = fields.items, .timeout = until }) catch |err| return sendError(err);
         response = &reopened.?;
     }
 }
 
 /// Posts an answer to the server's request, on the session, within
 /// `timeout`.
-fn postAnswer(t: *Transport, io: Io, arena: Allocator, revision: parley.Revision, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
+fn postAnswer(t: *Transport, io: Io, arena: Allocator, client: *Client, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
     var fields: std.ArrayList(std.http.Header) = .empty;
     try fields.appendSlice(arena, &.{
         .{ .name = "Content-Type", .value = "application/json" },
         .{ .name = "Accept", .value = "application/json, text/event-stream" },
-        .{ .name = headers.protocol_version, .value = revision.text() },
+        .{ .name = headers.protocol_version, .value = client.revision.text() },
     });
     if (t.session) |id| try fields.append(arena, .{ .name = headers.session_id, .value = id });
-    var response = t.send(io, arena, .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = timeout }) catch |err| return sendError(err);
+    var response = t.send(io, arena, client, .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = timeout }) catch |err| return sendError(err);
     response.deinit(io);
 }
 
-fn notify(ct: *Client.Transport, io: Io, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
+fn notify(ct: *Client.Transport, io: Io, client: *Client, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
     const t: *Transport = @alignCast(@fieldParentPtr("transporting", ct));
-    return t.post(io, message, timeout, .renewed);
+    return t.post(io, client, message, timeout, .renewed);
 }
 
-/// Posts a notification on the session, taken within `timeout`.
-fn post(t: *Transport, io: Io, message: []const u8, timeout: Io.Timeout, renewal: Renewal) Client.RequestError!void {
+/// Posts a notification of `client`'s, taken within `timeout`.
+fn post(t: *Transport, io: Io, client: *Client, message: []const u8, timeout: Io.Timeout, renewal: Renewal) Client.RequestError!void {
     var arena: std.heap.ArenaAllocator = .init(t.gpa);
     defer arena.deinit();
     var fields: std.ArrayList(std.http.Header) = .empty;
     try fields.appendSlice(arena.allocator(), &.{
         .{ .name = "Content-Type", .value = "application/json" },
         .{ .name = "Accept", .value = "application/json, text/event-stream" },
+        .{ .name = headers.protocol_version, .value = client.revision.text() },
     });
-    // The session's version, agreed on before `opened` gave its client.
-    if (t.client) |client| try fields.append(arena.allocator(), .{ .name = headers.protocol_version, .value = client.revision.text() });
     if (t.session) |id| try fields.append(arena.allocator(), .{ .name = headers.session_id, .value = id });
     var until: Io.Timeout = undefined;
-    var response = t.sendWithin(io, arena.allocator(), .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = aegis.units.clampTimeout(timeout) }, renewal, &until) catch |err| return sendError(err);
+    var response = t.sendWithin(io, arena.allocator(), client, .{ .method = .post, .url = t.url, .headers = fields.items, .body = .{ .bytes = message }, .timeout = aegis.units.clampTimeout(timeout) }, renewal, &until) catch |err| return sendError(err);
     defer response.deinit(io);
     const code = @backingInt(response.status);
     if (code < 400) return;

@@ -1112,6 +1112,86 @@ const Shutting = struct {
     }
 };
 
+/// Admits the user whose name is the request's credentials, one at a time,
+/// and counts what it admits and what comes without the version.
+const OneUser = struct {
+    access: http.Access = .{ .admitFn = admit },
+    user: std.atomic.Value(User) = .init(.ada),
+    admitted: std.atomic.Value(u32) = .init(0),
+    unversioned: std.atomic.Value(u32) = .init(0),
+
+    const User = enum(u8) { ada, bob };
+
+    fn admit(a: *http.Access, _: Io, arena: std.mem.Allocator, request: *const uplink.server.Request) http.Access.Error!http.Admission {
+        const o: *OneUser = @alignCast(@fieldParentPtr("access", a));
+        const version = request.headers.get("MCP-Protocol-Version") orelse "";
+        if (!std.mem.eql(u8, version, "2026-07-28")) _ = o.unversioned.fetchAdd(1, .acq_rel);
+        const given = request.headers.get("Authorization") orelse "";
+        if (!std.mem.eql(u8, given, @tagName(o.user.load(.acquire)))) return .{ .refused = .{ .status = .unauthorized, .challenge = "Bearer" } };
+        _ = o.admitted.fetchAdd(1, .acq_rel);
+        const pass = try arena.create(http.Pass);
+        pass.* = .{ .principal = null };
+        return .{ .admitted = pass };
+    }
+};
+
+/// Signs in as ada, and as bob once ada is refused.
+const SignsIn = struct {
+    authorizing: Transport.Authorization = .{ .vtable = &.{ .credentials = credentials, .nonce = nonce, .refused = refused } },
+    user: std.atomic.Value(OneUser.User) = .init(.ada),
+
+    fn credentials(a: *Transport.Authorization, _: Io, _: std.mem.Allocator, _: []const u8, _: []const u8) Transport.Authorization.Error!?Transport.Authorization.Credentials {
+        const s: *SignsIn = @alignCast(@fieldParentPtr("authorizing", a));
+        return .{ .authorization = @tagName(s.user.load(.acquire)) };
+    }
+
+    fn nonce(_: *Transport.Authorization, _: Io, _: []const u8, _: []const u8) void {}
+
+    fn refused(a: *Transport.Authorization, _: Io, _: ?[]const u8, _: u16, _: []const []const u8) Transport.Authorization.Error!bool {
+        const s: *SignsIn = @alignCast(@fieldParentPtr("authorizing", a));
+        return s.user.swap(.bob, .acq_rel) == .ada;
+    }
+};
+
+test "answers kept for one user are let go when another signs in, and every message names its version" {
+    const io = testing.io;
+    var one: OneUser = .{};
+    var h: Harness = undefined;
+    try h.start(io);
+    defer h.stop(io);
+    h.endpoint.options.access = &one.access;
+    h.core.options.cache.tools.ttl = .fromSeconds(60 * 60);
+    var url_buffer: [64]u8 = undefined;
+    const url = try std.mem.print(&url_buffer, "http://127.0.0.1:{d}/mcp", .{h.port});
+    var auth: SignsIn = .{};
+    var remote: Transport = .init(testing.allocator, &h.client, url, .{ .authorization = &auth.authorizing });
+    defer remote.deinit();
+    var client: parley.Client = .init(testing.allocator, remote.transport(), .{
+        .info = .{ .name = "c", .version = "1" },
+        .validator = null,
+        .revisions = &.{.@"2026-07-28"},
+        .cache = .{},
+    });
+    defer client.deinit();
+    defer remote.close(io);
+    try client.connect(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try client.listTools(io, a, .{});
+    const before = one.admitted.load(.acquire);
+    _ = try client.listTools(io, a, .{});
+    try expect.equal(before, one.admitted.load(.acquire));
+
+    one.user.store(.bob, .release);
+    // Taken from bob, whom ada's refusal had sign in.
+    try client.notify(io, a, "notifications/com.example/tick", .{});
+    try expect.equal(before + 1, one.admitted.load(.acquire));
+    _ = try client.listTools(io, a, .{});
+    try expect.equal(before + 2, one.admitted.load(.acquire));
+    try expect.equal(@as(u32, 0), one.unversioned.load(.acquire));
+}
+
 /// Has no credentials, and gets none: the user it asks to sign in does not
 /// answer, and, while it is `held`, nor does asking for what there are.
 const Unanswered = struct {

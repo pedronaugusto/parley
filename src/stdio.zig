@@ -1066,13 +1066,25 @@ pub const Channel = struct {
         };
     }
 
-    fn notify(t: *Client.Transport, io: Io, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
+    fn notify(t: *Client.Transport, io: Io, _: *Client, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
         if (timeout == .none) return ch.write(io, message, "");
         return ch.writeWithin(io, message, aegis.units.clampTimeout(timeout));
     }
 
-    fn opened(_: *Client.Transport, _: Io, _: *Client) Io.ConcurrentError!void {}
+    /// The server's output is the session's stream, and the one task that
+    /// reads it was started by the first request. Where it has ended since
+    /// `initialize` was answered, the session is over as it opens.
+    fn opened(t: *Client.Transport, io: Io, client: *Client) Io.ConcurrentError!void {
+        const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
+        const over = blk: {
+            var held = ch.waiting.acquireUncancelable(io);
+            defer held.deinit(io);
+            break :blk held.value().closed;
+        };
+        // Not over yet: the reader tells the client itself, once it is.
+        if (over) client.disconnected(io);
+    }
 
     /// Ends the wait of `waiter` with `how`, unless its answer came first.
     fn settle(ch: *Channel, io: Io, waiter: *Waiter, how: Answered) void {

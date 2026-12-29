@@ -217,7 +217,7 @@ const Scripted = struct {
         return arena.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32602,\"message\":\"Invalid cursor\"}}}}", .{id});
     }
 
-    fn notify(t: *Client.Transport, _: Io, message: []const u8, _: Io.Timeout) Client.RequestError!void {
+    fn notify(t: *Client.Transport, _: Io, _: *Client, message: []const u8, _: Io.Timeout) Client.RequestError!void {
         const s: *Scripted = @alignCast(@fieldParentPtr("transport", t));
         s.keep(message);
     }
