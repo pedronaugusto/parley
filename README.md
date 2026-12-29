@@ -314,6 +314,42 @@ have changed. `Options.middleware` puts steps of the program's own around every
 call. `known` gives what `connect` learned, to be stored, and `connectKnown`
 starts from it with nothing sent.
 
+Two extensions of the protocol are here. `parley.skills` is the Skills
+extension (`io.modelcontextprotocol/skills`), whose specification is a beta;
+`skills.revision` names what this version of parley speaks. On the server:
+
+<!-- BEGIN GENERATED zig build docs -- skills -->
+```zig
+const parley = @import("parley");
+
+// A skill is a directory of files, each a resource of the server's. The
+// shelf writes its entry: the frontmatter, and every file's digest.
+const shelf = try parley.skills.Shelf.open(gpa, io, &server, .{ .cache = .{ .ttl = .fromSeconds(5 * 60) } });
+defer shelf.deinit();
+try shelf.add(io, .{ .uri = "skill://reading-forecasts", .files = &.{
+    .{ .path = "SKILL.md", .bytes = "---\nname: reading-forecasts\ndescription: What a forecast's numbers mean\n---\nSee `scale.md`.\n" },
+    .{ .path = "scale.md", .bytes = "Celsius, at two metres.\n" },
+} });
+```
+<!-- END GENERATED -->
+
+and on the client:
+
+<!-- BEGIN GENERATED zig build docs -- read-skills -->
+```zig
+const parley = @import("parley");
+
+// A client lists skills, and reads a file of one against its entry: one
+// the entry does not name, or whose bytes are others, is `Unverified`.
+const listing = try parley.skills.list(client, io, arena.allocator(), .{});
+const skill = &listing.skills[0];
+const scale = try parley.skills.readFile(client, io, arena.allocator(), skill, try skill.uriOf(arena.allocator(), "scale.md"), .{});
+```
+<!-- END GENERATED -->
+
+A digest says that a file is the one the entry means, both from the same
+server: whether a skill is to be followed is for the user to say.
+
 A client and a server in one program, joined in memory, every message written
 and read as over stdio:
 

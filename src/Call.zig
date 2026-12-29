@@ -189,6 +189,14 @@ pub fn setState(call: *Call, bytes: []const u8) Error!void {
     call.state_out = try call.arena.dupe(u8, bytes);
 }
 
+/// Says what is wrong with the request's params: returned from the handler,
+/// the request is answered as invalid params, with `why`, which lives as
+/// long as the call's arena or longer.
+pub fn invalid(call: *Call, why: []const u8) error{InvalidInput} {
+    call.invalid_arguments = why;
+    return error.InvalidInput;
+}
+
 /// Reports progress, when the client asked for it with a progress token:
 /// `done` must pass what was reported before (a report that does not is
 /// left out).

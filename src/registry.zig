@@ -705,10 +705,7 @@ fn decoded(comptime Args: type, c: *Call, object: []const u8) Call.Error!Args {
     options.diagnostics = &diagnostics;
     return strand.json.parseLeaky(Args, c.arena, object, options) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => {
-            c.invalid_arguments = try invalidArguments(c.arena, err, &diagnostics);
-            return error.InvalidInput;
-        },
+        else => c.invalid(try invalidArguments(c.arena, err, &diagnostics)),
     };
 }
 

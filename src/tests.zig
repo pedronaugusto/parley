@@ -15,6 +15,9 @@ test {
     _ = @import("loopback_test.zig");
     _ = @import("client_calls_test.zig");
     _ = @import("methods_test.zig");
+    _ = @import("skills_test.zig");
+    _ = @import("skills/entry.zig");
+    _ = @import("cursor.zig");
     _ = @import("notice.zig");
     _ = @import("around.zig");
     _ = @import("Cache.zig");

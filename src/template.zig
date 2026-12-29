@@ -63,7 +63,7 @@ fn nameOf(expression: []const u8) []const u8 {
 
 /// `text` with each `%XX` as the byte it stands for; a `%` that begins none
 /// stays as it is.
-fn decoded(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+pub fn decoded(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     if (std.mem.findScalar(u8, text, '%') == null) return text;
     const out = try arena.alloc(u8, text.len);
     var n: usize = 0;

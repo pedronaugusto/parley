@@ -19,6 +19,7 @@ pub fn main(init: std.process.Init) !void {
     try overHttp(io, gpa, &server);
     try overChanges(io, gpa);
     try ownMethod(io, gpa);
+    try withSkills(io, gpa);
     try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
 }
 
@@ -185,8 +186,39 @@ fn ownMethod(io: Io, gpa: std.mem.Allocator) !void {
     defer joined.close(io);
     try joined.client.connect(io);
     const found = try joined.client.request(io, arena.allocator(), "com.example/nearest", .{ .latitude = 41.1, .longitude = -8.6 }, .{});
-    std.debug.assert(std.mem.find(u8, found.bytes, "Porto") != null);
+    std.debug.assert(std.mem.find(u8, found, "Porto") != null);
     std.debug.assert(counted.requests.load(.monotonic) == 1);
+}
+
+fn withSkills(io: Io, gpa: std.mem.Allocator) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var server = try newServer(gpa, io);
+    defer server.deinit(io);
+    // --- README:skills ---
+    // A skill is a directory of files, each a resource of the server's. The
+    // shelf writes its entry: the frontmatter, and every file's digest.
+    const shelf = try parley.skills.Shelf.open(gpa, io, &server, .{ .cache = .{ .ttl = .fromSeconds(5 * 60) } });
+    defer shelf.deinit();
+    try shelf.add(io, .{ .uri = "skill://reading-forecasts", .files = &.{
+        .{ .path = "SKILL.md", .bytes = "---\nname: reading-forecasts\ndescription: What a forecast's numbers mean\n---\nSee `scale.md`.\n" },
+        .{ .path = "scale.md", .bytes = "Celsius, at two metres.\n" },
+    } });
+    // --- README:skills ---
+    const joined = try parley.Loopback.open(gpa, io, &server, .{
+        .client = .{ .info = .{ .name = "weather-app", .version = "1.0.0" }, .validator = null },
+    });
+    defer joined.close(io);
+    const client = &joined.client;
+    try client.connect(io);
+    // --- README:read-skills ---
+    // A client lists skills, and reads a file of one against its entry: one
+    // the entry does not name, or whose bytes are others, is `Unverified`.
+    const listing = try parley.skills.list(client, io, arena.allocator(), .{});
+    const skill = &listing.skills[0];
+    const scale = try parley.skills.readFile(client, io, arena.allocator(), skill, try skill.uriOf(arena.allocator(), "scale.md"), .{});
+    // --- README:read-skills ---
+    std.debug.assert(std.mem.eql(u8, scale, "Celsius, at two metres.\n"));
 }
 
 fn overHttp(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {

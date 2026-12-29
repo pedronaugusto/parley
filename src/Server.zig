@@ -14,6 +14,7 @@ const notice = @import("notice.zig");
 const state = @import("state.zig");
 const registry = @import("registry.zig");
 const template = @import("template.zig");
+const cursor = @import("cursor.zig");
 const subscriptions = @import("subscriptions.zig");
 const tasks = @import("tasks.zig");
 const Call = @import("Call.zig");
@@ -1297,12 +1298,10 @@ fn listPage(s: *Server, io: Io, arena: Allocator, comptime which: List, params: 
     defer held.deinit(io);
     const l = held.value();
     const generation = l.generations.get(which);
-    var start: usize = 0;
-    if (p.cursor) |cursor| {
-        const at = parseCursor(cursor) orelse return failure(.invalid_params, "the cursor is not one this server made");
-        if (at.generation != generation) return failure(.invalid_params, "the list changed since the cursor was made: list again from the start");
-        start = at.offset;
-    }
+    const start = switch (cursor.start(p.cursor, generation)) {
+        .at => |offset| offset,
+        .refused => |why| return failure(.invalid_params, why),
+    };
     const items = @field(l, @tagName(which)).items;
     const name, const hint = switch (which) {
         .tools => .{ "tools", s.options.cache.tools },
@@ -1328,7 +1327,7 @@ fn listPage(s: *Server, io: Io, arena: Allocator, comptime which: List, params: 
     // Another page is named only where it has an item.
     while (i < items.len and !s.shown(context, which, items[i])) i += 1;
     if (i < items.len) {
-        try r.field("nextCursor", try arena.print("{d}.{d}", .{ generation, i }));
+        try r.field("nextCursor", try cursor.write(arena, generation, i));
     }
     try r.end(s, hint, s.options.filter != null);
     return .{ .result = try r.body() };
@@ -1337,16 +1336,6 @@ fn listPage(s: *Server, io: Io, arena: Allocator, comptime which: List, params: 
 /// Whether a list written for the request has `item`.
 fn shown(s: *const Server, context: *const Context, comptime which: List, item: anytype) bool {
     return isListed(item) and s.admitted(context, which, keyOf(item));
-}
-
-const Cursor = struct { generation: u32, offset: usize };
-
-fn parseCursor(text: []const u8) ?Cursor {
-    const dot = std.mem.findScalar(u8, text, '.') orelse return null;
-    return .{
-        .generation = std.fmt.parseInt(u32, text[0..dot], 10) catch return null,
-        .offset = std.fmt.parseInt(usize, text[dot + 1 ..], 10) catch return null,
-    };
 }
 
 /// The round a multi round-trip request is in: what the retry carried.

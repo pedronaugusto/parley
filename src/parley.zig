@@ -53,6 +53,8 @@ pub const template = @import("template.zig");
 pub const state = @import("state.zig");
 /// The tasks extension: the tasks a server holds, and how they are written.
 pub const tasks = @import("tasks.zig");
+/// The Skills extension, both sides.
+pub const skills = @import("skills.zig");
 
 // The tests run in this module, so test support that links parley takes
 // this copy and the test binary holds one parley.
