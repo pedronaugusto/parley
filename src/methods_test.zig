@@ -90,7 +90,7 @@ test "a method of the program's own is answered as the protocol's are" {
     try expect.equal(parley.wire.Code.method_not_found, unknown.failure.code);
 
     try expect.failure(error.Duplicate, s.addMethod(io, .{ .name = "com.example/sum" }, sum));
-    for ([_][]const u8{ "tools/call", "tasks/get", "initialize", "ping", "resources/subscribe" }) |name|
+    for ([_][]const u8{ "tools/call", "tasks/get", "tasks/result", "initialize", "ping", "resources/subscribe" }) |name|
         try expect.failure(error.Duplicate, s.addMethod(io, .{ .name = name }, sum));
     try testing.expect(try s.removeMethod(io, "com.example/sum", null));
     try testing.expect(!try s.removeMethod(io, "com.example/sum", null));
@@ -161,6 +161,8 @@ test "a server declares its extensions in either era, each once" {
     try expect.failure(error.Duplicate, s.addExtension(io, .{ .name = parley.tasks.extension }));
     for ([_][]const u8{ "", "2", "{", "{} x" }) |settings|
         try expect.failure(error.InvalidSchema, s.addExtension(io, .{ .name = "com.example/bad", .settings = .{ .bytes = settings } }));
+    for ([_][]const u8{ "", "search", "/search" }) |name|
+        try expect.failure(error.InvalidSchema, s.addExtension(io, .{ .name = name }));
     for ([_]parley.Revision{ .@"2026-07-28", .@"2025-11-25" }) |revision| {
         const joined = try parley.Loopback.open(testing.allocator, io, &s, .{ .client = .{
             .info = info,

@@ -96,7 +96,9 @@ pub const Options = struct {
     /// (`Middleware`). Outlives the client.
     middleware: []const *Middleware.Step = &.{},
     /// Keep the answers a 2026-07-28 server says are fresh for a while, and
-    /// give them again until they are not. Null: every call asks the server.
+    /// give them again until they are not. A call with a `CallOptions.meta`
+    /// that is more than a trace context asks the server. Null: every call
+    /// does.
     cache: ?Cache.Limits = null,
     /// The extensions the program declares, beside the tasks one (`tasks`).
     /// Outlives the client.
@@ -621,8 +623,8 @@ pub fn heard(c: *Client, io: Io, n: wire.Notification, said: notice.Notice) void
     }
 }
 
-/// `Protocol`: an extension's settings are not JSON within the client's
-/// limits.
+/// `Protocol`: an extension's name is not an identifier, or its settings are
+/// not JSON within the client's limits.
 fn writeCapabilities(c: *const Client, arena: Allocator, w: *Writer) error{ Protocol, OutOfMemory }!void {
     var caps: types.ClientCapabilities = .{};
     if (c.options.handlers) |h| {
@@ -633,6 +635,7 @@ fn writeCapabilities(c: *const Client, arena: Allocator, w: *Writer) error{ Prot
             .url = if (h.elicit_url != null) .{ .bytes = "{}" } else null,
         };
     }
+    for (c.options.extensions) |e| if (!types.Extension.isIdentifier(e.name)) return error.Protocol;
     const tasks = c.options.tasks and c.revision.stateless();
     if (c.options.extensions.len != 0) {
         const own: []const types.Extension = if (tasks) &.{.{ .name = tasks_extension }} else &.{};
@@ -920,7 +923,7 @@ fn call(c: *Client, io: Io, arena: Allocator, asked: Asked) CallError![]const u8
 /// its hint says so.
 fn answerOf(c: *Client, io: Io, arena: Allocator, asked: Asked) CallError![]const u8 {
     const cache = if (c.cache) |*held| held else return c.exchangeRounds(io, arena, asked, null);
-    if (c.era != .modern or !Cache.takes(asked.method)) return c.exchangeRounds(io, arena, asked, null);
+    if (c.era != .modern or !c.answersAlone(asked)) return c.exchangeRounds(io, arena, asked, null);
     var changes: u32 = 0;
     if (try cache.get(io, arena, asked.method, asked.params, &changes)) |kept| return kept;
     var rounds: u16 = 0;
@@ -928,6 +931,21 @@ fn answerOf(c: *Client, io: Io, arena: Allocator, asked: Asked) CallError![]cons
     // One that took input answers what was given, not the params alone.
     if (rounds == 0) cache.keep(io, arena, asked.method, asked.params, result, changes, c.jsonLimits());
     return result;
+}
+
+/// Whether an answer to `asked` is one to its method and params alone, which
+/// it may then be kept by: not where the caller's own `_meta` may change it,
+/// nor where it carries input given before.
+fn answersAlone(c: *const Client, asked: Asked) bool {
+    if (!Cache.takes(asked.method)) return false;
+    const limits = c.jsonLimits();
+    if (hasMember(asked.params, limits, "inputResponses") or hasMember(asked.params, limits, "requestState")) return false;
+    const own = asked.options.meta orelse return true;
+    var members: strand.json.Members = undefined;
+    members.init(own.bytes, .{ .limits = limits });
+    // One that does not read is for the sending to refuse.
+    while (members.next() catch return false) |m| if (m.which(&meta.trace) == null) return false;
+    return true;
 }
 
 /// A result, as JSON, after any rounds of input it took, counted in `taken`.
@@ -1450,8 +1468,9 @@ pub fn ping(c: *Client, io: Io, options: CallOptions) CallError!void {
     }, null);
 }
 
-/// Forgets every answer kept (`Options.cache`), as after signing in as
-/// someone else.
+/// Forgets every answer kept (`Options.cache`). A program calls it where
+/// the server is to take the client for someone else from now on; a
+/// transport does when it signs in anew.
 pub fn forget(c: *Client, io: Io) void {
     if (c.cache) |*cache| cache.drop(io, null);
 }

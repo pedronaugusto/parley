@@ -107,7 +107,31 @@ pub const Extension = struct {
     name: []const u8,
     /// Its settings, one JSON object.
     settings: Raw = .{ .bytes = "{}" },
+
+    /// Whether `name` is an extension's identifier: a prefix of labels
+    /// parted by dots, a slash, then a name, as `_meta`'s keys are written
+    /// (2026-07-28), the prefix not left out.
+    pub fn isIdentifier(name: []const u8) bool {
+        const slash = std.mem.findScalar(u8, name, '/') orelse return false;
+        var labels = std.mem.splitScalar(u8, name[0..slash], '.');
+        while (labels.next()) |label| {
+            if (label.len == 0 or !std.ascii.isAlphabetic(label[0]) or !std.ascii.isAlphanumeric(label[label.len - 1])) return false;
+            for (label) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+        }
+        const rest = name[slash + 1 ..];
+        if (rest.len == 0) return true;
+        if (!std.ascii.isAlphanumeric(rest[0]) or !std.ascii.isAlphanumeric(rest[rest.len - 1])) return false;
+        for (rest) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.findScalar(u8, "-_.", c) == null) return false;
+        return true;
+    }
 };
+
+test "an extension's identifier has a prefix" {
+    for ([_][]const u8{ "io.modelcontextprotocol/ui", "com.example/search", "a/b", "com.ex-ample/a_b.c", "com.example/" }) |name|
+        try std.testing.expect(Extension.isIdentifier(name));
+    for ([_][]const u8{ "", "search", "/search", "com..example/a", "com.example./a", "1com/a", "com.example-/a", "com.example/-a", "com.example/a/b", "com.example/a b" }) |name|
+        try std.testing.expect(!Extension.isIdentifier(name));
+}
 
 /// The settings of the extension `name` in an `extensions` object.
 fn declared(extensions: ?Raw, name: []const u8, limits: strand.core.Limits) ?Raw {

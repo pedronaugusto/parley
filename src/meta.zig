@@ -19,6 +19,10 @@ pub const progress_token = "progressToken";
 /// The keys whose meaning in a request's `_meta` is the protocol's.
 pub const reserved = [_][]const u8{ protocol_version, client_info, client_capabilities, log_level, subscription_id, server_info, progress_token };
 
+/// The keys a trace context is carried in (W3C Trace Context, Baggage): they
+/// say who asks, and change nothing of the answer.
+pub const trace = [_][]const u8{ "traceparent", "tracestate", "baggage" };
+
 /// The member of a request's params that names what it is about: a tool or a
 /// prompt, a resource, a task. HTTP carries it in `Mcp-Name` too
 /// (2026-07-28). Null for a method that has none.

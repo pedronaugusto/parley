@@ -526,7 +526,7 @@ pub fn addDynamicMethod(s: *Server, io: Io, spec: registry.MethodSpec, handler: 
 }
 
 fn addMethodWith(s: *Server, io: Io, spec: registry.MethodSpec, handling: registry.Handling(registry.MethodHandler)) AddError!void {
-    for (core_methods ++ session_methods) |taken| if (std.mem.eql(u8, spec.name, taken)) return error.Duplicate;
+    for (core_methods ++ session_methods ++ unserved_methods) |taken| if (std.mem.eql(u8, spec.name, taken)) return error.Duplicate;
     const method = try s.gpa.create(registry.Method);
     errdefer s.gpa.destroy(method);
     const name = try s.gpa.dupe(u8, spec.name);
@@ -541,10 +541,12 @@ pub fn removeMethod(s: *Server, io: Io, name: []const u8, from: ?*const Call) Re
 }
 
 /// Declares an extension among the server's capabilities, before clients
-/// connect: one that did is not told. Its settings are one JSON object,
-/// else `InvalidSchema`. The tasks extension is `Options.tasks`'s to declare.
+/// connect: one that did is not told. Its name has a prefix
+/// (`com.example/search`) and its settings are one JSON object, else
+/// `InvalidSchema`. The tasks extension is `Options.tasks`'s to declare.
 pub fn addExtension(s: *Server, io: Io, extension: types.Extension) AddError!void {
     if (std.mem.eql(u8, extension.name, tasks.extension)) return error.Duplicate;
+    if (!types.Extension.isIdentifier(extension.name)) return error.InvalidSchema;
     try registry.checkObject(extension.settings.bytes, s.jsonLimits());
     const name = try s.gpa.dupe(u8, extension.name);
     errdefer s.gpa.free(name);
@@ -1011,6 +1013,9 @@ const core_methods = [_][]const u8{
 
 /// Those a session answers itself (`compat.Session`).
 const session_methods = [_][]const u8{ "initialize", "ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe" };
+
+/// Those of 2025-11-25's tasks that no revision after it has.
+const unserved_methods = [_][]const u8{ "tasks/list", "tasks/result" };
 
 fn route(s: *Server, io: Io, arena: Allocator, request: wire.Request, context: *const Context, sink: Sink) BuildError!Reply {
     const index = for (core_methods, 0..) |name, i| {

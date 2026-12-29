@@ -14,6 +14,12 @@ const subscriptions = @import("subscriptions.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
+/// A time on the clock answers age by, which counts the time a machine
+/// sleeps too: a server's hint does.
+const Instant = aegis.units.Instant(.boot, .nanosecond, i96);
+const Span = aegis.units.Duration(.nanosecond, i96);
+const Size = aegis.units.Bytes(usize);
+
 gpa: Allocator,
 limits: Limits,
 /// Private: what is kept.
@@ -43,8 +49,8 @@ const Entry = struct {
     key_len: usize,
     method_len: usize,
     uri: ?[]u8,
-    /// Until when it is fresh, on `clock`.
-    until: Io.Timestamp,
+    /// Until when it is fresh.
+    until: Instant,
     /// When it was used last, in the cache's own count.
     used: u32,
 
@@ -56,8 +62,9 @@ const Entry = struct {
         return e.bytes[0..e.method_len];
     }
 
-    fn size(e: *const Entry) usize {
-        return e.bytes.len;
+    fn size(e: *const Entry) Size {
+        const named = if (e.uri) |uri| uri.len else 0;
+        return Size.fromRaw(e.bytes.len).add(.fromRaw(named)) catch aegis.assert.never("two allocations are no more than memory");
     }
 
     fn free(e: *const Entry, gpa: Allocator) void {
@@ -69,7 +76,7 @@ const Entry = struct {
 const Held = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// The bytes of them all.
-    size: usize = 0,
+    size: Size = .fromRaw(0),
     /// Counts the uses, which orders them.
     uses: u32 = 0,
     /// Counts the changes the server told of: an answer asked for before
@@ -86,8 +93,13 @@ const Held = struct {
 
     fn removeAt(h: *Held, gpa: Allocator, i: usize) void {
         const e = h.entries.swapRemove(i);
-        h.size -= e.size();
+        h.size = h.size.sub(e.size()) catch aegis.assert.never("an entry held is counted");
         e.free(gpa);
+    }
+
+    /// The size with `more` held too.
+    fn with(h: *const Held, more: Size) Size {
+        return h.size.add(more) catch aegis.assert.never("what is in memory is no more than memory");
     }
 
     /// The one used longest ago: the count wraps, so ages are compared, not
@@ -101,8 +113,9 @@ const Held = struct {
     }
 };
 
-/// It counts the time a machine sleeps too: a server's hint does.
-const clock: Io.Clock = .boot;
+fn now(io: Io) Instant {
+    return .fromTimestampClamped(Io.Clock.boot.now(io), .exact);
+}
 
 pub fn init(gpa: Allocator, limits: Limits) Cache {
     return .{ .gpa = gpa, .limits = limits };
@@ -132,7 +145,7 @@ pub fn get(c: *Cache, io: Io, arena: Allocator, method: []const u8, params: []co
     asked.* = h.changes;
     const i = h.find(method, params) orelse return null;
     const e = &h.entries.items[i];
-    if (Io.Timestamp.now(io, clock).nanoseconds >= e.until.nanoseconds) {
+    if (now(io).compare(e.until) != .lt) {
         h.removeAt(c.gpa, i);
         return null;
     }
@@ -150,7 +163,6 @@ pub fn keep(c: *Cache, io: Io, scratch: Allocator, method: []const u8, params: [
     const hint = strand.json.parseLeaky(Hint, scratch, answer, types.readOptions(limits)) catch return;
     const ttl = hint.ttlMs orelse return;
     if (ttl == 0) return;
-    const Span = aegis.units.Duration(.nanosecond, i96);
     const said: Span = .fromIoDuration(aegis.units.Duration(.millisecond, u64).fromRaw(ttl).toIoDuration(), .exact);
     const longest: Span = .fromIoDuration(aegis.units.clampSpan(c.limits.longest), .exact);
     const fresh = if (said.compare(longest) == .lt) said else longest;
@@ -159,15 +171,16 @@ pub fn keep(c: *Cache, io: Io, scratch: Allocator, method: []const u8, params: [
     var guard = c.held.acquireUncancelable(io);
     defer guard.deinit(io);
     const h = guard.value();
-    if (h.changes != asked or c.limits.entries == 0 or entry.size() > c.limits.bytes.raw()) return entry.free(c.gpa);
+    const room = c.limits.bytes.convert(usize);
+    if (h.changes != asked or c.limits.entries == 0 or entry.size().compare(room) == .gt) return entry.free(c.gpa);
     if (h.find(method, params)) |i| h.removeAt(c.gpa, i);
-    while (h.entries.items.len >= c.limits.entries or h.size + entry.size() > c.limits.bytes.raw()) h.removeAt(c.gpa, h.oldest());
+    while (h.entries.items.len >= c.limits.entries or h.with(entry.size()).compare(room) == .gt) h.removeAt(c.gpa, h.oldest());
     h.entries.ensureUnusedCapacity(c.gpa, 1) catch return entry.free(c.gpa);
     h.uses +%= 1;
     var kept = entry;
     kept.used = h.uses;
-    kept.until = Io.Timestamp.now(io, clock).addDuration(fresh.toIoDuration());
-    h.size += kept.size();
+    kept.until = now(io).saturatingAdd(fresh);
+    h.size = h.with(kept.size());
     h.entries.appendAssumeCapacity(kept);
 }
 
@@ -184,13 +197,14 @@ fn entryOf(c: *Cache, scratch: Allocator, method: []const u8, params: []const u8
         .method_len = method.len,
         .key_len = method.len + 1 + params.len,
         .uri = if (named.uri) |uri| try c.gpa.dupe(u8, uri) else null,
-        .until = .zero,
+        .until = .epoch,
         .used = 0,
     };
 }
 
 /// Drops what the server says changed: a list with every page of it, a
-/// resource with what lies under it and what it lies in.
+/// resource with what lies under it and what it lies in, and with any
+/// resource the entries of skills, which name their files by digest.
 pub fn hear(c: *Cache, io: Io, said: notice.What) void {
     switch (said) {
         .list, .updated => {},
@@ -205,7 +219,7 @@ pub fn hear(c: *Cache, io: Io, said: notice.What) void {
         const e = &h.entries.items[i];
         const stale = switch (said) {
             .list => |kind| isOf(e.method(), kind),
-            .updated => |uri| if (e.uri) |u| subscriptions.covers(u, uri) or subscriptions.covers(uri, u) else false,
+            .updated => |uri| isOf(e.method(), .resource) or if (e.uri) |u| subscriptions.covers(u, uri) or subscriptions.covers(uri, u) else false,
             else => false,
         };
         if (stale) h.removeAt(c.gpa, i) else i += 1;
@@ -218,7 +232,8 @@ fn isOf(method: []const u8, kind: subscriptions.Kind) bool {
         .tools => &.{"tools/list"},
         .prompts => &.{"prompts/list"},
         .resources => &.{ "resources/list", "resources/templates/list", "resources/directory/read", "skills/list", "skills/get" },
-        .resource, .task => &.{},
+        .resource => &.{ "skills/list", "skills/get" },
+        .task => &.{},
     };
     return for (methods) |m| {
         if (std.mem.eql(u8, m, method)) break true;
@@ -303,7 +318,10 @@ test "a change drops what it names, and keeps out what was asked for before it" 
     try b.put("resources/read", "{\"uri\":\"file:///a\"}", hour);
     try b.put("resources/read", "{\"uri\":\"file:///a/b\"}", hour);
     try b.put("resources/read", "{\"uri\":\"file:///z\"}", hour);
+    try b.put("skills/get", "{\"uri\":\"skill://s/SKILL.md\"}", hour);
     b.cache.hear(io, .{ .updated = "file:///a" });
+    // An entry holds the digests of files whose URIs its own does not cover.
+    try testing.expect(!try b.has("skills/get", "{\"uri\":\"skill://s/SKILL.md\"}"));
     try testing.expect(!try b.has("resources/read", "{\"uri\":\"file:///a\"}"));
     try testing.expect(!try b.has("resources/read", "{\"uri\":\"file:///a/b\"}"));
     try testing.expect(try b.has("resources/read", "{\"uri\":\"file:///z\"}"));

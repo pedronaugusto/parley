@@ -845,6 +845,9 @@ pub const Channel = struct {
 
     const Frames = aegis.units.Count(enum { frames }, u32);
 
+    /// std's durations, compared.
+    const Nanoseconds = aegis.units.Duration(.nanosecond, i96);
+
     /// Frames of the server's requests answered at once: the requests in
     /// one past it are refused as busy.
     const max_asked = 64;
@@ -992,7 +995,7 @@ pub const Channel = struct {
             defer ch.freeReport(report);
             waiter.exchange.report(io, report);
             try io.checkCancel();
-            if (deadline.toDurationFromNow(io)) |left| if (left.raw.nanoseconds <= 0) return error.Timeout;
+            if (deadline.toDurationFromNow(io)) |left| if (!Nanoseconds.fromIoDuration(left.raw, .exact).isPositive()) return error.Timeout;
         }
     }
 

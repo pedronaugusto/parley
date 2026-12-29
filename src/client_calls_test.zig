@@ -3,6 +3,7 @@
 //! end what they began.
 const std = @import("std");
 const strand = @import("strand");
+const aegis = @import("aegis");
 const parley = @import("parley.zig");
 const stdio = @import("stdio.zig");
 const Pipe = @import("Pipe.zig");
@@ -48,12 +49,16 @@ const Heard = struct {
     reports: u32 = 0,
     last: f64 = 0,
     ordered: bool = true,
+    /// Set at the third report.
+    several: aegis.Signal(void) = .{},
 
-    fn hear(p: *Client.Progress, _: Io, report: Client.Report) void {
+    fn hear(p: *Client.Progress, io: Io, report: Client.Report) void {
         const h: *Heard = @alignCast(@fieldParentPtr("progress", p));
         h.reports += 1;
         if (report.progress <= h.last) h.ordered = false;
         h.last = report.progress;
+        // Set once, at that one report.
+        if (h.reports == 3) _ = h.several.set(io, {});
     }
 };
 
@@ -337,10 +342,22 @@ test "an answer is kept only where the client was given room for it, until it is
     client.forget(io);
     _ = try client.readResource(io, a, "note://a", .{});
     try expect.equal(@as(u32, 4), s.asked);
+    // Who asks changes no answer; what an extension carries may.
+    const trace: strand.json.Raw = .{ .bytes = "{\"traceparent\":\"00-1-2-01\",\"baggage\":\"a=b\"}" };
+    _ = try client.readResource(io, a, "note://a", .{ .meta = trace });
+    try expect.equal(@as(u32, 4), s.asked);
+    const tenant: strand.json.Raw = .{ .bytes = "{\"traceparent\":\"00-1-2-01\",\"com.example/tenant\":\"b\"}" };
+    _ = try client.readResource(io, a, "note://a", .{ .meta = tenant });
+    _ = try client.readResource(io, a, "note://a", .{ .meta = tenant });
+    try expect.equal(@as(u32, 6), s.asked);
+    // An answer to input given before is of that input too.
+    _ = try client.request(io, a, "resources/read", .{ .uri = "note://a", .requestState = "s" }, .{});
+    _ = try client.request(io, a, "resources/read", .{ .uri = "note://a", .requestState = "s" }, .{});
+    try expect.equal(@as(u32, 8), s.asked);
     // A tool's call is never an answer kept.
     _ = try client.callTool(io, a, "t", .{}, .{});
     _ = try client.callTool(io, a, "t", .{}, .{});
-    try expect.equal(@as(u32, 6), s.asked);
+    try expect.equal(@as(u32, 10), s.asked);
 }
 
 fn empty(_: *Scripted, _: std.mem.Allocator, _: *const Client.Exchange) std.mem.Allocator.Error!?[]const u8 {
@@ -526,8 +543,19 @@ const Line = struct {
     }
 };
 
-test "a server that reports progress without end holds up neither a request's time nor its memory" {
-    const io = testing.io;
+fn askSlow(client: *Client, io: Io, heard: *Heard, timeout: Io.Duration) Client.CallError!void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try client.request(io, arena.allocator(), "slow", .{}, .{ .timeout = timeout, .progress = &heard.progress });
+}
+
+test "a server that reports progress without end holds up neither a request's cancel nor its time" {
+    for ([_]bool{ true, false }) |canceled| try drown(testing.io, canceled);
+}
+
+/// A request to a server that never answers it, and reports without end:
+/// canceled as its reports come, or left to its time.
+fn drown(io: Io, canceled: bool) !void {
     var line: Line = .{ .to_server = undefined, .to_client = undefined };
     line.init(io);
     var channel: stdio.Channel = .init(testing.allocator, line.to_client.readEnd(), line.to_server.writeEnd());
@@ -537,10 +565,16 @@ test "a server that reports progress without end holds up neither a request's ti
     client.era = .modern;
     var flooding = try io.concurrent(Line.flood, .{&line});
     defer flooding.cancel(io);
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
     var heard: Heard = .{};
-    try expect.failure(error.TimedOut, client.request(io, arena.allocator(), "slow", .{}, .{ .timeout = .fromMilliseconds(100), .progress = &heard.progress }));
+    if (canceled) {
+        var asking = try io.concurrent(askSlow, .{ &client, io, &heard, .fromSeconds(600) });
+        // Several reports are heard, and more come: the cancel alone ends it.
+        const several = heard.several.waitTimeout(io, soon);
+        const ended = asking.cancel(io);
+        _ = try several;
+        try expect.failure(@as(Client.CallError, error.Canceled), ended);
+        try testing.expect(heard.reports >= 3);
+    } else try expect.failure(error.TimedOut, askSlow(&client, io, &heard, .fromMilliseconds(100)));
     try testing.expect(heard.ordered);
 }
 
@@ -612,7 +646,7 @@ test "a subscription refused, and one its server does not acknowledge, are none"
     try expect.failure(error.TimedOut, silent.subscribe(io, a, .{ .tools_list_changed = true }, .{ .timeout = .fromMilliseconds(30) }));
 }
 
-test "a client without memory for a call, a walk or a subscription fails as that, and leaks none" {
+test "a client without memory for a walk or a subscription fails as that, and leaks none" {
     const io = testing.io;
     var s: Scripted = .{ .answer = changesOnce };
     var index: usize = 0;
@@ -629,5 +663,22 @@ test "a client without memory for a call, a walk or a subscription fails as that
             try expect.equal(@as(usize, 2), prompts.len);
             if (!failing.has_induced_failure) break;
         } else |err| try expect.equal(@as(Client.ListError, error.OutOfMemory), err);
+    }
+    s.answer = empty;
+    index = 0;
+    while (true) : (index += 1) {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index });
+        var client: Client = .init(failing.allocator(), &s.transport, optionsFor(.modern));
+        defer client.deinit();
+        client.era = .modern;
+        const refused = client.subscribe(io, arena.allocator(), .{ .resource_subscriptions = &.{"note://a"} }, .{});
+        // With memory for all of it, the server's answer is what is wrong.
+        if (!failing.has_induced_failure) {
+            try expect.failure(error.Protocol, refused);
+            break;
+        }
+        try expect.failure(error.OutOfMemory, refused);
     }
 }
