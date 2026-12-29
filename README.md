@@ -350,6 +350,49 @@ const scale = try parley.skills.readFile(client, io, arena.allocator(), skill, t
 A digest says that a file is the one the entry means, both from the same
 server: whether a skill is to be followed is for the user to say.
 
+`parley.apps` is the Apps extension (`io.modelcontextprotocol/ui`, revision
+2026-01-26): views a server gives for a host to show. The server's half:
+
+<!-- BEGIN GENERATED zig build docs -- views -->
+```zig
+const parley = @import("parley");
+
+// A view is HTML, linked to by the tool whose results it shows. It says
+// what it reaches; a host lets it reach nothing else.
+try parley.apps.addView(&server, io, .{
+    .uri = "ui://weather/forecast",
+    .name = "forecast",
+    .html = "<!DOCTYPE html><title>Forecast</title>",
+    .wants = .{ .origins = .{ .connect = &.{"https://api.example.com"} } },
+});
+try server.addTool(io, .{
+    .name = "show_forecast",
+    .description = "The weather in a city, shown",
+    .meta = try parley.apps.toolMeta(arena.allocator(), .{ .view = "ui://weather/forecast" }),
+}, forecast);
+```
+<!-- END GENERATED -->
+
+and the host's:
+
+<!-- BEGIN GENERATED zig build docs -- show-views -->
+```zig
+const parley = @import("parley");
+
+// A host declares that it shows views (`apps.client_extension`, among
+// its client's `extensions`), finds one by its tool's link, and shows it
+// in a sandboxed frame under the policy written here.
+const tools = try client.listTools(io, arena.allocator(), .{});
+const link = try parley.apps.linkOf(arena.allocator(), &tools[tools.len - 1], client.jsonLimits());
+const page = try parley.apps.read(client, io, arena.allocator(), link.view.?, .{});
+var policy: Io.Writer.Allocating = .init(arena.allocator());
+try parley.apps.writeContentPolicy(&policy.writer, page.wants.origins);
+```
+<!-- END GENERATED -->
+
+What the host and the view then say to each other goes over `postMessage` in a
+browser, and is not parley's.
+
 A client and a server in one program, joined in memory, every message written
 and read as over stdio:
 
@@ -380,7 +423,9 @@ MCP as the specification has it: 2026-07-28, and 2025-11-25, 2025-06-18,
 them, and 2024-11-05's HTTP+SSE on the server's side. Not built: HTTP+SSE on the
 client's side, resumable session streams on the server's (`Last-Event-ID`,
 removed in 2026-07-28; the client resumes one a server ends), and dereferencing
-a schema's `$ref` over the network. No
+a schema's `$ref` over the network. Of the extensions, the tasks, Apps and
+Skills: without the bridge between a host and the frame it shows a view in, and
+with a shelf of skills whose files are fixed when they are added. No
 conformance set covers 2025-03-26 or 2024-11-05: their proof is the handshake
 at each revision, batches on each transport, and the TypeScript SDK's
 2025-03-26 client (trials) over stdio, Streamable HTTP and HTTP+SSE. No

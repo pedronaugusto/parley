@@ -20,6 +20,7 @@ pub fn main(init: std.process.Init) !void {
     try overChanges(io, gpa);
     try ownMethod(io, gpa);
     try withSkills(io, gpa);
+    try withViews(io, gpa);
     try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
 }
 
@@ -219,6 +220,47 @@ fn withSkills(io: Io, gpa: std.mem.Allocator) !void {
     const scale = try parley.skills.readFile(client, io, arena.allocator(), skill, try skill.uriOf(arena.allocator(), "scale.md"), .{});
     // --- README:read-skills ---
     std.debug.assert(std.mem.eql(u8, scale, "Celsius, at two metres.\n"));
+}
+
+fn withViews(io: Io, gpa: std.mem.Allocator) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var server = try newServer(gpa, io);
+    defer server.deinit(io);
+    // --- README:views ---
+    // A view is HTML, linked to by the tool whose results it shows. It says
+    // what it reaches; a host lets it reach nothing else.
+    try parley.apps.addView(&server, io, .{
+        .uri = "ui://weather/forecast",
+        .name = "forecast",
+        .html = "<!DOCTYPE html><title>Forecast</title>",
+        .wants = .{ .origins = .{ .connect = &.{"https://api.example.com"} } },
+    });
+    try server.addTool(io, .{
+        .name = "show_forecast",
+        .description = "The weather in a city, shown",
+        .meta = try parley.apps.toolMeta(arena.allocator(), .{ .view = "ui://weather/forecast" }),
+    }, forecast);
+    // --- README:views ---
+    const joined = try parley.Loopback.open(gpa, io, &server, .{ .client = .{
+        .info = .{ .name = "weather-app", .version = "1.0.0" },
+        .validator = null,
+        .extensions = &.{parley.apps.client_extension},
+    } });
+    defer joined.close(io);
+    const client = &joined.client;
+    try client.connect(io);
+    // --- README:show-views ---
+    // A host declares that it shows views (`apps.client_extension`, among
+    // its client's `extensions`), finds one by its tool's link, and shows it
+    // in a sandboxed frame under the policy written here.
+    const tools = try client.listTools(io, arena.allocator(), .{});
+    const link = try parley.apps.linkOf(arena.allocator(), &tools[tools.len - 1], client.jsonLimits());
+    const page = try parley.apps.read(client, io, arena.allocator(), link.view.?, .{});
+    var policy: Io.Writer.Allocating = .init(arena.allocator());
+    try parley.apps.writeContentPolicy(&policy.writer, page.wants.origins);
+    // --- README:show-views ---
+    std.debug.assert(std.mem.find(u8, policy.written(), "connect-src 'self' https://api.example.com;") != null);
 }
 
 fn overHttp(io: Io, gpa: std.mem.Allocator, server: *parley.Server) !void {

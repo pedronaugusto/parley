@@ -22,6 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Server.addMethod`, `Server.addMethodFor`, `Server.addDynamicMethod` and `Server.removeMethod`: methods MCP does not have, typed as tools are, answered in either era. They may ask for input, and say how long an answer keeps (`MethodSpec.cache`).
 - `Server.addExtension`: an extension declared, with its settings, in either era.
 - `Server.Options.middleware`: steps around every request a server answers (`Server.Middleware`, the form a client's have).
+- `parley.apps`: the Apps extension (`io.modelcontextprotocol/ui`, revision 2026-01-26). `apps.addView` and `apps.toolMeta` give a view and link a tool to it; `apps.read`, `apps.linkOf`, `apps.writeContentPolicy` and `apps.writeAllow` are a host's. The bridge between a host and its frame is not here.
+- `types.ResourceContents.bytes`: a resource's text, or the bytes its blob stands for.
 - `parley.skills`: the Skills extension (`io.modelcontextprotocol/skills`, revision beta). `skills.Shelf` serves skills with their entries, digests and directories; `skills.list`, `skills.get`, `skills.readFile` and `skills.directory` are the client's, every file checked against its entry.
 - `Call.invalid`: a handler refuses its request's params, saying why.
 - `Call.notify`: a notification of the program's own on the request's stream.

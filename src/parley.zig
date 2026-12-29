@@ -53,6 +53,8 @@ pub const template = @import("template.zig");
 pub const state = @import("state.zig");
 /// The tasks extension: the tasks a server holds, and how they are written.
 pub const tasks = @import("tasks.zig");
+/// The Apps extension: a server's views, and what a host does with them.
+pub const apps = @import("apps.zig");
 /// The Skills extension, both sides.
 pub const skills = @import("skills.zig");
 

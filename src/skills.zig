@@ -16,7 +16,6 @@ const Client = @import("Client.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Raw = strand.json.Raw;
-const base64 = std.base64.standard;
 
 /// The skills a server serves.
 pub const Shelf = @import("skills/Shelf.zig");
@@ -118,12 +117,10 @@ fn checked(client: *const Client, arena: Allocator, skill: *const Skill, uri: []
 fn fetch(client: *Client, io: Io, arena: Allocator, uri: []const u8, options: Client.CallOptions) Client.CallError!?[]const u8 {
     for (try client.readResource(io, arena, uri, options)) |contents| {
         if (!std.mem.eql(u8, contents.uri, uri)) continue;
-        if (contents.text) |text| return text;
-        const blob = contents.blob orelse return error.Protocol;
-        const size = base64.Decoder.calcSizeForSlice(blob) catch return error.Protocol;
-        const bytes = try arena.alloc(u8, size);
-        base64.Decoder.decode(bytes, blob) catch return error.Protocol;
-        return bytes;
+        return contents.bytes(arena) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.InvalidContents => error.Protocol,
+        };
     }
     return null;
 }

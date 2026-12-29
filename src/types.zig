@@ -215,6 +215,18 @@ pub const ResourceContents = struct {
     blob: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    /// What was read: the text, or the bytes the blob stands for, on
+    /// `arena`. `InvalidContents`: neither is there, or the blob is not
+    /// base64.
+    pub fn bytes(contents: ResourceContents, arena: std.mem.Allocator) error{ OutOfMemory, InvalidContents }![]const u8 {
+        if (contents.text) |text| return text;
+        const blob = contents.blob orelse return error.InvalidContents;
+        const decoder = std.base64.standard.Decoder;
+        const out = try arena.alloc(u8, decoder.calcSizeForSlice(blob) catch return error.InvalidContents);
+        decoder.decode(out, blob) catch return error.InvalidContents;
+        return out;
+    }
+
     pub const strand = .{ .rename_all = .camel_case, .fields = .{ .meta = .{ .name = "_meta" } } };
 };
 

@@ -52,7 +52,7 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   Without steps the call goes straight on, and nothing is made for them.
 - **Extensions stand on what any program can use.** A method of a program's own (`Server.addMethod`,
   `Client.request`), a declared extension (`Server.addExtension`, `Client.Options.extensions`) and paging
-  (`Client.listAll`) are public, and `parley.skills` and `parley.apps` are written on them alone.
+  (`Client.listAll`) are public, and `parley.skills` and `parley.apps` are written on them.
 - **Authorization is clearance's.** parley holds MCP's binding (which resource, which scopes, the probe) over
   clearance's OAuth client; a server is a resource server with a verifier the caller supplies.
 - **Every limit is finite**, an aegis quantity in `Options`, raised explicitly: one message limit that bounds
@@ -266,7 +266,8 @@ asked for. The bridge between a host and its frame is `postMessage` in a browser
 **Skills** (`io.modelcontextprotocol/skills`, revision beta, named so in `skills.revision`). `parley.skills.Shelf` serves
 skills as resources with a manifest that names every file by its size and SHA-256, one page never splitting a
 skill, and directories read where asked for. The client lists them, and reads a file only through its manifest:
-one the manifest does not name, or whose bytes are not what it says, is refused. The wire identifiers are the
+one the manifest does not name, or whose bytes are not what it says, is refused. A skill made as it is read
+("dynamic") is a client's to read, held to its frontmatter alone; a shelf, whose files are fixed, serves none. The wire identifiers are the
 specifications' own and carry no version, so the revision built is a constant beside them.
 
 **Authorization.** `parley.oauth.Authorizer` is a client's side, given to
