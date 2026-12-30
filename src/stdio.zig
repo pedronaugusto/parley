@@ -15,6 +15,7 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
+const Peer = @import("Peer.zig");
 const wire = @import("wire.zig");
 const notices = @import("notice.zig");
 const Server = @import("Server.zig");
@@ -660,11 +661,12 @@ const Batch = struct {
 
 /// What came of a message written where nothing waits for it: a cancel of
 /// the writing task is returned; a stream that cannot be written is gone,
-/// and the reader sees its end.
-fn wentOut(written: error{ WriteFailed, Canceled }!void) Io.Cancelable!void {
+/// and the reader sees its end; what there was no memory for was refused for
+/// it.
+fn wentOut(written: Peer.Incoming.SettleError!void) Io.Cancelable!void {
     written catch |err| switch (err) {
         error.Canceled => return error.Canceled,
-        error.WriteFailed => {},
+        error.WriteFailed, error.OutOfMemory => {},
     };
 }
 
@@ -828,72 +830,185 @@ const Job = struct {
 pub const Channel = struct {
     gpa: Allocator,
     in: ReadEnd,
-    /// Private: where messages go, a line each.
-    lines: Out.Lines,
-    /// Private: the turn to write, which `lines` and `messages` belong to:
-    /// one message at a time.
-    turn: Io.Semaphore = .{ .permits = 1 },
-    messages: Outgoing = .{},
-    /// Private: set by `end`: no message is begun after.
-    ended: aegis.Signal(void) = .{},
-    /// Private: the requests waiting for their answers.
-    waiting: aegis.BlockingGuarded(Waiting) = .init(.{}),
+    /// Private: the conversation, whose asks are each a `Waiter`'s.
+    peer: Peer,
+    /// Private: what hears the server.
+    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .batchFn = batched, .lostFn = lost, .endedFn = ended },
+    /// Private: whose requests the channel's are, set before the server's
+    /// output is read.
+    client: ?*Client = null,
+    /// Private: whether the server's output is being read.
+    output: aegis.BlockingGuarded(Output) = .init(.unread),
     /// Private: the task reading the server's output.
     reading: Io.Group = .init,
-    /// Private: the tasks answering the server's own requests, and how many
-    /// frames of them are being answered.
+    /// Private: the tasks answering the server's own requests.
     answering: Io.Group = .init,
-    asked: aegis.Atomic(Frames) = .init(.fromRaw(0)),
     /// Private: the channel as a client's transport (`transport`).
     transporting: Client.Transport = .{ .vtable = &.{ .request = request, .notify = notify, .opened = opened } },
 
-    /// How long a server has to take the notice that a request is given up,
-    /// before the request ends without it.
-    const notice_wait = aegis.units.Duration(.second, u32).literal("1s").toIoDuration();
+    /// `read` from the first request on, `over` once it ended.
+    const Output = enum { unread, read, over };
 
-    const Frames = aegis.units.Count(enum { frames }, u32);
+    /// What it says to a request of the server's it takes no more of.
+    const busy = "the client is answering as many requests as it takes at once";
 
     /// std's durations, compared.
     const Nanoseconds = aegis.units.Duration(.nanosecond, i96);
 
-    /// Frames of the server's requests answered at once: the requests in
-    /// one past it are refused as busy.
-    const max_asked = 64;
-
-    const Waiting = struct {
-        list: std.ArrayList(*Waiter) = .empty,
-        /// Set once the server's output is being read: by the first request.
-        reading: bool = false,
-        /// Set once the server's output ended: every wait fails at once.
-        closed: bool = false,
-    };
-
-    /// A request waiting, what came for it under the waiting list's lock:
-    /// the reader never runs what the program hears its progress with.
+    /// A request waiting, and what came for it: the reader never runs what
+    /// the program hears its progress with.
     const Waiter = struct {
+        ask: Peer.Ask,
+        gpa: Allocator,
         exchange: *Client.Exchange,
-        /// The answer, once it comes or the channel ends first; nothing is
-        /// taken for the request after it.
-        answer: ?Answered = null,
-        /// The newest of its progress not told yet, its message on the
-        /// channel's allocator: one the program is too slow for is replaced.
-        report: ?Client.Report = null,
-        /// Signaled by both.
-        news: aegis.Condition = .init(),
-    };
+        news: aegis.BlockingGuarded(News) = .init(.{}),
+        /// Signaled when there is news.
+        came: aegis.Condition = .init(),
 
-    const Answered = union(enum) {
-        /// On the channel's allocator.
-        bytes: []u8,
-        /// The channel ended first.
-        closed,
-        /// The answer came, or may have, and could not be held for want of
-        /// memory.
-        out_of_memory,
+        const News = struct {
+            /// The answer, once it comes or the channel ends first.
+            answer: ?Answered = null,
+            /// The newest of its progress not told yet, its message on the
+            /// channel's allocator: one the program is too slow for is
+            /// replaced.
+            report: ?Client.Report = null,
+        };
+
+        const Answered = union(enum) {
+            /// The whole message, on the channel's allocator.
+            bytes: []u8,
+            /// The channel ended first.
+            closed,
+            /// It was longer than the client reads.
+            too_long,
+            /// It came, or may have, and could not be held for want of
+            /// memory.
+            out_of_memory,
+        };
+
+        fn of(a: *Peer.Ask) *Waiter {
+            return @alignCast(@fieldParentPtr("ask", a));
+        }
+
+        /// The server's answer, on the task that reads.
+        fn answered(a: *Peer.Ask, io: Io, answer: Peer.Answer) void {
+            const w = Waiter.of(a);
+            w.settle(io, switch (answer) {
+                .result => |result| w.whole(.{ .result = .{ .id = w.exchange.id, .result = result } }),
+                .failure => |failure| w.whole(.{ .failure = failure }),
+                .too_long => .too_long,
+                .out_of_memory => .out_of_memory,
+                .closed => .closed,
+            });
+        }
+
+        /// The answer as the message it came in, which the client reads.
+        fn whole(w: *Waiter, message: union(enum) { result: wire.Result, failure: wire.Failure }) Answered {
+            var out: Io.Writer.Allocating = .init(w.gpa);
+            defer out.deinit();
+            (switch (message) {
+                .result => |result| wire.writeResult(&out.writer, result, .{}),
+                .failure => |failure| wire.writeFailure(&out.writer, failure, .{}),
+            }) catch return .out_of_memory;
+            return .{ .bytes = out.toOwnedSlice() catch return .out_of_memory };
+        }
+
+        /// Ends the wait with `how`, unless its answer came first.
+        fn settle(w: *Waiter, io: Io, how: Answered) void {
+            var held = w.news.acquireUncancelable(io);
+            defer held.deinit(io);
+            const news = held.value();
+            if (news.answer != null) return w.free(how);
+            news.answer = how;
+            w.came.signal(io);
+        }
+
+        fn free(w: *Waiter, how: Answered) void {
+            switch (how) {
+                .bytes => |bytes| w.gpa.free(bytes),
+                .closed, .too_long, .out_of_memory => {},
+            }
+        }
+
+        /// The newest of the request's progress, in place of one not told
+        /// yet.
+        fn progressed(w: *Waiter, io: Io, said: Client.Report) Allocator.Error!void {
+            var held = w.news.acquireUncancelable(io);
+            defer held.deinit(io);
+            const news = held.value();
+            // No further than the one it would replace: passed over.
+            if (news.report) |older| if (said.progress <= older.progress) return;
+            var newest = said;
+            if (said.message) |message| newest.message = try w.gpa.dupe(u8, message);
+            if (news.report) |older| w.freeReport(older);
+            news.report = newest;
+            w.came.signal(io);
+        }
+
+        fn freeReport(w: *Waiter, report: Client.Report) void {
+            if (report.message) |message| w.gpa.free(message);
+        }
+
+        /// The answer, the request's progress told on this task until it
+        /// comes. A server that reports without end holds up neither the
+        /// request's time nor its cancel. The answer stays the waiter's.
+        fn wait(w: *Waiter, io: Io, deadline: Io.Timeout) (Io.Cancelable || Io.Timeout.Error)!Answered {
+            while (true) {
+                const report = blk: {
+                    var held = try w.news.acquire(io);
+                    defer held.deinit(io);
+                    const news = held.value();
+                    while (true) {
+                        if (news.report) |report| {
+                            news.report = null;
+                            break :blk report;
+                        }
+                        if (news.answer) |answer| return answer;
+                        held.wait(&w.came, io, deadline) catch |err| return switch (err) {
+                            error.Canceled => error.Canceled,
+                            error.Timeout => error.Timeout,
+                            error.WaiterLimit => aegis.assert.never("one task waits for a request's answer, the one that made it"),
+                        };
+                    }
+                };
+                defer w.freeReport(report);
+                w.exchange.report(io, report);
+                try io.checkCancel();
+                if (deadline.toDurationFromNow(io)) |left| if (!Nanoseconds.fromIoDuration(left.raw, .exact).isPositive()) return error.Timeout;
+            }
+        }
+
+        /// Sends the request, on a task of its own: the task that waits for
+        /// its answer gives up on a server that does not read it. Whether
+        /// the server was sent it whole.
+        fn send(w: *Waiter, io: Io, peer: *Peer) bool {
+            peer.beginWritten(io, &w.ask, w.exchange.message) catch |err| {
+                switch (err) {
+                    // Nothing answers what the server cannot read.
+                    error.Closed => w.settle(io, .closed),
+                    error.OutOfMemory => w.settle(io, .out_of_memory),
+                    // Only the task that waits cancels this one.
+                    error.Canceled => {},
+                }
+                return false;
+            };
+            return true;
+        }
+
+        /// Nothing reaches it any more.
+        fn deinit(w: *Waiter) void {
+            const news = w.news.teardown();
+            if (news.answer) |answer| w.free(answer);
+            if (news.report) |report| w.freeReport(report);
+        }
     };
 
     pub fn init(gpa: Allocator, in: ReadEnd, out: WriteEnd) Channel {
-        return .{ .gpa = gpa, .in = in, .lines = .{ .end = out } };
+        return .{ .gpa = gpa, .in = in, .peer = .initLines(gpa, out, .{
+            .stray = .passed_over,
+            .cancel = .{ .method = wire.notifications.canceled, .answered = false },
+            .says = .{ .busy = busy, .too_long = "the message is longer than the client reads" },
+        }) };
     }
 
     /// Stops reading, and answering the server's requests; the requests
@@ -901,8 +1016,7 @@ pub const Channel = struct {
     pub fn deinit(ch: *Channel, io: Io) void {
         ch.reading.cancel(io);
         ch.answering.cancel(io);
-        ch.waiting.teardown().list.deinit(ch.gpa);
-        ch.messages.deinit(ch.gpa);
+        ch.peer.deinit(io);
     }
 
     /// Writes nothing more: what is sent from now on fails `Closed`, so the
@@ -913,12 +1027,7 @@ pub const Channel = struct {
     /// what `out` writes to is not the caller's to close yet; no other is
     /// begun. Not a cancelation point.
     pub fn end(ch: *Channel, io: Io, timeout: Io.Timeout) bool {
-        _ = ch.ended.set(io, {});
-        const protection = io.swapCancelProtection(.blocked);
-        defer _ = io.swapCancelProtection(protection);
-        ch.turn.waitTimeout(io, aegis.units.clampTimeout(timeout)) catch return false;
-        ch.turn.post(io);
-        return true;
+        return ch.peer.stopSending(io, timeout);
     }
 
     /// The channel as a client's transport, for as long as the channel
@@ -933,155 +1042,56 @@ pub const Channel = struct {
         // included.
         const timeout: Io.Timeout = .{ .duration = .{ .raw = exchange.timeout, .clock = .awake } };
         const deadline = timeout.toDeadline(io);
-        var waiter: Waiter = .{ .exchange = exchange };
-        {
-            var held = try ch.waiting.acquire(io);
-            defer held.deinit(io);
-            const waiting = held.value();
-            // Checked where the reader sets it, so no waiter comes after
-            // the last are woken.
-            if (waiting.closed or ch.ended.get() != null) return error.Closed;
-            // Under the lock, so two first requests start one reader.
-            if (!waiting.reading) {
-                try ch.reading.concurrent(io, readLoop, .{ ch, io, exchange.client });
-                waiting.reading = true;
-            }
-            try waiting.list.append(ch.gpa, &waiter);
-        }
-        defer {
-            ch.retire(io, &waiter);
-            if (waiter.answer) |a| switch (a) {
-                .bytes => |bytes| ch.gpa.free(bytes),
-                .closed, .out_of_memory => {},
-            };
-            if (waiter.report) |report| ch.freeReport(report);
-        }
-        var notice_buffer: [256]u8 = undefined;
-        const notice = cancelNotice(&notice_buffer, exchange.id);
-        var sending = try io.concurrent(sendRequest, .{ ch, io, &waiter, exchange.message, notice });
+        try ch.start(io, exchange.client);
+        var waiter: Waiter = .{ .ask = .{ .id = exchange.id, .answeredFn = Waiter.answered }, .gpa = ch.gpa, .exchange = exchange };
+        defer waiter.deinit();
+        // Whoever answers holds the asks' lock until it is done with this.
+        defer _ = ch.peer.asks.remove(io, &waiter.ask);
+        var sending = try io.concurrent(Waiter.send, .{ &waiter, io, &ch.peer });
         // Answered before it was read whole: the rest is written with the
         // next message.
         defer _ = sending.cancel(io);
-        const got = ch.awaitAnswer(io, &waiter, deadline) catch |err| {
+        const got = waiter.wait(io, deadline) catch |err| {
             // Canceled or out of time: the server is told, and stops. One it
             // has not read whole is stopped partway, and the notice goes
             // after the rest of it.
-            if (sending.cancel(io)) _ = try ch.tell(io, notice);
+            if (sending.cancel(io)) try ch.peer.giveUp(io, &waiter.ask);
             return switch (err) {
                 error.Canceled => error.Canceled,
                 error.Timeout => error.TimedOut,
             };
         };
         return switch (got) {
-            // Freed with the waiter, as it is retired.
             .bytes => |bytes| arena.dupe(u8, bytes),
             .closed => error.Closed,
+            .too_long => {
+                log.warn("the server's answer to {s} is longer than the client reads ({d} bytes)", .{ exchange.method, exchange.client.options.limits.message.raw() });
+                return error.Protocol;
+            },
             .out_of_memory => error.OutOfMemory,
         };
     }
 
-    /// The answer to `waiter`'s request, its progress told on this task
-    /// until it comes. A server that reports without end holds up neither
-    /// the request's time nor its cancel.
-    fn awaitAnswer(ch: *Channel, io: Io, waiter: *Waiter, deadline: Io.Timeout) (Io.Cancelable || Io.Timeout.Error)!Answered {
-        while (true) {
-            const report = blk: {
-                var held = try ch.waiting.acquire(io);
-                defer held.deinit(io);
-                while (true) {
-                    if (waiter.report) |report| {
-                        waiter.report = null;
-                        break :blk report;
-                    }
-                    if (waiter.answer) |answer| return answer;
-                    held.wait(&waiter.news, io, deadline) catch |err| return switch (err) {
-                        error.Canceled => error.Canceled,
-                        error.Timeout => error.Timeout,
-                        error.WaiterLimit => aegis.assert.never("one task waits for a request's answer, the one that made it"),
-                    };
-                }
-            };
-            defer ch.freeReport(report);
-            waiter.exchange.report(io, report);
-            try io.checkCancel();
-            if (deadline.toDurationFromNow(io)) |left| if (!Nanoseconds.fromIoDuration(left.raw, .exact).isPositive()) return error.Timeout;
+    /// Has the server's output read, for the first request; `Closed` where it
+    /// ended.
+    fn start(ch: *Channel, io: Io, client: *Client) (Io.Cancelable || Io.ConcurrentError || error{Closed})!void {
+        // Under the lock, so two first requests start one reader.
+        var held = try ch.output.acquire(io);
+        defer held.deinit(io);
+        switch (held.value().*) {
+            .unread => {
+                try ch.reading.concurrent(io, readLoop, .{ ch, io, client });
+                held.value().* = .read;
+            },
+            .read => {},
+            .over => return error.Closed,
         }
-    }
-
-    fn freeReport(ch: *Channel, report: Client.Report) void {
-        if (report.message) |message| ch.gpa.free(message);
-    }
-
-    /// Writes a request, on a task of its own: the task that waits for its
-    /// answer gives up on a server that does not read it. Whether the server
-    /// was sent it whole.
-    fn sendRequest(ch: *Channel, io: Io, waiter: *Waiter, message: []const u8, notice: []const u8) bool {
-        ch.write(io, message, notice) catch |err| {
-            // Nothing answers what the server cannot read.
-            if (err == error.Closed) ch.settle(io, waiter, .closed);
-            return false;
-        };
-        return true;
-    }
-
-    /// Sends `notice`, waiting `notice_wait` at most: whether the server was
-    /// sent it, and the request ends either way. `Canceled`: the request's
-    /// task was, which is the request's end.
-    fn tell(ch: *Channel, io: Io, notice: []const u8) Io.Cancelable!bool {
-        if (notice.len == 0) return false;
-        ch.writeWithin(io, notice, .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch |err| switch (err) {
-            error.Canceled => return error.Canceled,
-            // The server's input is gone, or it takes too long to read.
-            error.Closed, error.TimedOut, error.ConcurrencyUnavailable => return false,
-        };
-        return true;
-    }
-
-    /// `write` of `message` on a task of its own, given up on after
-    /// `timeout`: `TimedOut`, and what a server that does not read has not
-    /// taken of the message goes before the next one.
-    fn writeWithin(ch: *Channel, io: Io, message: []const u8, timeout: Io.Timeout) (Io.ConcurrentError || error{ Closed, Canceled, TimedOut })!void {
-        var written: aegis.Signal(bool) = .{};
-        var writing = try io.concurrent(writeAndTell, .{ ch, io, message, &written });
-        defer writing.cancel(io);
-        const whole = written.waitTimeout(io, timeout) catch |err| return switch (err) {
-            error.Canceled => error.Canceled,
-            error.Timeout => error.TimedOut,
-        };
-        if (!whole.*) return error.Closed;
-    }
-
-    fn writeAndTell(ch: *Channel, io: Io, message: []const u8, written: *aegis.Signal(bool)) void {
-        const whole = if (ch.write(io, message, "")) |_| true else |_| false;
-        aegis.assert.invariant(written.set(io, whole), "one task writes the message");
-    }
-
-    /// `notifications/cancelled` for the request `id`; empty for an id too
-    /// long for `buffer`, which the client gives none.
-    fn cancelNotice(buffer: []u8, id: wire.Id) []const u8 {
-        var w: Io.Writer = .fixed(buffer);
-        wire.writeCancelled(&w, id) catch return "";
-        return w.buffered();
-    }
-
-    /// Writes `message`, a line, whole: one its task is canceled in is
-    /// finished by the next to write, and `after` follows it. `Closed`: the
-    /// channel was ended, or the server's input broke. `Canceled`: the
-    /// writing task was.
-    fn write(ch: *Channel, io: Io, message: []const u8, after: []const u8) error{ Closed, Canceled }!void {
-        try ch.turn.wait(io);
-        defer ch.turn.post(io);
-        if (ch.ended.get() != null) return error.Closed;
-        ch.messages.send(ch.gpa, &ch.lines.out, message, after) catch |err| return switch (err) {
-            error.Canceled => error.Canceled,
-            error.WriteFailed => error.Closed,
-        };
     }
 
     fn notify(t: *Client.Transport, io: Io, _: *Client, message: []const u8, timeout: Io.Timeout) Client.RequestError!void {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
-        if (timeout == .none) return ch.write(io, message, "");
-        return ch.writeWithin(io, message, aegis.units.clampTimeout(timeout));
+        if (timeout == .none) return ch.peer.send(io, message);
+        return ch.peer.sendWithin(io, message, aegis.units.clampTimeout(timeout));
     }
 
     /// The server's output is the session's stream, and the one task that
@@ -1090,270 +1100,248 @@ pub const Channel = struct {
     fn opened(t: *Client.Transport, io: Io, client: *Client) Io.ConcurrentError!void {
         const ch: *Channel = @alignCast(@fieldParentPtr("transporting", t));
         const over = blk: {
-            var held = ch.waiting.acquireUncancelable(io);
+            var held = ch.output.acquireUncancelable(io);
             defer held.deinit(io);
-            break :blk held.value().closed;
+            break :blk held.value().* == .over;
         };
         // Not over yet: the reader tells the client itself, once it is.
         if (over) client.disconnected(io);
     }
 
-    /// Ends the wait of `waiter` with `how`, unless its answer came first.
-    fn settle(ch: *Channel, io: Io, waiter: *Waiter, how: Answered) void {
-        var held = ch.waiting.acquireUncancelable(io);
-        defer held.deinit(io);
-        give(io, waiter, how);
-    }
-
-    /// `waiter`'s answer, unless it has one; the waiting list's lock is held.
-    fn give(io: Io, waiter: *Waiter, how: Answered) void {
-        if (waiter.answer != null) return;
-        waiter.answer = how;
-        waiter.news.signal(io);
-    }
-
-    /// Something the server said could not be held for want of memory, and
-    /// what it was is not known: each request waiting fails for that, as any
-    /// may be the one it answered.
-    fn unheard(ch: *Channel, io: Io) void {
-        var held = ch.waiting.acquireUncancelable(io);
-        defer held.deinit(io);
-        for (held.value().list.items) |w| give(io, w, .out_of_memory);
-    }
-
-    fn retire(ch: *Channel, io: Io, waiter: *Waiter) void {
-        var held = ch.waiting.acquireUncancelable(io);
-        defer held.deinit(io);
-        const list = &held.value().list;
-        for (list.items, 0..) |w, i| if (w == waiter) {
-            _ = list.swapRemove(i);
-            break;
-        };
-    }
-
     /// `Canceled`: `deinit` stopped the reading.
     fn readLoop(ch: *Channel, io: Io, client: *Client) Io.Cancelable!void {
-        // Nothing the server says comes any more.
-        defer client.disconnected(io);
-        defer {
-            var held = ch.waiting.acquireUncancelable(io);
-            defer held.deinit(io);
-            const waiting = held.value();
-            waiting.closed = true;
-            // A waiter answered already keeps its answer.
-            for (waiting.list.items) |w| give(io, w, .closed);
-        }
-        var line_buffer: Io.Writer.Allocating = .init(ch.gpa);
-        defer line_buffer.deinit();
-        while (true) {
-            line_buffer.clearRetainingCapacity();
-            _ = ch.in.reader().streamDelimiterLimit(&line_buffer.writer, '\n', .limited(@as(usize, client.options.limits.message.raw()) + 1)) catch |err| switch (err) {
-                error.StreamTooLong, error.WriteFailed => {
-                    // A line there is no memory for: the reading goes on
-                    // past it, as past one longer than a message may be.
-                    if (err == error.WriteFailed) {
-                        log.warn("a line from the server is passed over: out of memory", .{});
-                        ch.unheard(io);
-                    }
-                    _ = ch.in.reader().discardDelimiterInclusive('\n') catch |discard_err| switch (discard_err) {
-                        // The server's output ended within the overlong line,
-                        // or broke.
-                        error.ReadFailed => |e| return ch.broke(e),
-                        error.EndOfStream => return,
-                    };
-                    continue;
-                },
-                error.ReadFailed => |e| return ch.broke(e),
-            };
-            const at_end = if (ch.in.reader().peekByte()) |_| blk: {
-                ch.in.reader().toss(1);
-                break :blk false;
-            } else |err| switch (err) {
-                error.EndOfStream => true,
-                error.ReadFailed => |e| return ch.broke(e),
-            };
-            const bytes = std.mem.trimEnd(u8, line_buffer.written(), "\r");
-            if (bytes.len != 0) ch.handle(io, client, bytes) catch |err| switch (err) {
-                error.Canceled => return error.Canceled,
-                // The line's requests go unanswered, and time out at the
-                // server; the reading goes on.
-                error.OutOfMemory => log.warn("a line from the server is passed over: out of memory", .{}),
-            };
-            if (at_end) return;
-        }
-    }
-
-    /// What a failed read of the server's output ends the reading with: a
-    /// cancel of it, or nothing where the output broke, which is its end.
-    fn broke(ch: *const Channel, failed: error{ReadFailed}) Io.Cancelable!void {
-        return switch (ch.in.settle(failed)) {
-            error.Canceled => error.Canceled,
-            error.ReadFailed => {},
-        };
-    }
-
-    /// One frame from the server: a message, or a batch where the
-    /// session's revision has them. Its answers are handed on at once; its
-    /// requests, a session server's own, are answered on a task of their
-    /// own, as the application may take its time over them, and the next
-    /// frame is read meanwhile. `Canceled`: the reading was. `OutOfMemory`:
-    /// the frame could not be held, and the requests waiting are told so, or
-    /// a notification or a request in it could not.
-    fn handle(ch: *Channel, io: Io, client: *Client, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
-        var arena: std.heap.ArenaAllocator = .init(ch.gpa);
-        defer arena.deinit();
-        const elements = frame(client, arena.allocator(), bytes) catch |err| {
-            ch.unheard(io);
-            return err;
-        };
-        var asks = false;
-        for (elements) |element| switch (element.read) {
-            // An element the server got wrong is passed over, as a line is.
-            .refused => {},
-            .message => |message| switch (message) {
-                .result => |r| ch.answered(io, element.bytes, r.id),
-                .failure => |f| if (f.id) |id| ch.answered(io, element.bytes, id),
-                .request => asks = true,
-                .notification => |n| try ch.told(io, client, arena.allocator(), n),
-            },
-        };
-        if (!asks) return;
-        const asked = try Asked.create(ch, client, bytes);
-        if (asked.before >= max_asked) {
-            defer asked.destroy();
-            return ch.answerAll(io, client, arena.allocator(), bytes, elements, .busy);
-        }
-        ch.answering.concurrent(io, Asked.run, .{ asked, io }) catch
-            // No task to spare: answered here, before the next line is read.
-            return asked.run(io);
-    }
-
-    /// What `bytes`, one frame, holds; nothing for one that is no message,
-    /// which is passed over.
-    fn frame(client: *Client, arena: Allocator, bytes: []const u8) Allocator.Error![]const wire.Element {
-        return wire.decodeFrame(arena, bytes, client.revision.batches(), .{ .limits = client.jsonLimits() }) catch |err| switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.Malformed, error.Invalid => &.{},
-        };
-    }
-
-    /// A frame of the server's holding requests, being answered: its bytes
-    /// are its own, as the next frame is read over the reader's.
-    const Asked = struct {
-        ch: *Channel,
-        client: *Client,
-        bytes: []u8,
-        /// How many were being answered when it came.
-        before: u32,
-
-        fn create(ch: *Channel, client: *Client, bytes: []const u8) Allocator.Error!*Asked {
-            const asked = try ch.gpa.create(Asked);
-            errdefer ch.gpa.destroy(asked);
-            asked.* = .{ .ch = ch, .client = client, .bytes = try ch.gpa.dupe(u8, bytes), .before = undefined };
-            asked.before = ch.asked.fetchAddWrapping(.fromRaw(1), .acq_rel).raw();
-            return asked;
-        }
-
-        fn destroy(asked: *Asked) void {
-            const ch = asked.ch;
-            ch.gpa.free(asked.bytes);
-            ch.gpa.destroy(asked);
-            _ = ch.asked.fetchSubWrapping(.fromRaw(1), .acq_rel);
-        }
-
-        /// Answers the requests, and frees the frame. `Canceled`: the task
-        /// running it was, and nothing is answered.
-        fn run(asked: *Asked, io: Io) Io.Cancelable!void {
-            defer asked.destroy();
-            const ch = asked.ch;
-            var arena: std.heap.ArenaAllocator = .init(ch.gpa);
-            defer arena.deinit();
-            const a = arena.allocator();
-            ch.answerFrame(io, asked.client, a, asked.bytes) catch |err| switch (err) {
-                error.Canceled => return error.Canceled,
-                error.OutOfMemory => log.warn("a request of the server's goes unanswered: out of memory", .{}),
-            };
-        }
-    };
-
-    fn answerFrame(ch: *Channel, io: Io, client: *Client, arena: Allocator, bytes: []const u8) (Io.Cancelable || Allocator.Error)!void {
-        return ch.answerAll(io, client, arena, bytes, try frame(client, arena, bytes), .client);
-    }
-
-    /// Answers the requests of the frame `bytes`, together, as
-    /// `Client.Replies` has them: by the client, or as one too busy to.
-    /// `Canceled`: the task answering was, while the application did, or
-    /// while the answers were written.
-    fn answerAll(ch: *Channel, io: Io, client: *Client, arena: Allocator, bytes: []const u8, elements: []const wire.Element, by: enum { client, busy }) (Io.Cancelable || Allocator.Error)!void {
-        var replies: Client.Replies = .init(arena, bytes);
-        for (elements) |element| if (element.read == .message and element.read.message == .request) switch (by) {
-            .client => {
-                var exchange: Client.Exchange = .{ .id = .{ .integer = 0 }, .method = "", .message = "", .revision = client.revision, .timeout = .zero, .client = client };
-                try replies.add(try exchange.inbound(io, arena, element.read.message));
-            },
-            .busy => {
-                var out: Io.Writer.Allocating = .init(arena);
-                wire.writeFailure(&out.writer, .{
-                    .id = element.read.message.request.id,
-                    .code = .internal_error,
-                    .message = "the client is answering as many requests as it takes at once",
-                    .data = null,
-                }, .{}) catch return error.OutOfMemory;
-                try replies.add(.{ .message = out.written() });
-            },
-        };
-        const message = (try replies.message()) orelse return;
-        ch.write(io, message, "") catch |err| switch (err) {
+        ch.client = client;
+        ch.peer.options.message = client.options.limits.message;
+        ch.peer.run(io, ch.in, &ch.handler) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
-            // The server's input broke: its output's end is read next.
-            error.Closed => {},
+            // The server's output broke, which is its end.
+            error.ReadFailed => {},
+            error.WriteFailed, error.OutOfMemory, error.ConcurrencyUnavailable => aegis.assert.never("what hears the server ends no reading but for a cancel"),
         };
     }
 
-    /// An answer to a request of the client's: handed to the request that
-    /// waits for it, as `bytes`.
-    fn answered(ch: *Channel, io: Io, bytes: []const u8, id: wire.Id) void {
-        var held = ch.waiting.acquireUncancelable(io);
-        defer held.deinit(io);
-        for (held.value().list.items) |w| if (w.exchange.id.eql(id) and w.answer == null) {
-            // One that cannot be copied fails its request for want of memory.
-            return give(io, w, if (ch.gpa.dupe(u8, bytes)) |copy| .{ .bytes = copy } else |_| .out_of_memory);
-        };
+    // What the server says, on the task that reads it.
+
+    fn from(h: *Peer.Handler) *Channel {
+        return @alignCast(@fieldParentPtr("handler", h));
+    }
+
+    fn reader(ch: *const Channel) *Client {
+        return ch.client orelse aegis.assert.never("the output is read for a client");
+    }
+
+    /// Nothing the server says comes any more.
+    fn ended(h: *Peer.Handler, io: Io) void {
+        const ch = Channel.from(h);
+        {
+            var held = ch.output.acquireUncancelable(io);
+            defer held.deinit(io);
+            held.value().* = .over;
+        }
+        ch.reader().disconnected(io);
+    }
+
+    /// The reading goes on past a line there is no memory for.
+    fn lost(_: *Peer.Handler, _: Io) Peer.Handler.Error!void {
+        log.warn("a line from the server is passed over: out of memory", .{});
     }
 
     /// A notification: handed to the request it is of, where one waits, and
     /// to the client.
-    fn told(ch: *Channel, io: Io, client: *Client, arena: Allocator, n: wire.Notification) Allocator.Error!void {
+    fn told(h: *Peer.Handler, io: Io, arena: Allocator, n: wire.Notification) Peer.Handler.Error!void {
+        const ch = Channel.from(h);
+        return ch.hear(io, arena, n);
+    }
+
+    fn hear(ch: *Channel, io: Io, arena: Allocator, n: wire.Notification) Allocator.Error!void {
+        const client = ch.reader();
         const said = try notices.read(arena, n, client.jsonLimits()) orelse return;
-        try ch.tellWaiter(io, said);
+        var telling: Telling = .{ .io = io, .said = said };
+        ch.peer.asks.visit(io, &telling, Telling.tell);
+        try telling.told;
+        // The server ended it so: no answer follows.
+        if (telling.owned and said.what == .canceled) _ = ch.peer.asks.settle(io, said.what.canceled, .closed);
         client.heard(io, n, said);
     }
 
-    fn tellWaiter(ch: *Channel, io: Io, said: notices.Notice) Allocator.Error!void {
-        var held = ch.waiting.acquireUncancelable(io);
-        defer held.deinit(io);
-        const w = for (held.value().list.items) |w| {
-            if (w.answer == null and w.exchange.owns(said)) break w;
-        } else return;
-        switch (said.what) {
-            .progress => |p| {
-                var newest = p.report;
-                if (newest.message) |message| newest.message = try ch.gpa.dupe(u8, message);
-                if (w.report) |older| {
-                    // No further than the one it would replace: passed over.
-                    if (newest.progress <= older.progress) return ch.freeReport(newest);
-                    ch.freeReport(older);
-                }
-                w.report = newest;
-                w.news.signal(io);
-            },
-            else => {
-                if (w.exchange.subscription) |s| s.hear(io, said.what);
-                // The server ended it so: no answer follows.
-                if (said.what == .canceled) give(io, w, .closed);
-            },
+    /// What the server said, told to the request it is of.
+    const Telling = struct {
+        io: Io,
+        said: notices.Notice,
+        owned: bool = false,
+        told: Allocator.Error!void = {},
+
+        fn tell(t: *Telling, a: *Peer.Ask) bool {
+            const w = Waiter.of(a);
+            if (!w.exchange.owns(t.said)) return false;
+            t.owned = true;
+            switch (t.said.what) {
+                .progress => |p| t.told = w.progressed(t.io, p.report),
+                else => if (w.exchange.subscription) |s| s.hear(t.io, t.said.what),
+            }
+            return true;
         }
+    };
+
+    /// A request of the server's, answered on a task of its own, as the
+    /// application may take its time over it: the next line is read
+    /// meanwhile.
+    fn asked(h: *Peer.Handler, io: Io, q: *Peer.Incoming) Peer.Handler.Error!void {
+        const ch = Channel.from(h);
+        ch.answering.concurrent(io, answerOne, .{ ch, io, q }) catch
+            // No task to spare: answered here, before the next line is read.
+            return ch.answerOne(io, q);
     }
+
+    /// `Canceled`: the task answering was, while the application did or while
+    /// the answer was written.
+    fn answerOne(ch: *Channel, io: Io, q: *Peer.Incoming) Io.Cancelable!void {
+        const answer = ch.replyTo(io, q.arena.allocator(), q) catch |err| switch (err) {
+            error.Canceled => {
+                q.drop(io);
+                return error.Canceled;
+            },
+            error.OutOfMemory => return wentOut(q.refuse(io, .internal_error, "out of memory", null)),
+        };
+        return switch (answer) {
+            .none => q.drop(io),
+            .message => |bytes| wentOut(q.answerWith(io, Written{ .bytes = bytes })),
+        };
+    }
+
+    fn replyTo(ch: *Channel, io: Io, arena: Allocator, q: *const Peer.Incoming) Client.ServeRequestError!Client.Answer {
+        const client = ch.reader();
+        var exchange: Client.Exchange = .{ .id = .{ .integer = 0 }, .method = "", .message = "", .revision = client.revision, .timeout = .zero, .client = client };
+        return exchange.inbound(io, arena, .{ .request = .{ .id = q.id, .method = q.method, .params = q.params } });
+    }
+
+    /// An answer written already.
+    const Written = struct {
+        bytes: []const u8,
+
+        pub fn write(w: Written, out: *Io.Writer, _: wire.Id) Io.Writer.Error!void {
+            return out.writeAll(w.bytes);
+        }
+    };
+
+    /// A batch, where the session's revision has them: its answers and its
+    /// notifications are handed on at once, and its requests answered
+    /// together. Elsewhere it is passed over, as a line that is no message.
+    fn batched(h: *Peer.Handler, io: Io, line: Peer.Line) Peer.Handler.Error!void {
+        const ch = Channel.from(h);
+        if (!ch.reader().revision.batches()) return line.free(ch.gpa);
+        const batch = AskedTogether.create(ch, line) catch |err| {
+            ch.peer.asks.settleAll(io, .out_of_memory);
+            return err;
+        };
+        batch.take(io) catch |err| {
+            batch.destroy(io);
+            return err;
+        };
+        if (batch.requests.items.len == 0) return batch.destroy(io);
+        ch.answering.concurrent(io, AskedTogether.run, .{ batch, io }) catch
+            // As for a single request.
+            return batch.run(io);
+    }
+
+    /// The requests of one batch of the server's, whose line they point into.
+    const AskedTogether = struct {
+        ch: *Channel,
+        line: Peer.Line,
+        arena: std.heap.ArenaAllocator,
+        requests: std.ArrayList(*Peer.Incoming) = .empty,
+
+        /// `line` is the batch's from here, whatever is returned.
+        fn create(ch: *Channel, line: Peer.Line) Allocator.Error!*AskedTogether {
+            errdefer line.free(ch.gpa);
+            const batch = try ch.gpa.create(AskedTogether);
+            batch.* = .{ .ch = ch, .line = line, .arena = .init(ch.gpa) };
+            return batch;
+        }
+
+        /// Its requests not answered are answered nothing.
+        fn destroy(batch: *AskedTogether, io: Io) void {
+            const gpa = batch.ch.gpa;
+            for (batch.requests.items) |q| q.drop(io);
+            batch.line.free(gpa);
+            batch.arena.deinit();
+            gpa.destroy(batch);
+        }
+
+        fn take(batch: *AskedTogether, io: Io) (Io.Cancelable || Allocator.Error)!void {
+            const elements = batch.read() catch |err| {
+                // Any request waiting may be one it answered.
+                batch.ch.peer.asks.settleAll(io, .out_of_memory);
+                return err;
+            };
+            for (elements) |element| batch.takeOne(io, element) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                error.OutOfMemory => log.warn("a message from the server is passed over: out of memory", .{}),
+            };
+        }
+
+        /// Its elements, with room for each to be a request; none of what is
+        /// no batch.
+        fn read(batch: *AskedTogether) Allocator.Error![]const wire.Element {
+            const arena = batch.arena.allocator();
+            const elements = wire.decodeBatch(arena, batch.line.text, .{ .limits = batch.ch.reader().jsonLimits() }) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Malformed, error.Invalid => &.{},
+            };
+            try batch.requests.ensureTotalCapacity(arena, elements.len);
+            return elements;
+        }
+
+        fn takeOne(batch: *AskedTogether, io: Io, element: wire.Element) (Io.Cancelable || Allocator.Error)!void {
+            const ch = batch.ch;
+            const message = switch (element.read) {
+                // An element the server got wrong is passed over, as a line
+                // is.
+                .refused => return,
+                .message => |message| message,
+            };
+            // An answer nobody waits for is passed over.
+            switch (message) {
+                .result => |r| _ = ch.peer.asks.settle(io, r.id, .{ .result = r.result }),
+                .failure => |f| if (f.id) |id| {
+                    _ = ch.peer.asks.settle(io, id, .{ .failure = f });
+                },
+                .request => |r| batch.requests.appendAssumeCapacity(ch.peer.admit(io, r) catch |err| return switch (err) {
+                    error.Busy => ch.peer.refuse(io, r.id, .internal_error, busy),
+                    error.Canceled => error.Canceled,
+                    error.OutOfMemory => error.OutOfMemory,
+                }),
+                .notification => |n| {
+                    var arena: std.heap.ArenaAllocator = .init(ch.gpa);
+                    defer arena.deinit();
+                    try ch.hear(io, arena.allocator(), n);
+                },
+            }
+        }
+
+        /// Answers the requests, together, and frees the batch. `Canceled`:
+        /// the task running it was, and nothing is answered.
+        fn run(batch: *AskedTogether, io: Io) Io.Cancelable!void {
+            defer batch.destroy(io);
+            batch.answerAll(io) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                error.OutOfMemory => log.warn("requests of the server's go unanswered: out of memory", .{}),
+                // The server's input broke: its output's end is read next.
+                error.Closed => {},
+            };
+        }
+
+        fn answerAll(batch: *AskedTogether, io: Io) Peer.SendError!void {
+            const arena = batch.arena.allocator();
+            var replies: Client.Replies = .init(arena, batch.line.text);
+            for (batch.requests.items) |q| {
+                const answer = try batch.ch.replyTo(io, arena, q);
+                // Canceled by the server: it is answered nothing.
+                if (q.canceled.get() == null) try replies.add(answer);
+            }
+            return batch.ch.peer.send(io, try replies.message() orelse return);
+        }
+    };
 };
 
 test "a reading of the server's output that is canceled ends canceled, and one that breaks ends" {

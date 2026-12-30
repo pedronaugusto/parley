@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `compat.canceledRequest` is gone. Migration: `notice.canceled(arena, params, limits)`, which takes the limits last.
 - Fields a program does not set changed too. New, set by `Client.init`: `Client.cache`, `Client.discovery`, `Client.hub` and `Client.watching`. New with a default: `Client.Exchange.progress`, `Client.Exchange.subscription`, `Client.Exchange.reported`, `Client.hearing`, `Call.variables`, `registry.Resource.hidden`. `Server.lists` holds the methods and extensions too; `Server.hub` and `compat.Session.listener` have a listener without an id, whose changes are taken together; `stdio.Channel.waiting` holds the exchange of each request that waits. Migration: none, for a program that leaves them alone. A listener is private: `Listener.take` takes at once what `Listener.takeLists` and `Listener.takeChanged` took apart, and `Listener.id` is its stream's to keep. A literal of `Client` names `Client.cache` too. Migration: `Client.init` makes one.
 - Pins uplink 0.16.0 and clearance 0.9.0: `parley.http` takes the `uplink.Client` and gives the `uplink.server.Handler` of that version, and `parley.oauth` takes what is clearance's. Migration: a program that names uplink or clearance itself moves its own pins to those versions with this one; what changes in them is in their own changelogs.
+- Private fields of `stdio.Channel` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting` and `stdio.Channel.asked`. New, each set by `stdio.Channel.init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client` and `stdio.Channel.output`. Migration: none, for a program that makes its channel with `stdio.Channel.init`.
 
 ### Added
 
@@ -54,6 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more: once for a client, and again only after the server has taken something it was sent. The call's own result is as before.
 - Pins aegis 0.7.0, almanac 0.3.0, conduit 0.14.0, strand 0.19.0 and strand-schema 0.3.0.
+- `stdio.Channel` answers a request of the server's that is longer than the client reads, or that is no valid request, with a refusal under its id; it was passed over, and the server waited. One the server cancels before it is answered is not answered.
 
 ### Fixed
 
@@ -67,6 +69,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task whose next round finds no memory to start is told as `failed` to the clients that watch it, as every other end of a task is.
 - A form that `Client.Handlers.elicit` accepts with no content is answered with the form's defaults.
 - A call that ends with `error.OutOfMemory` as it records why it failed leaves the caller's `Client.Diagnostics` as they were, and `parley.validation` the `Validator.Failure` it was given.
+- A request over stdio whose answer is longer than `Client.Limits.message` ends at once with `error.Protocol`, and the log says why. The answer was passed over, and the request waited for its timeout.
 
 ## [0.12.0] - 2026-12-28
 

@@ -745,6 +745,44 @@ test "an answer there is no memory for fails its request with OutOfMemory, and t
     }
 }
 
+test "an answer longer than the client reads fails its request at once, wherever its id stands, and the next is answered" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .limits = .{ .message = .fromRaw(1024) } });
+    defer client.deinit();
+    defer channel.deinit(io);
+    const long = @as([5000]u8, @splat('x'));
+    for ([_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"" ++ long ++ "\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"result\":{\"text\":\"" ++ long ++ "\"},\"id\":1}\n",
+    }) |answer| {
+        var arenas: [3]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+        defer for (&arenas) |*arena| arena.deinit();
+        const a = arenas[2].allocator();
+        var first = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"id\":1}", .fromSeconds(60) });
+        defer _ = first.cancel(io) catch "";
+        _ = try nextLine(&wiring.to_server, a);
+        try wiring.from_server.write(answer);
+        try expect.failure(@as(Client.RequestError, error.Protocol), first.await(io));
+
+        var second = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[1].allocator(), 2, "{\"id\":2}", .fromSeconds(20) });
+        defer _ = second.cancel(io) catch "";
+        // Nothing was said of the first: it was answered.
+        try testing.expectEqualStrings("{\"id\":2}", try nextLine(&wiring.to_server, a));
+        try wiring.from_server.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n");
+        _ = try second.await(io);
+    }
+    // A request of the server's that long is refused under its id.
+    try wiring.from_server.write("{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"ping\",\"params\":{\"text\":\"" ++ long ++ "\"}}\n");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":-32600,\"message\":\"the message is longer than the client reads\"}}", try nextLine(&wiring.to_server, arena.allocator()));
+}
+
 /// Answers a form once it is let to, as a user who takes their time does.
 const Patient = struct {
     handlers: Client.Handlers = .{ .elicit = elicit },
@@ -792,6 +830,34 @@ test "the server's answers are read while the application answers a request of t
     user.let.set(io);
     const given = try nextLine(&wiring.to_server, a);
     try testing.expect(std.mem.startsWith(u8, given, "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{"));
+}
+
+test "a request the server cancels while the application answers it is not answered" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var user: Patient = .{};
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .handlers = &user.handlers });
+    defer client.deinit();
+    defer channel.deinit(io);
+    var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    const a = arenas[1].allocator();
+    var calling = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"id\":1}", .fromSeconds(20) });
+    defer _ = calling.cancel(io) catch "";
+    _ = try nextLine(&wiring.to_server, a);
+    try wiring.from_server.write(elicitation("7"));
+    try user.asked.wait(io);
+    try wiring.from_server.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7}}\n");
+    // Read after the cancel: once it is here, the cancel was heard.
+    try wiring.from_server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
+    _ = try calling.await(io);
+    user.let.set(io);
+    try wiring.from_server.write(elicitation("8"));
+    try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{"));
 }
 
 test "a server that asks more at once than the client answers is told so for what is past it" {
