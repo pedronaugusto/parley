@@ -279,16 +279,20 @@ fn hearDeath(p: Person) !void {
     defer session.deinit(io);
     const ticket = try session.prompt(io, &.{.{ .text = .{ .text = "work" } }}, .{});
     try testing.expectEqualStrings("one", (try session.next(io, p.arena)).?.what.update.chunk.content.text.text);
-    // Whether the request was seen before the end came or not, none waits.
+    // Whether the request was seen before the end came or not, none waits
+    // once the prompt is settled, and the end is known by then.
     var waiting: usize = 0;
     var settled: ?Session.Settled = null;
     while (try session.next(io, p.arena)) |event| switch (event.what) {
         .permission => waiting += 1,
         .withdrawn => waiting -= 1,
-        .settled => |end| settled = end,
+        .settled => |end| {
+            settled = end;
+            try expect.equal(@as(usize, 0), waiting);
+            try expect.equal(Client.End.gone, p.client.ended(io).?);
+        },
         else => return error.TestUnexpectedResult,
     };
-    try expect.equal(@as(usize, 0), waiting);
     try expect.equal(ticket, settled.?.ticket);
     try expect.equal(Client.End.gone, settled.?.how.unanswered);
     try expect.equal(Client.End.gone, p.client.ended(io).?);

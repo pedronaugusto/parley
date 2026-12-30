@@ -89,8 +89,8 @@ pub const Event = struct {
         /// The agent waits for `Session.decide`.
         permission: Permission,
         /// The agent took back the permission request, or it went with its
-        /// turn or the conversation: `decide` is `Gone`. Of an agent that is
-        /// gone it comes after its prompts are settled.
+        /// turn, a cancel or the conversation: `decide` is `Gone`. The
+        /// session's own come before the prompt they went with is settled.
         withdrawn: AskId,
         /// It did not read as what it says it is. A permission request that
         /// did not is refused.
@@ -102,6 +102,8 @@ pub const Event = struct {
     };
 };
 
+/// The end of a prompt. The last under way in a session takes with it what the
+/// session still asked permission for, which is answered as canceled.
 pub const Settled = struct {
     ticket: Ticket,
     how: How,
@@ -508,18 +510,24 @@ const Prompted = struct {
         const how: ?Queue.What.How = p.howOf(given) catch |err| switch (err) {
             error.OutOfMemory => .unheard,
         };
-        var guard = l.state.acquireUncancelable(io);
-        defer guard.deinit(io);
-        const state = guard.value();
-        p.item.what = .{ .settled = .{
-            .ticket = p.ticket,
-            .how = how orelse .{ .unanswered = state.ended orelse .gone },
-        } };
-        p.is_answered = true;
-        state.moves +%= 1;
-        inbox.in_flight -= 1;
-        if (p.is_canceled) inbox.canceling -= 1;
-        l.give(state, io, inbox, p.item);
+        var asks: std.DoublyLinkedList = .{};
+        {
+            var guard = l.state.acquireUncancelable(io);
+            defer guard.deinit(io);
+            const state = guard.value();
+            p.item.what = .{ .settled = .{
+                .ticket = p.ticket,
+                .how = how orelse .{ .unanswered = state.ended orelse .gone },
+            } };
+            p.is_answered = true;
+            state.moves +%= 1;
+            inbox.in_flight -= 1;
+            if (p.is_canceled) inbox.canceling -= 1;
+            // An agent that failed at its work may leave open what it asked.
+            if (inbox.in_flight == 0) l.withdraw(state, io, .{ .of = inbox.id }, &asks);
+            l.give(state, io, inbox, p.item);
+        }
+        l.answerAll(io, &asks);
     }
 
     /// The answer's bytes into the item; null where the conversation ended.

@@ -34,7 +34,7 @@ gpa: Allocator,
 options: Options,
 in: aegis.io.ReadEnd,
 peer: Peer,
-handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed, .lostFn = lost, .endedFn = ended },
+handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed, .lostFn = lost, .endingFn = ending },
 /// What the agent offers, once it said so.
 can: Can = .{},
 state: aegis.BlockingGuarded(State) = .init(.{}),
@@ -490,7 +490,9 @@ fn missed(l: *Link, io: Io) void {
     }
 }
 
-fn ended(h: *Peer.Handler, io: Io) void {
+/// Before the asks are told, so that a prompt settled as unanswered finds the
+/// end said.
+fn ending(h: *Peer.Handler, io: Io) void {
     of(h).finish(io, .gone);
 }
 
@@ -811,13 +813,18 @@ fn withdrawCanceled(l: *Link, io: Io) void {
     while (asks.popFirst()) |node| Held.of(node).request.drop(io);
 }
 
-/// Answers each of `asks` as canceled.
+/// Answers each of `asks` as canceled. It waits for nothing, and may be called
+/// under the asks' lock: they are no more than `Limits.asks`.
 pub fn answerAll(_: *Link, io: Io, asks: *std.DoublyLinkedList) void {
-    while (asks.popFirst()) |node| answerCanceled(io, Held.of(node).request);
+    while (asks.popFirst()) |node| Held.of(node).request.answerUnwaited(io, canceled) catch |err|
+        // The agent is told an error.
+        log.debug("a permission request was not answered as canceled: {t}", .{err});
 }
 
+const canceled: v1.Decided = .{ .outcome = .cancelled };
+
 fn answerCanceled(io: Io, q: *Peer.Incoming) void {
-    q.answerLater(io, v1.Decided{ .outcome = .cancelled }) catch |err| switch (err) {
+    q.answerLater(io, canceled) catch |err| switch (err) {
         // It goes out all the same.
         error.Canceled => io.recancel(),
         // The agent is gone, or is told an error.

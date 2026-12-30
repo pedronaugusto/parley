@@ -111,6 +111,8 @@ pub const Handler = struct {
     /// A line passed over (`Stray.passed_over`), valid during the call; null
     /// for one longer than is read, whose bytes are gone.
     strayFn: ?*const fn (h: *Handler, io: Io, line: ?[]const u8) Error!void = null,
+    /// Nothing more comes, and the asks still waiting are told so next.
+    endingFn: ?*const fn (h: *Handler, io: Io) void = null,
     /// Nothing more comes, and the peer's asks are answered already.
     endedFn: ?*const fn (h: *Handler, io: Io) void = null,
 
@@ -222,7 +224,8 @@ pub fn deinit(p: *Peer, io: Io) void {
 
 /// Reads messages, a line each, until `in` ends or `stopTaking`. However it
 /// ends, what was read is handed on first; then every ask still waiting is
-/// told `.closed`, none can be added, and `handler` hears the end. What the
+/// told `.closed`, none can be added, and `handler` hears the end, before that
+/// (`endingFn`) and after it (`endedFn`). What the
 /// peer refused is written before it returns, where that end is the input's
 /// and the other side takes it (`Options.last_writes`). Requests in flight are
 /// still answered after it: `finish` waits for them. `Canceled`: the task
@@ -230,6 +233,7 @@ pub fn deinit(p: *Peer, io: Io) void {
 pub fn run(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!void {
     const read = p.readAll(io, in, handler);
     p.stopTaking(io);
+    if (handler.endingFn) |ending| ending(handler, io);
     p.asks.close(io);
     if (handler.endedFn) |ended| ended(handler, io);
     try read;
@@ -650,19 +654,30 @@ pub const Incoming = struct {
     /// answer goes out all the same. `NotJson`, `OutOfMemory`: it is refused as
     /// an internal error instead.
     pub fn answerLater(q: *Incoming, io: Io, result: anytype) (SettleError || ValueError)!void {
+        const p = q.peer;
+        const answered_so = q.answerUnwaited(io, result);
+        try p.awaitRoom(io);
+        return answered_so;
+    }
+
+    /// `answerLater` that waits for nothing, for where a lock is held, as in
+    /// an `Ask.answeredFn`. How many may be unwritten is the caller's to
+    /// bound.
+    pub fn answerUnwaited(q: *Incoming, io: Io, result: anytype) (Allocator.Error || ValueError)!void {
         if (q.unanswered()) return q.drop(io);
         const p = q.peer;
         q.leave(io);
+        // Each frees it once it is written.
+        defer p.queue(io, q);
         var out: Writer.Allocating = .init(q.arena.allocator());
         p.writeResult(&out.writer, q.id, result) catch |err| {
-            try p.refuseLater(io, q, .internal_error, switch (err) {
+            q.why = switch (err) {
                 error.OutOfMemory => "out of memory",
                 error.NotJson => "the answer is not JSON",
-            });
+            };
             return err;
         };
         q.text = out.written();
-        return p.refuseLater(io, q, .internal_error, "");
     }
 
     /// Answers with a failure; `data` is JSON. It goes out by itself, so it
@@ -773,6 +788,12 @@ fn refuseLater(p: *Peer, io: Io, q: *Incoming, code: jsonrpc.Code, why: []const 
     q.code = code;
     q.why = why;
     p.queue(io, q);
+    return p.awaitRoom(io);
+}
+
+/// Waits while many refusals are unwritten, and writes them where no task
+/// does.
+fn awaitRoom(p: *Peer, io: Io) Io.Cancelable!void {
     try p.writeLeft(io);
     var held = try p.refusals.acquire(io);
     defer held.deinit(io);

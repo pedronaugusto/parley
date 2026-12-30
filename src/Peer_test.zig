@@ -20,7 +20,7 @@ const answered: Peer.Cancel = .{ .method = "$/cancel_request", .answered = true 
 
 /// Writes down what it hears in order, one word each, and keeps the requests.
 const Ear = struct {
-    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .endedFn = ended },
+    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .endingFn = ending, .endedFn = ended },
     log: Io.Writer.Allocating = .init(testing.allocator),
     requests: std.ArrayList(*Peer.Incoming) = .empty,
 
@@ -42,6 +42,11 @@ const Ear = struct {
     fn told(h: *Peer.Handler, _: Io, _: std.mem.Allocator, n: jsonrpc.Notification) Peer.Handler.Error!void {
         const e: *Ear = @alignCast(@fieldParentPtr("handler", h));
         e.note(n.method);
+    }
+
+    fn ending(h: *Peer.Handler, _: Io) void {
+        const e: *Ear = @alignCast(@fieldParentPtr("handler", h));
+        e.note("ending");
     }
 
     fn ended(h: *Peer.Handler, _: Io) void {
@@ -269,7 +274,7 @@ test "a message longer than is read: an answer tells its request, a request is r
         var whole: Io.Reader = .fixed(input);
         var in = whole.limited(.unlimited, &storage);
         try desk.peer.run(io, .causeless(if (stray == .refused) &in.interface else &whole), &desk.ear.handler);
-        try testing.expectEqualStrings("too-long too-long 3 end ", desk.ear.log.written());
+        try testing.expectEqualStrings("too-long too-long 3 ending end ", desk.ear.log.written());
         var lines = std.mem.splitScalar(u8, desk.out.written(), '\n');
         try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":\"theirs\",\"error\":{\"code\":-32600,\"message\":\"the message is longer than is read\"}}", lines.next().?);
         if (stray == .refused) {
@@ -356,7 +361,7 @@ test "at the end of the input every ask is closed, none is added, and nothing mo
     try desk.peer.begin(io, &waiting.ask, "m", null);
     var in: Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"method\":\"last\"}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ask\"}\n");
     try desk.peer.run(io, .causeless(&in), &desk.ear.handler);
-    try testing.expectEqualStrings("last ask closed end ", desk.ear.log.written());
+    try testing.expectEqualStrings("last ask ending closed end ", desk.ear.log.written());
     try expect.failure(error.Closed, desk.peer.begin(io, &late.ask, "m", null));
     try expect.failure(error.Ended, take(&desk.peer, io, &desk.ear, "{\"jsonrpc\":\"2.0\",\"method\":\"later\"}"));
     // What was asked before the end is still answered.
@@ -825,7 +830,7 @@ test "a reading canceled ends Canceled, and the requests it would have answered 
     const ended = running.cancel(io);
     try begun;
     try expect.failure(error.Canceled, ended);
-    try testing.expectEqualStrings("closed end ", desk.ear.log.written());
+    try testing.expectEqualStrings("ending closed end ", desk.ear.log.written());
 }
 
 test "an answer that goes out by itself waits for no turn, and is written before the next message" {

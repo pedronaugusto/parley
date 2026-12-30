@@ -331,6 +331,47 @@ test "once a cancel is called no decision goes out, though the agent is not told
     try scripted.simulated(decidingTooLate);
 }
 
+fn failWhileAsking(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("s1");
+    const prompt = try a.expect("session/prompt");
+    try a.update("s1", "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"c1\"}");
+    try a.askLeave("child", "c1");
+    try a.askLeave("own", "s1");
+    _ = try a.expect("vendor/seen");
+    try a.refuse(prompt, -32603, "overloaded");
+    try a.expectAnswer("own", refused);
+    try a.expectAnswer("child", allowed);
+    try a.listen();
+}
+
+fn seeItGo(p: Person) !void {
+    const io = p.io;
+    const a = p.arena;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var turn = try session.ask(io, "work");
+    try testing.expect((try turn.next(io, a)).?.what.update == .subagent);
+    const child = (try turn.next(io, a)).?.what.permission;
+    const own = (try turn.next(io, a)).?.what.permission;
+    try p.client.notify(io, "vendor/seen", .{}, .{});
+    // Within the turn it went with.
+    try expect.equal(own.ask, (try turn.next(io, a)).?.what.withdrawn);
+    try testing.expect(try turn.next(io, a) == null);
+    try testing.expectEqualStrings("overloaded", turn.end.?.what.settled.how.refused.message);
+    try expect.failure(error.Gone, session.decide(io, own.ask, .{ .option = "yes" }));
+    try session.decide(io, child.ask, .{ .option = "yes" });
+}
+
+fn failingWhileAsking(io: Io) !void {
+    try scripted.play(io, .{}, failWhileAsking, seeItGo);
+}
+
+test "what a turn still asked goes with it, and what a session it started asked does not" {
+    try scripted.simulated(failingWhileAsking);
+}
+
 fn takeBack(a: *Agent) !void {
     try a.greet("{}");
     try a.openAs("s1");

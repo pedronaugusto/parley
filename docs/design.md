@@ -78,9 +78,12 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   only reading on brings: a call, or a session with a prompt under way whose reader waits. Past `Limits.most` the session
   holding the most is given up, by name. An answer that changes a session (its opening, a setting) is taken where it is
   read, so what the agent says after it finds the change made.
-- **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by a session given
-  up or freed, or by the end. Each leaves the list of those that wait under the lock, once, and whoever took it out
-  answers it, on the task that writes refusals, so that neither the reader nor a person's click waits for a slow agent.
+- **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by the end of the
+  session's last prompt, by a session given up or freed, or by the end of the conversation. Each leaves the list of those
+  that wait under the lock, once, and whoever took it out answers it, on the task that writes refusals, so that neither
+  the reader nor a person's click waits for a slow agent. Where the conversation is over (`closed`, `gone`, `nonsense`)
+  nobody is left to answer: it is dropped. A prompt's own requests are withdrawn before it is settled, so a program that
+  reads one turn sees each of them end.
 - **A cancel** takes the session's own permission requests, never those of a session it started, out and marks its prompts in one step under the lock, so that a
   decision after it is `Gone`; then the agent is told, with `session/cancel`; then the requests are answered as canceled.
   What becomes of a prompt turns on how far it is:
