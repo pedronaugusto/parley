@@ -65,36 +65,9 @@ pub const resource_not_found: Code = @fromBackingInt(-32002);
 /// The bytes one message may hold, by default: strand's own input limit.
 pub const default_message: aegis.units.Bytes(u32) = .literal("16MiB");
 
-/// strand's limits for a message of at most `message` bytes, and for every
-/// read or write of a value within it: the message limit is the one a peer
-/// sets, and no count inside it refuses what its bytes admit. Input, output
-/// and strings are the message itself; items and a container's items are
-/// as many as its bytes can hold (two bytes each, `1,`); what a decode may
-/// allocate and the work it may do grow with it in strand's own
-/// proportions (twice and eight times its input); depth and the sizes of
-/// keys and numbers stay strand's, as no larger message needs more of them.
-pub fn limitsFor(message: aegis.units.Bytes(u32)) strand.core.Limits {
-    const bytes = message.convert(usize);
-    const m: usize = bytes.raw();
-    const base: strand.core.Limits = .{};
-    // Two bytes an item (`1,`), and one item even in an empty message.
-    const pairs = bytes.divTrunc(2) catch aegis.assert.never("two is not zero");
-    const items: usize = if (pairs.eql(.fromRaw(0))) 1 else pairs.raw();
-    return .{
-        .input_bytes = bytes,
-        .output_bytes = bytes,
-        .string_bytes = bytes,
-        .items = items,
-        .container_items = items,
-        // strand's default allocation per input byte, scaled to the message; past the range, the most there is.
-        .allocation_bytes = if (base.allocation_bytes.ratio(base.input_bytes)) |per| bytes.mul(per) catch .fromRaw(std.math.maxInt(usize)) else |_| .fromRaw(std.math.maxInt(usize)),
-        // As above for the work, a count and no size: so many steps per byte of input.
-        .work = if (aegis.int.Checked(usize).init(base.work).div(base.input_bytes.raw())) |per| std.math.mul(usize, m, per.raw()) catch std.math.maxInt(usize) else |_| std.math.maxInt(usize),
-        .depth = base.depth,
-        .key_bytes = base.key_bytes,
-        .numeric_bytes = base.numeric_bytes,
-    };
-}
+/// strand's limits for a message of at most so many bytes, and for every value
+/// within it.
+pub const limitsFor = @import("Peer.zig").limitsFor;
 
 /// The methods of MCP's notifications.
 pub const notifications = struct {

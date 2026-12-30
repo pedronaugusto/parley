@@ -1,5 +1,6 @@
 //! Every test of parley, reached from here.
 test {
+    _ = @import("Peer_test.zig");
     _ = @import("wire_test.zig");
     _ = @import("server_test.zig");
     _ = @import("stdio_test.zig");

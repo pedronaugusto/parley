@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `parley.Peer`: one end of a JSON-RPC conversation in which both sides ask, over lines or a framing of the program's own, for a protocol that is not MCP. `Peer.ask` waits for an answer and `Peer.begin` does not; `Peer.Incoming` is a request of the other side's, answered from any task; `Peer.Options` says how a request is canceled and how the `jsonrpc` member is read and written.
 - `Server.addMethod`, `Server.addMethodFor`, `Server.addDynamicMethod` and `Server.removeMethod`: methods MCP does not have, typed as tools are, answered in either era. They may ask for input, and say how long an answer keeps (`MethodSpec.cache`).
 - `Server.addExtension`: an extension declared, with its settings, in either era. `types.Extension.isIdentifier` says whether a name is one; `Server.addExtension` refuses another as `InvalidSchema`.
 - `Server.Options.middleware`: steps around every request a server answers (`Server.Middleware`, the form a client's have).

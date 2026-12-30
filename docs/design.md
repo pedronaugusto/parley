@@ -138,6 +138,17 @@ every read of a value within it (strand's limits grow with it, so a raised
 limit is never undercut by a default inside it), and every answer written (one
 past it is answered as an internal error instead).
 
+**A conversation.** `Peer` is one end of a JSON-RPC conversation in which both sides ask and both answer: it knows
+nothing of MCP, and a program may put a protocol of its own on it. One task reads (`Peer.run`, or `Peer.take` for a
+framing of the caller's), and hands on one message at a time in the order it came, an answer to the request it is of
+among them; so what was told before an answer is heard before it. That task writes nothing: what it refuses is
+written by a task made for it, and by the reader only where the `Io` has none to give. Everything else is written by
+whoever sends it, whole, one message at a time; the rest of one whose task is canceled goes out before the next
+message, and the notice that its request is given up right after it. A request of the other side's is its own memory
+(`Peer.Incoming`), settled once from any task. What is too long to read is still told to the request it answers, or
+refused under its own id. At the end of the input what was read is handed on first, then every request still waiting
+is told, then the handler hears the end.
+
 **stdio.** One message a line. Each request is a task of its own: a long tool
 holds up nothing behind it, and `notifications/cancelled` cancels its task,
 after which nothing more is written for it. A message stopped partway, its

@@ -21,6 +21,7 @@ pub fn main(init: std.process.Init) !void {
     try ownMethod(io, gpa);
     try withSkills(io, gpa);
     try withViews(io, gpa);
+    try ownProtocol(io, gpa);
     try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
 }
 
@@ -189,6 +190,55 @@ fn ownMethod(io: Io, gpa: std.mem.Allocator) !void {
     const found = try joined.client.request(io, arena.allocator(), "com.example/nearest", .{ .latitude = 41.1, .longitude = -8.6 }, .{});
     std.debug.assert(std.mem.find(u8, found, "Porto") != null);
     std.debug.assert(counted.requests.load(.monotonic) == 1);
+}
+
+// --- README:peer ---
+/// One side of a protocol of the program's own over JSON-RPC, in which both
+/// sides ask.
+const Side = struct {
+    handler: parley.Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
+    status: parley.Peer.Ask = .{ .answeredFn = answered },
+    ready: bool = false,
+
+    /// The other side asks. One that takes long goes to a task, which answers
+    /// when it is done.
+    fn asked(_: *parley.Peer.Handler, io: Io, request: *parley.Peer.Incoming) parley.Peer.Handler.Error!void {
+        if (!std.mem.eql(u8, request.method, "version")) return request.refuse(io, .method_not_found, "no such method", null);
+        request.answer(io, .{ .version = "1.0.0" }) catch |err| switch (err) {
+            error.NotJson => {}, // it was refused, as an internal error
+            else => |e| return e,
+        };
+    }
+
+    fn told(_: *parley.Peer.Handler, _: Io, _: std.mem.Allocator, notification: parley.wire.Notification) parley.Peer.Handler.Error!void {
+        std.log.info("told of {s}", .{notification.method});
+    }
+
+    /// The answer to what this side asked.
+    fn answered(ask: *parley.Peer.Ask, _: Io, answer: parley.Peer.Answer) void {
+        const side: *Side = @alignCast(@fieldParentPtr("status", ask));
+        side.ready = answer == .result;
+    }
+};
+
+/// Talks over two streams, one message a line, until the other side ends its
+/// own. Meanwhile any task may ask and wait: `peer.ask`.
+fn talk(io: Io, gpa: std.mem.Allocator, in: *Io.Reader, out: *Io.Writer) !bool {
+    var side: Side = .{};
+    var peer: parley.Peer = .initLines(gpa, .causeless(out), .{});
+    defer peer.deinit(io);
+    try peer.begin(io, &side.status, "status", .{ .verbose = false });
+    try peer.run(io, .causeless(in), &side.handler);
+    return side.ready;
+}
+// --- README:peer ---
+
+fn ownProtocol(io: Io, gpa: std.mem.Allocator) !void {
+    var in: Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"version\"}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    std.debug.assert(try talk(io, gpa, &in, &out.writer));
+    std.debug.assert(std.mem.find(u8, out.written(), "{\"version\":\"1.0.0\"}") != null);
 }
 
 fn withSkills(io: Io, gpa: std.mem.Allocator) !void {

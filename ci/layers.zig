@@ -2,6 +2,12 @@
 const gantry = @import("gantry");
 
 pub const layers: []const gantry.rules.Layer = &.{
+    .{ .name = "a conversation's parts", .patterns = &.{
+        "src/peer/Writing.zig",
+        "src/peer/Lines.zig",
+        "src/peer/Asks.zig",
+    } },
+    .{ .name = "a conversation", .patterns = &.{"src/Peer.zig"} },
     .{ .name = "protocol", .patterns = &.{
         "src/revision.zig",
         "src/wire.zig",
@@ -105,6 +111,7 @@ pub const required = [_][]const u8{
     "src/process.zig",
     "src/oauth.zig",
     "src/validation.zig",
+    "src/Peer.zig",
     "src/wire.zig",
     "src/Server.zig",
     "src/tests.zig",

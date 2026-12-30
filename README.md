@@ -413,6 +413,54 @@ const outcome = try joined.client.callTool(io, arena.allocator(), "forecast", .{
 ```
 <!-- END GENERATED -->
 
+A protocol of a program's own over JSON-RPC, in which both sides ask, on the
+connection MCP's stdio is on:
+
+<!-- BEGIN GENERATED zig build docs -- peer -->
+```zig
+const parley = @import("parley");
+
+/// One side of a protocol of the program's own over JSON-RPC, in which both
+/// sides ask.
+const Side = struct {
+    handler: parley.Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
+    status: parley.Peer.Ask = .{ .answeredFn = answered },
+    ready: bool = false,
+
+    /// The other side asks. One that takes long goes to a task, which answers
+    /// when it is done.
+    fn asked(_: *parley.Peer.Handler, io: Io, request: *parley.Peer.Incoming) parley.Peer.Handler.Error!void {
+        if (!std.mem.eql(u8, request.method, "version")) return request.refuse(io, .method_not_found, "no such method", null);
+        request.answer(io, .{ .version = "1.0.0" }) catch |err| switch (err) {
+            error.NotJson => {}, // it was refused, as an internal error
+            else => |e| return e,
+        };
+    }
+
+    fn told(_: *parley.Peer.Handler, _: Io, _: std.mem.Allocator, notification: parley.wire.Notification) parley.Peer.Handler.Error!void {
+        std.log.info("told of {s}", .{notification.method});
+    }
+
+    /// The answer to what this side asked.
+    fn answered(ask: *parley.Peer.Ask, _: Io, answer: parley.Peer.Answer) void {
+        const side: *Side = @alignCast(@fieldParentPtr("status", ask));
+        side.ready = answer == .result;
+    }
+};
+
+/// Talks over two streams, one message a line, until the other side ends its
+/// own. Meanwhile any task may ask and wait: `peer.ask`.
+fn talk(io: Io, gpa: std.mem.Allocator, in: *Io.Reader, out: *Io.Writer) !bool {
+    var side: Side = .{};
+    var peer: parley.Peer = .initLines(gpa, .causeless(out), .{});
+    defer peer.deinit(io);
+    try peer.begin(io, &side.status, "status", .{ .verbose = false });
+    try peer.run(io, .causeless(in), &side.handler);
+    return side.ready;
+}
+```
+<!-- END GENERATED -->
+
 ## Design
 
 How parley serves each revision, its transports, the client, limits and authorization, and why:

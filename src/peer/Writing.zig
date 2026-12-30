@@ -1,0 +1,200 @@
+//! The messages one side writes, whole and one at a time: whose turn it is,
+//! where they go, and the rest of one whose writer was stopped partway.
+//!
+//! A task takes the turn (`take`), finishes what the one before left
+//! (`finish`), writes its own message, and gives the turn back (`give`).
+const Writing = @This();
+
+const std = @import("std");
+const aegis = @import("aegis");
+
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const WriteEnd = aegis.io.WriteEnd;
+
+/// Where a conversation's messages go, one whole message at a time: a line
+/// each (`Lines`), or whatever frames them (an event each, on HTTP+SSE). A
+/// writer embeds one and finds itself from it by `@fieldParentPtr`.
+pub const Out = struct {
+    /// Where the next message is written, and why a write there failed.
+    beginFn: *const fn (o: *Out) Error!WriteEnd,
+    /// The message written to `beginFn`'s end is whole: framed, and
+    /// flushed.
+    endFn: *const fn (o: *Out) Error!void,
+    /// Keeps a quiet stream open (a comment, on HTTP+SSE); null where
+    /// nothing needs it.
+    keepAliveFn: ?*const fn (o: *Out) Error!void = null,
+    /// Whether a message whose writing task was canceled partway can be
+    /// written on by another. Where it cannot (an HTTP response takes
+    /// nothing after such a write), a request its client cancels is stopped
+    /// once the message it is writing is whole.
+    resumes: bool = true,
+
+    /// `Canceled`: the writing task was. `WriteFailed`: the stream broke.
+    pub const Error = error{ WriteFailed, Canceled };
+
+    /// Each message a line on `end`, flushed.
+    pub const Lines = struct {
+        end: WriteEnd,
+        out: Out = .{ .beginFn = lineBegin, .endFn = lineEnd },
+        /// Private: the message's line break is written, and not flushed:
+        /// a `lineEnd` made again only flushes.
+        broken: bool = false,
+
+        fn lineBegin(o: *Out) Error!WriteEnd {
+            const l: *Lines = @alignCast(@fieldParentPtr("out", o));
+            return l.end;
+        }
+
+        fn lineEnd(o: *Out) Error!void {
+            const l: *Lines = @alignCast(@fieldParentPtr("out", o));
+            if (!l.broken) l.end.writer().writeByte('\n') catch |err| return l.end.settle(err);
+            l.broken = true;
+            l.end.writer().flush() catch |err| return l.end.settle(err);
+            l.broken = false;
+        }
+    };
+};
+
+/// Where the messages go: an `Out` of someone else's, or lines of this
+/// one's own, which move with it until the first is written.
+pub const To = union(enum) { out: *Out, lines: Out.Lines };
+
+to: To,
+/// The turn to write: one task at a time.
+turn: Io.Semaphore = .{ .permits = 1 },
+/// Set by `stop`: no message is begun after.
+ended: aegis.Signal(void) = .{},
+/// Where the message stopped partway goes on.
+cut: ?WriteEnd = null,
+/// What is still to be written of it, `sent` bytes of it already.
+rest: std.ArrayList(u8) = .empty,
+sent: usize = 0,
+/// The message to write once it is whole.
+after: std.ArrayList(u8) = .empty,
+/// The rest could not be kept: nothing can be written after it.
+torn: bool = false,
+
+pub fn deinit(w: *Writing, gpa: Allocator) void {
+    w.rest.deinit(gpa);
+    w.after.deinit(gpa);
+}
+
+/// Waits for the turn to write. `Closed`: `stop` came first.
+pub fn take(w: *Writing, io: Io) error{ Closed, Canceled }!void {
+    try w.turn.wait(io);
+    if (w.ended.get() == null) return;
+    w.turn.post(io);
+    return error.Closed;
+}
+
+pub fn give(w: *Writing, io: Io) void {
+    w.turn.post(io);
+}
+
+/// Begins no message any more, and waits for the one being written,
+/// `timeout` at most. False: it still is. Not a cancelation point.
+pub fn stop(w: *Writing, io: Io, timeout: Io.Timeout) bool {
+    // Stopped twice, it waits twice.
+    _ = w.ended.set(io, {});
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    w.turn.waitTimeout(io, aegis.units.clampTimeout(timeout)) catch return false;
+    w.turn.post(io);
+    return true;
+}
+
+fn out(w: *Writing) *Out {
+    return switch (w.to) {
+        .out => |o| o,
+        .lines => |*l| &l.out,
+    };
+}
+
+// What follows is for the task that has the turn.
+
+/// Writes what is left of a message stopped partway, and what follows it: the
+/// stream is between two messages then.
+pub fn finish(w: *Writing, gpa: Allocator) Out.Error!void {
+    if (w.torn) return error.WriteFailed;
+    if (w.cut) |end| {
+        try put(end, w.rest.items, &w.sent);
+        const o = w.out();
+        try o.endFn(o);
+        w.cut = null;
+        w.rest.clearAndFree(gpa);
+        w.sent = 0;
+    }
+    if (w.after.items.len == 0) return;
+    var after = w.after;
+    defer after.deinit(gpa);
+    w.after = .empty;
+    return w.write(gpa, after.items, "");
+}
+
+/// Whether the stream is between two messages: nothing of the one written
+/// last is still to be written.
+pub fn whole(w: *const Writing) bool {
+    return w.cut == null and !w.torn;
+}
+
+/// Writes `message`, whole. Where it is stopped partway, its rest is kept for
+/// `finish`, and `after` is written once it is out.
+pub fn write(w: *Writing, gpa: Allocator, message: []const u8, after: []const u8) Out.Error!void {
+    const o = w.out();
+    const end = try o.beginFn(o);
+    var sent: usize = 0;
+    put(end, message, &sent) catch |err| {
+        w.keep(gpa, end, message[sent..], after);
+        return err;
+    };
+    o.endFn(o) catch |err| {
+        w.keep(gpa, end, "", after);
+        return err;
+    };
+}
+
+/// Writes the message `what.write(w, id)` writes, straight to the stream: no
+/// copy of it is made. What is stopped partway cannot be finished, and nothing
+/// is written after it.
+pub fn stream(w: *Writing, gpa: Allocator, what: anytype, id: anytype) Out.Error!void {
+    const o = w.out();
+    const end = try o.beginFn(o);
+    what.write(end.writer(), id) catch |err| {
+        w.torn = true;
+        return end.settle(err);
+    };
+    o.endFn(o) catch |err| {
+        w.keep(gpa, end, "", "");
+        return err;
+    };
+}
+
+/// Whether `keepAlive` has anything to write.
+pub fn keepsAlive(w: *Writing) bool {
+    return w.out().keepAliveFn != null;
+}
+
+pub fn keepAlive(w: *Writing) Out.Error!void {
+    const o = w.out();
+    const keepAliveFn = o.keepAliveFn orelse return;
+    return keepAliveFn(o);
+}
+
+/// Writes `bytes` from `sent` on, which counts what `end` has taken,
+/// whatever is returned.
+fn put(end: WriteEnd, bytes: []const u8, sent: *usize) Out.Error!void {
+    while (sent.* < bytes.len) sent.* += end.writer().write(bytes[sent.*..]) catch |err| return end.settle(err);
+}
+
+/// Keeps the rest of the message stopped partway, and what follows it.
+fn keep(w: *Writing, gpa: Allocator, end: WriteEnd, rest: []const u8, after: []const u8) void {
+    w.rest.appendSlice(gpa, rest) catch {
+        w.torn = true;
+        return;
+    };
+    w.cut = end;
+    // Kept whole, or not at all: only the notice that its request is given up
+    // follows one, and the request ends without it.
+    w.after.appendSlice(gpa, after) catch w.after.clearAndFree(gpa);
+}

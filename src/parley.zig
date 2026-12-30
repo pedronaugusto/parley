@@ -4,8 +4,12 @@
 //!   reply, whatever carries it.
 //! - `stdio`: a server over a process's standard streams (or any byte
 //!   stream), one message a line.
+//! - `Peer`: one end of a JSON-RPC conversation in which both sides ask, for
+//!   a protocol of a program's own; MCP's stdio is on it.
 //! - `wire`: JSON-RPC 2.0 as MCP speaks it, read and written without I/O.
 //! - `types`: MCP's data.
+/// One end of a JSON-RPC 2.0 conversation in which both sides ask and answer.
+pub const Peer = @import("Peer.zig");
 pub const wire = @import("wire.zig");
 pub const types = @import("types.zig");
 pub const Revision = @import("revision.zig").Revision;
