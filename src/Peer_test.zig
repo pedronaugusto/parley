@@ -782,6 +782,121 @@ test "a reading canceled ends Canceled, and the requests it would have answered 
     try testing.expectEqualStrings("closed end ", desk.ear.log.written());
 }
 
+test "an answer that goes out by itself waits for no turn, and is written before the next message" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{ .cancel = answered });
+    defer desk.close(io);
+    for ([_][]const u8{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\"}", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"m\"}" }) |message| try take(&desk.peer, io, &desk.ear, message);
+    {
+        // The turn to write is another's: neither waits for it.
+        try desk.peer.writing.take(io);
+        defer desk.peer.writing.give(io);
+        try desk.ear.requests.items[0].answerLater(io, .{ .done = true });
+        try expect.failure(error.NotJson, desk.ear.requests.items[1].answerLater(io, .{ .path = @as([]const u8, "\xff") }));
+    }
+    try desk.peer.notify(io, "next", null);
+    try desk.expectWritten(io,
+        \\{"jsonrpc":"2.0","id":1,"result":{"done":true}}
+        \\{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"the answer is not JSON"}}
+        \\{"jsonrpc":"2.0","method":"next"}
+        \\
+    );
+}
+
+test "a request the other side does not take in time is over, and one it takes is waited for" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{ .cancel = answered });
+    defer desk.close(io);
+    const short: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } };
+    var late: Noted = .{ .ear = &desk.ear };
+    {
+        try desk.peer.writing.take(io);
+        defer desk.peer.writing.give(io);
+        try expect.failure(error.TimedOut, desk.peer.beginWithin(io, &late.ask, "late", null, short));
+        try expect.failure(error.TimedOut, desk.peer.notifyWithin(io, "late", null, short));
+    }
+    var quick: Noted = .{ .ear = &desk.ear };
+    try desk.peer.beginWithin(io, &quick.ask, "quick", .{}, soon);
+    // What nothing of was sent leaves nothing behind.
+    try desk.expectWritten(io, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"quick\",\"params\":{}}\n");
+    try take(&desk.peer, io, &desk.ear, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":1}");
+    try take(&desk.peer, io, &desk.ear, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":2}");
+    try testing.expectEqualStrings("2 ", desk.ear.log.written());
+}
+
+/// Hears lines that are no messages, and enough of them at the second.
+const Patience = struct {
+    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed },
+    log: Io.Writer.Allocating = .init(testing.allocator),
+    left: u32 = 2,
+
+    fn asked(_: *Peer.Handler, io: Io, request: *Peer.Incoming) Peer.Handler.Error!void {
+        request.drop(io);
+    }
+    fn told(_: *Peer.Handler, _: Io, _: std.mem.Allocator, _: jsonrpc.Notification) Peer.Handler.Error!void {}
+    fn strayed(h: *Peer.Handler, _: Io, line: ?[]const u8) Peer.Handler.Error!void {
+        const p: *Patience = @alignCast(@fieldParentPtr("handler", h));
+        p.log.writer.print("{s}|", .{line orelse "too long"}) catch return error.OutOfMemory;
+        p.left -= 1;
+        if (p.left == 0) return error.Ended;
+    }
+};
+
+test "a line that is no message is told to a handler that hears them, which may have heard enough" {
+    const io = testing.io;
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var peer: Peer = .initLines(testing.allocator, .causeless(&out.writer), .{ .stray = .passed_over, .message = .literal("64B") });
+    defer peer.deinit(io);
+    const unread: [80]u8 = @splat('x');
+    var in: Io.Reader = .fixed("starting up\n" ++ unread ++ "\nnever read\n");
+    var patience: Patience = .{};
+    defer patience.log.deinit();
+    try peer.run(io, .causeless(&in), &patience.handler);
+    try testing.expectEqualStrings("starting up|too long|", patience.log.written());
+    try testing.expectEqualStrings("", out.written());
+    // Nothing is taken after it.
+    try expect.failure(error.Ended, peer.take(io, try testing.allocator.dupe(u8, "more"), &patience.handler));
+}
+
+/// Writes down an answer where it is read.
+const Overhears = struct {
+    heard: Peer.Heard = .{ .heardFn = came },
+    ear: *Ear,
+
+    fn came(h: *Peer.Heard, _: Io, answer: Peer.Answer) void {
+        const o: *Overhears = @alignCast(@fieldParentPtr("heard", h));
+        o.ear.note(if (answer == .result) answer.result else "nothing");
+    }
+};
+
+fn askOverheard(peer: *Peer, io: Io, heard: *Peer.Heard) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const reply = try peer.ask(io, arena.allocator(), "m", null, .{ .heard = heard });
+    try testing.expectEqualStrings("[1]", reply.result);
+}
+
+test "an answer that is waited for can be heard where it is read, in its order" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{});
+    defer desk.close(io);
+    var overhears: Overhears = .{ .ear = &desk.ear };
+    var asking = try io.concurrent(askOverheard, .{ &desk.peer, io, &overhears.heard });
+    defer if (asking.cancel(io)) |_| {} else |_| {};
+    while (desk.peer.asks.count(io) == 0) try io.sleep(.fromMilliseconds(1), .awake);
+    for ([_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"method\":\"one\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[1]}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"two\"}",
+    }) |message| try take(&desk.peer, io, &desk.ear, message);
+    try asking.await(io);
+    try testing.expectEqualStrings("one [1] two ", desk.ear.log.written());
+}
+
 const examples = [_][]const u8{
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":{\"a\":[1,2]}}",
     "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"m\"}",

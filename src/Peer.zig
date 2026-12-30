@@ -72,7 +72,7 @@ pub const Stray = enum {
     /// It is refused under the id null.
     refused,
     /// It is passed over: a program's own output among its messages, which it
-    /// is not told of.
+    /// is not told of. `Handler.strayFn` is.
     passed_over,
 };
 
@@ -107,15 +107,21 @@ pub const Handler = struct {
     /// it lets `run` go on with the next message. Null: `run` ends with
     /// `OutOfMemory`.
     lostFn: ?*const fn (h: *Handler, io: Io) Error!void = null,
+    /// A line passed over (`Stray.passed_over`), valid during the call; null
+    /// for one longer than is read, whose bytes are gone.
+    strayFn: ?*const fn (h: *Handler, io: Io, line: ?[]const u8) Error!void = null,
     /// Nothing more comes, and the peer's asks are answered already.
     endedFn: ?*const fn (h: *Handler, io: Io) void = null,
 
-    pub const Error = error{ WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable };
+    /// `Ended`: it hears nothing more. `run` ends then as at the input's end,
+    /// and `take` takes no other message.
+    pub const Error = error{ WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable, Ended };
 };
 
 pub const RunError = error{ ReadFailed, WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable };
-/// `Ended`: nothing is taken any more (`stopTaking`, or the end of `run`).
-pub const TakeError = RunError || error{Ended};
+/// `Ended`: nothing is taken any more (`stopTaking`, the end of `run`, or the
+/// handler said so).
+pub const TakeError = Handler.Error || error{ReadFailed};
 /// `Closed`: the conversation is over, `stopSending` came first, or what is
 /// written to broke. `Canceled`: the task sending was.
 pub const SendError = error{ Closed, Canceled, OutOfMemory };
@@ -296,7 +302,10 @@ fn readAll(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!v
         error.Ended => return,
         error.OutOfMemory => {
             const lost = handler.lostFn orelse return error.OutOfMemory;
-            try lost(handler, io);
+            lost(handler, io) catch |told| switch (told) {
+                error.Ended => return,
+                else => |e| return e,
+            };
         },
         else => |e| return e,
     };
@@ -347,7 +356,10 @@ fn handOn(p: *Peer, io: Io, line: Line, handler: *Handler) TakeError!void {
         line.free(p.gpa);
         return error.Ended;
     }
-    return p.dispatch(io, line, handler);
+    return p.dispatch(io, line, handler) catch |err| {
+        if (err == error.Ended) held.value().* = .ended;
+        return err;
+    };
 }
 
 fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void {
@@ -368,7 +380,15 @@ fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void 
         error.Malformed, error.Invalid => {
             // An id of one of this side's own requests names none of theirs.
             const id = if (fault.id) |id| (if (p.asks.awaits(io, id)) null else id) else null;
-            return p.turnAway(io, arena, line, id, fault.code, fault.reason);
+            if (id == null and p.options.stray == .passed_over) {
+                defer {
+                    arena.deinit();
+                    line.free(p.gpa);
+                }
+                const stray = handler.strayFn orelse return;
+                return stray(handler, io, line.text);
+            }
+            return p.refuseLater(io, try p.hold(arena, line, id), fault.code, fault.reason);
         },
     };
     if (message == .request) {
@@ -426,7 +446,12 @@ fn passLong(p: *Peer, io: Io, long: *const Lines.TooLong, handler: *Handler) Han
             id = null;
         };
     }
-    return p.turnAway(io, arena, .{ .text = "" }, id, .invalid_request, p.options.says.too_long);
+    if (id == null and p.options.stray == .passed_over) {
+        arena.deinit();
+        const stray = handler.strayFn orelse return;
+        return stray(handler, io, null);
+    }
+    return p.refuseLater(io, try p.hold(arena, .{ .text = "" }, id), .invalid_request, p.options.says.too_long);
 }
 
 fn longId(p: *const Peer, arena: Allocator, long: *const Lines.TooLong) Allocator.Error!?jsonrpc.Id {
@@ -437,17 +462,6 @@ fn longId(p: *const Peer, arena: Allocator, long: *const Lines.TooLong) Allocato
         // An id no request has.
         error.Invalid => null,
     };
-}
-
-/// Refuses what `line` holds, under `id`, whose text lies in the line or on
-/// the arena: both are freed once it is written.
-fn turnAway(p: *Peer, io: Io, arena: std.heap.ArenaAllocator, line: Line, id: ?jsonrpc.Id, code: jsonrpc.Code, why: []const u8) Handler.Error!void {
-    if (id == null and p.options.stray == .passed_over) {
-        line.free(p.gpa);
-        arena.deinit();
-        return;
-    }
-    return p.refuseLater(io, try p.hold(arena, line, id), code, why);
 }
 
 /// Refuses a message as the peer refuses one itself, which holds up no
@@ -583,6 +597,27 @@ pub const Incoming = struct {
         defer q.settled(io);
         defer p.writing.give(io);
         p.writing.stream(p.gpa, what, q.id) catch |err| return failed(p.gone(io, err));
+    }
+
+    /// `answer` that goes out by itself, as `refuse` does: it may be called
+    /// where the other side is read, and does not wait for a side that reads
+    /// slowly, unless many are unwritten. `Canceled`: this task was, and the
+    /// answer goes out all the same. `NotJson`, `OutOfMemory`: it is refused as
+    /// an internal error instead.
+    pub fn answerLater(q: *Incoming, io: Io, result: anytype) (SettleError || ValueError)!void {
+        if (q.unanswered()) return q.drop(io);
+        const p = q.peer;
+        q.leave(io);
+        var out: Writer.Allocating = .init(q.arena.allocator());
+        p.writeResult(&out.writer, q.id, result) catch |err| {
+            try p.refuseLater(io, q, .internal_error, switch (err) {
+                error.OutOfMemory => "out of memory",
+                error.NotJson => "the answer is not JSON",
+            });
+            return err;
+        };
+        q.text = out.written();
+        return p.refuseLater(io, q, .internal_error, "");
     }
 
     /// Answers with a failure; `data` is JSON. It goes out by itself, so it
@@ -910,6 +945,14 @@ pub fn notify(p: *Peer, io: Io, method: []const u8, params: anytype) (SendError 
     return p.send(io, out.written());
 }
 
+/// `notify` with `sendWithin`'s limit.
+pub fn notifyWithin(p: *Peer, io: Io, method: []const u8, params: anytype, timeout: Io.Timeout) (SendError || ValueError || error{ TimedOut, ConcurrencyUnavailable })!void {
+    var out: Writer.Allocating = .init(p.gpa);
+    defer out.deinit();
+    try p.writeCall(&out, null, method, params);
+    return p.sendWithin(io, out.written(), timeout);
+}
+
 /// Keeps a quiet stream open, where `Out` has a way to.
 pub fn keepAlive(p: *Peer, io: Io) SendError!void {
     if (!p.writing.keepsAlive()) return;
@@ -955,6 +998,40 @@ pub fn beginWritten(p: *Peer, io: Io, a: *Ask, message: []const u8) SendError!vo
     };
 }
 
+/// `begin` on a task of its own, given up on after `timeout`: the ask is over
+/// then. Of a request the other side was sent part of, the rest goes before the
+/// next message, and the notice that it is given up after it.
+pub fn beginWithin(p: *Peer, io: Io, a: *Ask, method: []const u8, params: anytype, timeout: Io.Timeout) (SendError || ValueError || error{ TimedOut, ConcurrencyUnavailable })!void {
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
+    const id = a.id orelse p.asks.number(io);
+    a.id = id;
+    var out: Writer.Allocating = .init(p.gpa);
+    defer out.deinit();
+    try p.writeCall(&out, id, method, params);
+    var begun: aegis.Signal(void) = .{};
+    var beginning = try io.concurrent(beginAndTell, .{ p, io, a, out.written(), &begun });
+    _ = begun.waitTimeout(io, deadline) catch |err| {
+        beginning.cancel(io) catch |failed| return switch (failed) {
+            error.Closed => error.Closed,
+            error.OutOfMemory => error.OutOfMemory,
+            // This cancel's, which is told as what brought it about.
+            error.Canceled => switch (err) {
+                error.Canceled => error.Canceled,
+                error.Timeout => error.TimedOut,
+            },
+        };
+        // It went out whole meanwhile, and is waited for.
+        if (err == error.Canceled) io.recancel();
+        return;
+    };
+    return beginning.await(io);
+}
+
+fn beginAndTell(p: *Peer, io: Io, a: *Ask, message: []const u8, begun: *aegis.Signal(void)) SendError!void {
+    defer aegis.assert.invariant(begun.set(io, {}), "one task begins the ask");
+    return p.beginWritten(io, a, message);
+}
+
 /// Waits for `a` no more: once this returns `answeredFn` is not called, and
 /// the other side is told, which waits a second at most. Nothing, for one
 /// answered already.
@@ -978,6 +1055,16 @@ pub const Wait = struct {
     id: ?jsonrpc.Id = null,
     /// How long it may take, its sending included; null: as long as it does.
     timeout: ?Io.Duration = null,
+    /// Who hears the answer where it is read, before the task that waits does.
+    heard: ?*Heard = null,
+};
+
+/// What `Wait.heard` holds: the caller embeds it, finds itself from it by
+/// `@fieldParentPtr`, and keeps it until `ask` returns.
+pub const Heard = struct {
+    /// Called once at most, as `Ask.answeredFn` is: in the order of what is
+    /// read, short, and under the asks' lock. Not after `ask` has returned.
+    heardFn: *const fn (h: *Heard, io: Io, answer: Answer) void,
 };
 
 pub const Reply = union(enum) {
@@ -997,7 +1084,7 @@ pub fn ask(p: *Peer, io: Io, arena: Allocator, method: []const u8, params: anyty
     var out: Writer.Allocating = .init(p.gpa);
     defer out.deinit();
     try p.writeCall(&out, id, method, params);
-    var asked: Asked = .{ .arena = .init(p.gpa), .ask = .{ .id = id, .answeredFn = Asked.answered } };
+    var asked: Asked = .{ .arena = .init(p.gpa), .ask = .{ .id = id, .answeredFn = Asked.answered }, .heard = wait.heard };
     defer asked.arena.deinit();
     // Whoever answers holds the table's lock until it is done with this.
     defer _ = p.asks.remove(io, &asked.ask);
@@ -1029,10 +1116,12 @@ const Asked = struct {
     /// What its answer is kept on: written by the task that answers, before
     /// `got` is set.
     arena: std.heap.ArenaAllocator,
+    heard: ?*Heard,
     got: aegis.Signal(Answer) = .{},
 
     fn answered(a: *Ask, io: Io, answer: Answer) void {
         const asked: *Asked = @alignCast(@fieldParentPtr("ask", a));
+        if (asked.heard) |h| h.heardFn(h, io, answer);
         const kept = copy(asked.arena.allocator(), answer) catch .out_of_memory;
         aegis.assert.invariant(asked.got.set(io, kept), "an ask is answered once");
     }
