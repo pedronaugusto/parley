@@ -29,4 +29,5 @@ test {
     _ = @import("acp/v1_test.zig");
     _ = @import("acp/v1_schema_test.zig");
     _ = @import("acp/property_test.zig");
+    _ = @import("acp/queue_test.zig");
 }

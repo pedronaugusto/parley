@@ -51,6 +51,8 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/acp/show.zig",
     } },
     .{ .name = "ACP's versions", .patterns = &.{"src/acp/v1.zig"} },
+    .{ .name = "what an agent said", .patterns = &.{"src/acp/Queue.zig"} },
+    .{ .name = "a conversation with an agent", .patterns = &.{"src/acp/Link.zig"} },
     .{ .name = "ACP", .patterns = &.{"src/acp.zig"} },
     .{ .name = "public", .patterns = &.{"src/parley.zig"} },
     .{ .name = "HTTP headers", .patterns = &.{"src/http/headers.zig"} },
