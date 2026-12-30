@@ -492,6 +492,30 @@ test "a client that opens URLs says so, answers them, and refuses the forms it d
     try testing.expect(std.mem.find(u8, form.message, "\"code\":-32602") != null);
 }
 
+/// Accepts a form and fills nothing in.
+const Accepting = struct {
+    handlers: Client.Handlers = .{ .elicit = accept },
+
+    fn accept(_: *Client.Handlers, _: Io, _: std.mem.Allocator, _: []const u8) Client.HandlerError!parley.types.ElicitResult {
+        return .{ .action = .accept };
+    }
+};
+
+test "a form accepted with nothing filled in is answered with its defaults" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var accepting: Accepting = .{};
+    var s: Scripted = .{ .answer = empty };
+    var options = optionsFor(.modern);
+    options.handlers = &accepting.handlers;
+    var client = scripted(&s, options);
+    defer client.deinit();
+    const answer = try client.serveRequest(io, a, .{ .id = .{ .integer = 7 }, .method = "elicitation/create", .params = "{\"message\":\"Name?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"default\":\"Ada\"},\"age\":{\"type\":\"integer\"}}}}" });
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"action\":\"accept\",\"content\":{\"name\":\"Ada\"}}}", answer.message);
+}
+
 /// Counts the calls, and answers those of a tool of its own.
 const Step = struct {
     step: Client.Middleware.Step = .{ .stepFn = around },

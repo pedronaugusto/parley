@@ -815,7 +815,13 @@ pub fn serveRequest(c: *Client, io: Io, arena: Allocator, from: wire.Request) Se
             const by_url = asksForUrl(arena, c.jsonLimits(), params) catch |err| break :blk err;
             const f = (if (by_url) h.elicit_url else h.elicit) orelse break :blk error.NotDeclared;
             var answer = f(h, io, arena, params) catch |err| break :blk err;
-            if (answer.action == .accept and !by_url) answer.content = .{ .bytes = withDefaults(arena, c.jsonLimits(), params, if (answer.content) |r| r.bytes else "{}") catch |err| break :blk err };
+            if (answer.action == .accept and !by_url) {
+                // Worked out before `content` is assigned: a literal is built
+                // in its target, which would read as set already.
+                const given = if (answer.content) |content| content.bytes else "{}";
+                const filled = withDefaults(arena, c.jsonLimits(), params, given) catch |err| break :blk err;
+                answer.content = .{ .bytes = filled };
+            }
             break :blk encode(arena, c.jsonLimits(), answer);
         }
         if (std.mem.eql(u8, from.method, "sampling/createMessage")) {
