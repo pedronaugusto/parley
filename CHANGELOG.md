@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- Private fields of `stdio.Channel` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting` and `stdio.Channel.asked`. New, each set by `stdio.Channel.init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client` and `stdio.Channel.output`. Migration: none, for a program that makes its channel with `stdio.Channel.init`.
+- `stdio.Out` is `Peer.Out`, its members as they were: `Peer.Out.beginFn`, `Peer.Out.endFn`, `Peer.Out.keepAliveFn`, `Peer.Out.resumes`, `Peer.Out.Error` and `Peer.Out.Lines` for `stdio.Out.beginFn`, `stdio.Out.endFn`, `stdio.Out.keepAliveFn`, `stdio.Out.resumes`, `stdio.Out.Error` and `stdio.Out.Lines`. `stdio.Connection.init` takes one. Migration: write `parley.Peer.Out` for `parley.stdio.Out`.
+- `stdio.Outgoing` is gone, with its fields `stdio.Outgoing.cut`, `stdio.Outgoing.rest`, `stdio.Outgoing.sent`, `stdio.Outgoing.after` and `stdio.Outgoing.torn`. Nothing outside parley could write with one. Migration: a program that writes messages of its own over an `Out` makes a `Peer` on it, and calls `Peer.send`.
+- Private fields of `stdio.Channel` and `stdio.Connection` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting`, `stdio.Channel.asked`, `stdio.Connection.out`, `stdio.Connection.taking` and `stdio.Connection.jobs`. New, each set by `init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client`, `stdio.Channel.output`, `stdio.Connection.peer`, `stdio.Connection.handler` and `stdio.Connection.streams`. Migration: none, for a program that makes them with `stdio.Channel.init` and `stdio.Connection.init`.
+- `compat.Session.next_id`, a private field, is gone: the server's requests waiting for their answers are in the new `compat.Session.asks`, a `Peer.Asks`. Migration: none, for a program that makes its session with `compat.Session.init`.
+
+### Added
+
+- `parley.Peer`: one end of a JSON-RPC conversation in which both sides ask, over lines or a framing of the program's own, for a protocol that is not MCP. `Peer.ask` waits for an answer and `Peer.begin` does not; `Peer.Incoming` is a request of the other side's, answered from any task; `Peer.Options` says how a request is canceled and how the `jsonrpc` member is read and written.
+- `stdio.Options.last_writes` and `Peer.Options.last_writes`, 30 seconds: once the input has ended, how long the other side has to take a message being written, twice that at most. `stdio.serve` waited without end on a client that closed its input and read nothing; it now drops what is not written and returns. Requests still answered take as long as they do. `Peer.finish` is that wait, for a program with tasks of its own that answer.
+- `parley.acp.types`: the data of the Agent Client Protocol (ACP), one shape over its versions 1 and 2. A word, a type of content or a kind of update nobody named yet is kept as it came; `types.Skipped` names what a reading passed over where the protocol says to do without it; `types.Patch` tells a field left out, null and given apart; servers, variables and ways to sign in print as their names, never with what may be a credential.
+- `parley.acp.show`: an agent's text for a person's screen, with controls, bidirectional and zero-width characters, tags and bytes that are not UTF-8 spelled out; `show.hides` says whether there are any, and `show.host` which host a URL goes to.
+- `types.contentsBytes`: what `types.ResourceContents.bytes` gives, of a text or a blob alone.
+
+### Changed
+
+- `http.SseEndpoint` answers a POST with 404 once its session's stream is known to be broken, whatever the POST carries; it was so only for a message whose own refusal could not be written. 202 says the session took the message, and that what it refused of it is written on the stream.
+- A server over stdio or HTTP+SSE goes on reading while a refusal it made waits for a client that does not read: refusals go out on a task of their own, in the order they were made, each before any answer written after it.
+- `stdio.Channel` answers a request of the server's that is longer than the client reads, or that is no valid request, with a refusal under its id; it was passed over, and the server waited. One the server cancels before it is answered is not answered.
+
+### Fixed
+
+- A request over stdio whose answer is longer than `Client.Limits.message` ends at once with `error.Protocol`, and the log says why. The answer was passed over, and the request waited for its timeout.
+
 ## [0.13.0] - 2026-12-30
 
 ### Breaking
@@ -20,16 +46,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `compat.canceledRequest` is gone. Migration: `notice.canceled(arena, params, limits)`, which takes the limits last.
 - Fields a program does not set changed too. New, set by `Client.init`: `Client.cache`, `Client.discovery`, `Client.hub` and `Client.watching`. New with a default: `Client.Exchange.progress`, `Client.Exchange.subscription`, `Client.Exchange.reported`, `Client.hearing`, `Call.variables`, `registry.Resource.hidden`. `Server.lists` holds the methods and extensions too; `Server.hub` and `compat.Session.listener` have a listener without an id, whose changes are taken together; `stdio.Channel.waiting` holds the exchange of each request that waits. Migration: none, for a program that leaves them alone. A listener is private: `Listener.take` takes at once what `Listener.takeLists` and `Listener.takeChanged` took apart, and `Listener.id` is its stream's to keep. A literal of `Client` names `Client.cache` too. Migration: `Client.init` makes one.
 - Pins uplink 0.16.0 and clearance 0.9.0: `parley.http` takes the `uplink.Client` and gives the `uplink.server.Handler` of that version, and `parley.oauth` takes what is clearance's. Migration: a program that names uplink or clearance itself moves its own pins to those versions with this one; what changes in them is in their own changelogs.
-- Private fields of `stdio.Channel` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting` and `stdio.Channel.asked`. New, each set by `stdio.Channel.init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client` and `stdio.Channel.output`. Migration: none, for a program that makes its channel with `stdio.Channel.init`.
-- `stdio.Out` is `Peer.Out`, its members as they were: `Peer.Out.beginFn`, `Peer.Out.endFn`, `Peer.Out.keepAliveFn`, `Peer.Out.resumes`, `Peer.Out.Error` and `Peer.Out.Lines` for `stdio.Out.beginFn`, `stdio.Out.endFn`, `stdio.Out.keepAliveFn`, `stdio.Out.resumes`, `stdio.Out.Error` and `stdio.Out.Lines`. `stdio.Connection.init` takes one. Migration: write `parley.Peer.Out` for `parley.stdio.Out`.
-- `stdio.Outgoing` is gone, with its fields `stdio.Outgoing.cut`, `stdio.Outgoing.rest`, `stdio.Outgoing.sent`, `stdio.Outgoing.after` and `stdio.Outgoing.torn`. Nothing outside parley could write with one. Migration: a program that writes messages of its own over an `Out` makes a `Peer` on it, and calls `Peer.send`.
-- Private fields of `stdio.Channel` and `stdio.Connection` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting`, `stdio.Channel.asked`, `stdio.Connection.out`, `stdio.Connection.taking` and `stdio.Connection.jobs`. New, each set by `init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client`, `stdio.Channel.output`, `stdio.Connection.peer`, `stdio.Connection.handler` and `stdio.Connection.streams`. Migration: none, for a program that makes them with `stdio.Channel.init` and `stdio.Connection.init`.
-- `compat.Session.next_id`, a private field, is gone: the server's requests waiting for their answers are in the new `compat.Session.asks`, a `Peer.Asks`. Migration: none, for a program that makes its session with `compat.Session.init`.
 
 ### Added
 
-- `parley.Peer`: one end of a JSON-RPC conversation in which both sides ask, over lines or a framing of the program's own, for a protocol that is not MCP. `Peer.ask` waits for an answer and `Peer.begin` does not; `Peer.Incoming` is a request of the other side's, answered from any task; `Peer.Options` says how a request is canceled and how the `jsonrpc` member is read and written.
-- `stdio.Options.last_writes` and `Peer.Options.last_writes`, 30 seconds: once the input has ended, how long the other side has to take a message being written, twice that at most. `stdio.serve` waited without end on a client that closed its input and read nothing; it now drops what is not written and returns. Requests still answered take as long as they do. `Peer.finish` is that wait, for a program with tasks of its own that answer.
 - `Server.addMethod`, `Server.addMethodFor`, `Server.addDynamicMethod` and `Server.removeMethod`: methods MCP does not have, typed as tools are, answered in either era. They may ask for input, and say how long an answer keeps (`MethodSpec.cache`).
 - `Server.addExtension`: an extension declared, with its settings, in either era. `types.Extension.isIdentifier` says whether a name is one; `Server.addExtension` refuses another as `InvalidSchema`.
 - `Server.Options.middleware`: steps around every request a server answers (`Server.Middleware`, the form a client's have).
@@ -55,17 +74,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Call.variable(name)`: what an expression of a resource template stands for in the URI being read. `parley.template` matches a URI and gives its variables without a server.
 - `Loopback`: a client joined in memory to a server the program holds, over stdio's own two ends.
 - `notice`: a server's notifications, read; `wire.notifications` names their methods, and `meta.reserved` and `meta.subjectOf` what the protocol means by a request's `_meta` keys and by its params.
-- `parley.acp.types`: the data of the Agent Client Protocol (ACP), one shape over its versions 1 and 2. A word, a type of content or a kind of update nobody named yet is kept as it came; `types.Skipped` names what a reading passed over where the protocol says to do without it; `types.Patch` tells a field left out, null and given apart; servers, variables and ways to sign in print as their names, never with what may be a credential.
-- `parley.acp.show`: an agent's text for a person's screen, with controls, bidirectional and zero-width characters, tags and bytes that are not UTF-8 spelled out; `show.hides` says whether there are any, and `show.host` which host a URL goes to.
-- `types.contentsBytes`: what `types.ResourceContents.bytes` gives, of a text or a blob alone.
 
 ### Changed
 
 - `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more: once for a client, and again only after the server has taken something it was sent. The call's own result is as before.
 - Pins aegis 0.7.0, almanac 0.3.0, conduit 0.14.0, strand 0.19.0 and strand-schema 0.3.0.
-- `http.SseEndpoint` answers a POST with 404 once its session's stream is known to be broken, whatever the POST carries; it was so only for a message whose own refusal could not be written. 202 says the session took the message, and that what it refused of it is written on the stream.
-- A server over stdio or HTTP+SSE goes on reading while a refusal it made waits for a client that does not read: refusals go out on a task of their own, in the order they were made, each before any answer written after it.
-- `stdio.Channel` answers a request of the server's that is longer than the client reads, or that is no valid request, with a refusal under its id; it was passed over, and the server waited. One the server cancels before it is answered is not answered.
 
 ### Fixed
 
@@ -79,7 +92,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task whose next round finds no memory to start is told as `failed` to the clients that watch it, as every other end of a task is.
 - A form that `Client.Handlers.elicit` accepts with no content is answered with the form's defaults.
 - A call that ends with `error.OutOfMemory` as it records why it failed leaves the caller's `Client.Diagnostics` as they were, and `parley.validation` the `Validator.Failure` it was given.
-- A request over stdio whose answer is longer than `Client.Limits.message` ends at once with `error.Protocol`, and the log says why. The answer was passed over, and the request waited for its timeout.
 
 ## [0.12.0] - 2026-12-28
 
