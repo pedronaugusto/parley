@@ -1,6 +1,6 @@
 //! What a client and its sessions share: the conversation with the agent, what
 //! came for each session and is not read yet, the permission requests that wait
-//! for an answer, and how the conversation ends.
+//! for an answer, the sessions asked for, and how the conversation ends.
 //!
 //! One task reads (`read`). It gives each message its place in a session's
 //! queue and reads no more of it than whose it is, so that the order of the

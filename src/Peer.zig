@@ -227,7 +227,7 @@ pub fn deinit(p: *Peer, io: Io) void {
 /// Reads messages, a line each, until `in` ends or `stopTaking`. However it
 /// ends, what was read is handed on first; then every ask still waiting is
 /// told `.closed`, none can be added, and `handler` hears the end, before that
-/// (`endingFn`) and after it (`endedFn`). What the
+/// (`Handler.endingFn`) and after it (`Handler.endedFn`). What the
 /// peer refused is written before it returns, where that end is the input's
 /// and the other side takes it (`Options.last_writes`). Requests in flight are
 /// still answered after it: `finish` waits for them. `Canceled`: the task

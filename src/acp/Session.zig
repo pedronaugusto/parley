@@ -830,9 +830,9 @@ pub const Turn = struct {
 /// canceled, told or not: from the moment this is called `decide` is `Gone`.
 /// Those of a session it started wait on: that one works on unless the agent
 /// stops it, or `cancelChild` does. The agent is told, and again behind a
-/// prompt that was not sent whole by then. The events go on
-/// until each prompt is settled, as `finished: cancelled` by an agent that does
-/// as the protocol says. `TimedOut`: the agent does not take what it is sent.
+/// prompt that was not sent whole by then. The events go on until each prompt
+/// is settled, as `finished: cancelled` by an agent that does as the protocol
+/// says. `TimedOut`: the agent does not take what it is sent.
 pub fn cancel(s: *Session, io: Io, how: Call) CallError!void {
     var asks = s.halt(io, .{ .of = s.id }, .marked);
     const told = s.link.tell(io, v1.agent.cancel.name, v1.InSession{ .session_id = s.id }, how);
