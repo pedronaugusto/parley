@@ -251,17 +251,27 @@ pub const ResourceContents = struct {
     /// What was read: the text, or the bytes the blob stands for, on
     /// `arena`. `InvalidContents`: neither is there, or the blob is not
     /// base64.
-    pub fn bytes(contents: ResourceContents, arena: std.mem.Allocator) error{ OutOfMemory, InvalidContents }![]const u8 {
-        if (contents.text) |text| return text;
-        const blob = contents.blob orelse return error.InvalidContents;
-        const decoder = std.base64.standard.Decoder;
-        const out = try arena.alloc(u8, decoder.calcSizeForSlice(blob) catch return error.InvalidContents);
-        decoder.decode(out, blob) catch return error.InvalidContents;
-        return out;
+    pub fn bytes(contents: ResourceContents, arena: std.mem.Allocator) ContentsError![]const u8 {
+        return contentsBytes(arena, contents.text, contents.blob);
     }
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{ .meta = .{ .name = "_meta" } } };
 };
+
+/// `InvalidContents`: a resource has neither text nor a blob, or the blob is
+/// not base64.
+pub const ContentsError = error{ OutOfMemory, InvalidContents };
+
+/// A resource's contents, of its two members: `text`, or the bytes `blob`
+/// stands for, on `arena`. Both protocols' resources are read by it.
+pub fn contentsBytes(arena: std.mem.Allocator, text: ?[]const u8, blob: ?[]const u8) ContentsError![]const u8 {
+    if (text) |given| return given;
+    const encoded = blob orelse return error.InvalidContents;
+    const decoder = std.base64.standard.Decoder;
+    const out = try arena.alloc(u8, decoder.calcSizeForSlice(encoded) catch return error.InvalidContents);
+    decoder.decode(out, encoded) catch return error.InvalidContents;
+    return out;
+}
 
 pub const EmbeddedResource = struct {
     resource: ResourceContents,

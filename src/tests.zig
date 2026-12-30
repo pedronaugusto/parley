@@ -24,4 +24,7 @@ test {
     _ = @import("around.zig");
     _ = @import("Cache.zig");
     _ = @import("Subscription.zig");
+    _ = @import("acp/types_test.zig");
+    _ = @import("acp/show_test.zig");
+    _ = @import("acp/property_test.zig");
 }

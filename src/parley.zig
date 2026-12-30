@@ -8,6 +8,7 @@
 //!   a protocol of a program's own; MCP's stdio is on it.
 //! - `wire`: JSON-RPC 2.0 as MCP speaks it, read and written without I/O.
 //! - `types`: MCP's data.
+//! - `acp`: the Agent Client Protocol (ACP), a protocol of its own beside MCP.
 /// One end of a JSON-RPC 2.0 conversation in which both sides ask and answer.
 pub const Peer = @import("Peer.zig");
 pub const wire = @import("wire.zig");
@@ -61,6 +62,8 @@ pub const tasks = @import("tasks.zig");
 pub const apps = @import("apps.zig");
 /// The Skills extension, both sides.
 pub const skills = @import("skills.zig");
+/// The Agent Client Protocol: a coding agent, and the program it works in.
+pub const acp = @import("acp.zig");
 
 // The tests run in this module, so test support that links parley takes
 // this copy and the test binary holds one parley.
