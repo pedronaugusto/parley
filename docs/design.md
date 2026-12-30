@@ -77,9 +77,10 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   after it. Unread bytes past `Limits.held` stop the reading, which stops the agent, unless something is waited for that
   only reading on brings: a call, or a session whose reader waits for a prompt's answer or its opening. A reader
   with something to read waits for that, not for more. Where the agent has to be read on past `Limits.most`, the session
-  holding the most is given up, by name, once every task had time to say that it waits no more: one that reads as it
-  comes never is, however long its past. A sign-in is no such call: a person in a browser may take an hour. An answer that changes a session (its opening, a setting) is taken where it is
-  read, so what the agent says after it finds the change made.
+  holding the most is given up, by name, once every task had time to say that it waits no more: so a session alone is
+  not given up for the length of its past, however slowly it is read. A sign-in is no such call: a person in a browser
+  may take an hour. An answer that changes a session (its opening, a setting) is taken where it is read, so what the
+  agent says after it finds the change made.
 - **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by the end of the
   session's last prompt, by a session given up or freed, or by the end of the conversation. Each leaves the list of those
   that wait under the lock, once, and whoever took it out answers it, on the task that writes refusals, so that neither

@@ -392,10 +392,10 @@ pub const Program = struct {
                     // the system or a handler of its own, and only how it
                     // ended is lost.
                     error.ReapedElsewhere => {},
-                    // The wait says this of a program that runs, and of one
-                    // whose end it could not follow to the last descendant.
-                    // conduit has the first from std's own set and never gives
-                    // it.
+                    // `Unexpected` may come before the end is known or after
+                    // it, where what the program left could not be followed.
+                    // `AccessDenied` is in std's set for a wait; conduit gives
+                    // it for none.
                     error.AccessDenied, error.Unexpected => if (!hasExited(&program.process))
                         return log.warn("whether a program exited is not known: its conversation ends with its output", .{}),
                 }
