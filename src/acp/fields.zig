@@ -200,7 +200,7 @@ const Mender = struct {
             .@"union" => {
                 // `types.Patch`, whose value is under `set`.
                 if (@hasDecl(T, "strand_nullable")) return m.value(@FieldType(T, "set"), bytes);
-                return if (isTagged(T)) m.tagged(T, bytes) else bytes;
+                return if (comptime isTagged(T)) m.tagged(T, bytes) else bytes;
             },
             else => return bytes,
         }

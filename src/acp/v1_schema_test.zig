@@ -140,7 +140,7 @@ const Walk = struct {
             },
             .@"union" => {
                 if (@hasDecl(T, "strand_nullable")) return w.expect(@FieldType(T, "set"), nodes);
-                if (fields.isTagged(T)) return w.expectArms(T, nodes);
+                if (comptime fields.isTagged(T)) return w.expectArms(T, nodes);
                 if (@hasField(T, "unknown")) return w.expectWords(T, nodes);
             },
             .@"enum" => |set| if (set.mode == .exhaustive) return w.expectWords(T, nodes),
