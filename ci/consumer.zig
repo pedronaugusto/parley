@@ -57,4 +57,7 @@ pub fn main(init: std.process.Init) !void {
     // A server launched as a child process: compiled, and none launched.
     _ = &process.Child.spawn;
     _ = &process.Child.deinit;
+    // So is an agent that speaks ACP.
+    _ = &process.Agent.spawn;
+    _ = &process.Agent.deinit;
 }

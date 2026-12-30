@@ -9,7 +9,10 @@
 //! `--deaf` it reads nothing until then; with `--exit` it ends at once; with
 //! `--leave <ms>` it starts a process that holds its standard error so long
 //! and does nothing else (`--hold <ms>`); with `--say <text>...`, its last
-//! argument, it writes each text there too, over stdio.
+//! argument, it writes each text there too, over stdio. With `--acp <how>` it
+//! is no server but an agent that speaks ACP: `work` answers its one prompt,
+//! `die` ends at it with a word on its standard error, and `deaf` reads nothing
+//! once it has opened a session.
 //!
 //! The benchmarks' rivals implement the same arguments and tools, so the one
 //! driver measures each the same way.
@@ -49,6 +52,27 @@ fn wideSchema(gpa: std.mem.Allocator, fields: usize) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// An agent for one session and one prompt, to a client whose requests are
+/// numbered from one.
+fn actAgent(io: Io, how: []const u8) !void {
+    var buffer: [16 * 1024]u8 = undefined;
+    var stdin = Io.File.stdin().readerStreaming(io, &buffer);
+    const stdout = Io.File.stdout();
+    _ = try stdin.interface.takeDelimiterInclusive('\n');
+    try stdout.writeStreamingAll(io, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"parley-fixture\",\"version\":\"1.0.0\"}}}\n");
+    _ = try stdin.interface.takeDelimiterInclusive('\n');
+    try stdout.writeStreamingAll(io, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\"}}\n");
+    if (std.mem.eql(u8, how, "deaf")) return io.sleep(.fromSeconds(3600), .awake);
+    _ = try stdin.interface.takeDelimiterInclusive('\n');
+    if (std.mem.eql(u8, how, "die")) return Io.File.stderr().writeStreamingAll(io, "out of credit\n");
+    try stdout.writeStreamingAll(io,
+        \\{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}
+        \\{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+        \\
+    );
+    _ = try stdin.interface.discardRemaining();
+}
+
 const Arguments = struct {
     tools: usize = 0,
     linger: bool = false,
@@ -71,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
             break;
         }
         if (i + 1 == args.len) continue;
+        if (std.mem.eql(u8, args[i], "--acp")) return actAgent(init.io, args[i + 1]);
         if (std.mem.eql(u8, args[i], "--hold")) return init.io.sleep(.fromMilliseconds(try std.fmt.parseInt(u32, args[i + 1], 10)), .awake);
         if (std.mem.eql(u8, args[i], "--leave")) {
             i += 1;

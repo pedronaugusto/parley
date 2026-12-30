@@ -121,6 +121,13 @@ pub fn close(c: *Client, io: Io) void {
     c.link.finish(io, .closed);
 }
 
+/// Begins no message any more, before what it writes to is closed: it waits for
+/// the one being written, `timeout` at most. False: it still is, to an agent
+/// that does not read it. Not a cancelation point.
+pub fn stopSending(c: *Client, io: Io, timeout: Io.Timeout) bool {
+    return c.link.peer.stopSending(io, timeout);
+}
+
 /// How the conversation ended; null while it goes on. Calls that are `Closed`
 /// while this is null met an agent that takes nothing any more; what it still
 /// says is read.

@@ -105,7 +105,7 @@ fn callEcho(child: *process.Child, io: std.Io, arena: std.mem.Allocator, text: [
 fn killLate(child: *process.Child, io: std.Io) void {
     io.sleep(.fromSeconds(10), .awake) catch return;
     // the test counts the time; how the kill went is not what it checks
-    child.process.kill(io, .kill) catch {};
+    child.program.process.kill(io, .kill) catch {};
 }
 
 test "a server that reads nothing is ended within its grace, a call still being written to it" {
@@ -152,7 +152,7 @@ test "a kept standard error that something left running holds is read no longer 
     try child.client.connect(io);
     // As where a contained server's child got away from the system's watch:
     // the process runs on, and the client believes that nothing does.
-    child.descendants = .contain;
+    child.program.descendants = .contain;
     const start = std.Io.Timestamp.now(io, .awake);
     const term = try child.close(io);
     try testing.expect(start.untilNow(io, .awake).toMilliseconds() < 5000);
@@ -259,4 +259,103 @@ test "the latest bytes are kept" {
     defer silent.deinit(io);
     _ = try silent.close(io);
     try testing.expectEqualStrings("", silent.stderrTail(io, &buffer));
+}
+
+/// The fixture as an agent that ends as `how` says, a session open in it.
+const Working = struct {
+    agent: *process.Agent,
+    session: *parley.acp.Session,
+    arena: std.heap.ArenaAllocator,
+
+    fn start(io: std.Io, how: []const u8) !Working {
+        const server = try fixtureServer();
+        defer testing.allocator.free(server);
+        const agent = try process.Agent.spawn(testing.allocator, io, .{
+            .argv = &.{ server, "--acp", how },
+            .client = .{ .info = .{ .name = "c", .version = "1" } },
+            .grace = .fromMilliseconds(500),
+        });
+        errdefer agent.deinit(io);
+        try agent.client.connect(io, .{});
+        const session = try agent.client.open(io, .{ .cwd = "/" }, .{});
+        return .{ .agent = agent, .session = session, .arena = .init(testing.allocator) };
+    }
+
+    fn deinit(w: *Working, io: std.Io) void {
+        w.session.deinit(io);
+        w.agent.deinit(io);
+        w.arena.deinit();
+    }
+};
+
+test "an agent process is asked and answers, and ends when its input does" {
+    const io = testing.io;
+    var working: Working = try .start(io, "work");
+    defer working.deinit(io);
+    const a = working.arena.allocator();
+    try testing.expectEqualStrings("parley-fixture", working.agent.client.agent().info.?.name);
+    var turn = try working.session.ask(io, "work");
+    try testing.expectEqualStrings("done", (try turn.next(io, a)).?.what.update.chunk.content.text.text);
+    try testing.expect(try turn.next(io, a) == null);
+    try testing.expect(turn.end.?.what.settled.how.finished == .end_turn);
+    var buffer: [64]u8 = undefined;
+    try testing.expect(try working.agent.ended(io, &buffer) == null);
+    try testing.expect(process.succeeded(try working.agent.close(io)));
+    try expect.equal(parley.acp.Client.End.closed, (try working.agent.ended(io, &buffer)).?.how);
+}
+
+test "an agent process that ends at its work is gone, and its last words say why" {
+    const io = testing.io;
+    var working: Working = try .start(io, "die");
+    defer working.deinit(io);
+    var turn = try working.session.ask(io, "work");
+    try testing.expect(try turn.next(io, working.arena.allocator()) == null);
+    try expect.equal(parley.acp.Client.End.gone, turn.end.?.what.settled.how.unanswered);
+    // The conversation is over once nothing more will come.
+    try testing.expect(try working.session.next(io, working.arena.allocator()) == null);
+    var buffer: [64]u8 = undefined;
+    const ended = (try working.agent.ended(io, &buffer)).?;
+    try expect.equal(parley.acp.Client.End.gone, ended.how);
+    try testing.expectEqualStrings("out of credit\n", ended.stderr);
+}
+
+test "an agent process that reads nothing is ended within its grace, a prompt still being written to it" {
+    const io = testing.io;
+    var working: Working = try .start(io, "deaf");
+    defer working.deinit(io);
+    // More than the client's buffer and the pipe hold.
+    const text = try working.arena.allocator().alloc(u8, 1 << 20);
+    @memset(text, 'x');
+    var asking = try io.concurrent(parley.acp.Session.ask, .{ working.session, io, text });
+    defer if (asking.cancel(io)) |_| {} else |_| {};
+    // Long enough for the prompt to fill the pipe.
+    try io.sleep(.fromMilliseconds(200), .awake);
+    const start = std.Io.Timestamp.now(io, .awake);
+    const term = try working.agent.close(io);
+    try testing.expect(start.untilNow(io, .awake).toMilliseconds() < 5000);
+    try testing.expect(!process.succeeded(term));
+    // The prompt ended with the conversation, and is told as each is.
+    var turn = try asking.await(io);
+    try testing.expect(try turn.next(io, working.arena.allocator()) == null);
+    try expect.equal(parley.acp.Client.End.closed, turn.end.?.what.settled.how.unanswered);
+}
+
+test "signing in at a terminal is the agent's own program, and a variable that decides what runs is pointed out" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const command = try process.signInCommand(arena.allocator(), &.{ "agent", "acp" }, .{
+        .id = "tty",
+        .name = "Terminal",
+        .how = .{ .terminal = .{ .args = &.{"--login"}, .env = &.{
+            .{ .name = "AGENT_THEME", .value = "dark" },
+            .{ .name = "Path", .value = "/tmp" },
+            .{ .name = "DYLD_INSERT_LIBRARIES", .value = "/tmp/x" },
+        } } },
+    });
+    try expect.equal(@as(usize, 3), command.argv.len);
+    try testing.expectEqualStrings("--login", command.argv[2]);
+    try expect.equal(@as(usize, 3), command.env.len);
+    try expect.equal(@as(usize, 2), command.questionable.len);
+    try testing.expectEqualStrings("Path", command.questionable[0]);
+    try expect.failure(error.NotTerminal, process.signInCommand(arena.allocator(), &.{"agent"}, .{ .id = "web", .name = "Browser", .how = .agent }));
 }

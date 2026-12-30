@@ -1,5 +1,8 @@
-//! parley.process: an MCP server launched as a child process, a client on
-//! its standard streams (conduit).
+//! parley.process: an MCP server or a coding agent launched as a child
+//! process, a client on its standard streams (conduit).
+//!
+//! `Agent.spawn` starts an agent that speaks ACP with a `parley.acp.Client` on
+//! it, and ends it as a server is ended.
 //!
 //! `Child.spawn` starts the program on pipes and a `parley.Client` on them,
 //! one message a line; `Child.close` (or `deinit`) ends it as stdio's
@@ -66,21 +69,11 @@ pub const Child = struct {
     gpa: Allocator,
     /// The client on the server's streams: `client.connect` first.
     client: parley.Client,
-    /// Private: the process, its streams, and the channel over them.
-    process: conduit.Child,
+    /// Private: the process and its streams, and the channel over them.
+    program: Program,
     channel: parley.stdio.Channel,
-    reader: Io.File.Reader,
-    writer: Io.File.Writer,
-    read_buffer: [64 * 1024]u8,
-    write_buffer: [64 * 1024]u8,
-    /// Private: `Options.grace`, clamped: added to a clock it does not overflow.
-    grace: Io.Duration,
-    descendants: Descendants,
-    closed: bool = false,
-    /// Private: the server's standard error, when kept.
-    kept: ?Kept,
 
-    pub const SpawnError = conduit.Child.SpawnError || Io.ConcurrentError;
+    pub const SpawnError = Program.StartError;
 
     /// Starts the server. The client is not connected: `client.connect`
     /// learns the server's era, and its first request starts the reading of
@@ -88,7 +81,231 @@ pub const Child = struct {
     pub fn spawn(gpa: Allocator, io: Io, options: Options) SpawnError!*Child {
         const c = try gpa.create(Child);
         errdefer gpa.destroy(c);
-        c.process = try conduit.Child.spawn(gpa, io, .{
+        c.gpa = gpa;
+        try c.program.start(gpa, io, .{
+            .argv = options.argv,
+            .cwd = options.cwd,
+            .environ = options.environ,
+            .stderr = options.stderr,
+            .grace = options.grace,
+            .descendants = options.descendants,
+        });
+        c.channel = .init(gpa, .fromFile(&c.program.reader), .fromFile(&c.program.writer));
+        c.client = .init(gpa, c.channel.transport(), options.client);
+        return c;
+    }
+
+    pub const CloseError = Program.CloseError;
+
+    /// Ends the server: its input closed (what is sent from now on fails
+    /// `Closed`), `grace` for it to exit, then asked to stop and `grace`
+    /// again, then killed. A message being written has the first grace to
+    /// be read whole; where it is not, its server is asked to stop next, and
+    /// its request fails `Closed`. Not a cancelation point: it finishes
+    /// within twice the grace, or once more for each of its input and its
+    /// kept standard error that something which outlived the server holds.
+    /// Once is enough; `deinit` frees the child after.
+    pub fn close(c: *Child, io: Io) CloseError!Term {
+        return c.program.close(io, &c.channel, parley.stdio.Channel.end);
+    }
+
+    /// Frees the child, ending the server first if `close` did not.
+    pub fn deinit(c: *Child, io: Io) void {
+        // `close` is the call that reports how the server ended; one nobody
+        // closed is told here only where ending it failed.
+        if (!c.program.closed) if (c.close(io)) |_| {} else |err| log.warn("a server freed unclosed was not ended: {t}", .{err});
+        // The server has ended: its output is at its end, or the reading is
+        // stopped; then nothing borrows the streams the process closes.
+        c.channel.deinit(io);
+        c.program.deinit(io);
+        c.client.deinit();
+        c.gpa.destroy(c);
+    }
+
+    /// The latest bytes the server wrote to its standard error, up to
+    /// `buffer.len`, when `Options.stderr` keeps them; empty otherwise.
+    /// After `close`, all it wrote to its end.
+    pub fn stderrTail(c: *Child, io: Io, buffer: []u8) []u8 {
+        return c.program.tail(io, buffer);
+    }
+
+    /// The server's process id while it runs.
+    pub fn processId(c: *const Child) ?conduit.Child.Id {
+        return c.program.process.processId();
+    }
+};
+
+/// A coding agent running as a child process that speaks ACP on its standard
+/// streams, and the client that talks to it.
+pub const Agent = struct {
+    gpa: Allocator,
+    /// The client on the agent's streams: `client.connect` first.
+    client: parley.acp.Client,
+    /// Private: the process and its streams.
+    program: Program,
+
+    /// Which program the agent is, how it is run, and how it is ended.
+    pub const Options = struct {
+        /// The program and its arguments, those that have it speak ACP among
+        /// them; a bare name is looked up in `PATH`.
+        argv: []const []const u8,
+        /// The agent's own working directory; `null` is this process's. Each
+        /// session says its own.
+        cwd: ?[]const u8 = null,
+        /// The agent's environment; `null` is this process's.
+        environ: ?*const std.process.Environ.Map = null,
+        /// Kept, so that an agent that ends can be asked why.
+        stderr: Stderr = .{ .kept = .literal("64KiB") },
+        /// The client on the agent's streams.
+        client: parley.acp.Client.Options,
+        /// As a server's (`parley.process.Options.grace`).
+        grace: Io.Duration = .fromSeconds(2),
+        /// `.contain`: what the agent started ends with it, the commands it
+        /// runs among it.
+        descendants: Descendants = .contain,
+    };
+
+    pub const SpawnError = Program.StartError;
+
+    /// Starts the agent. The client is not connected: `client.connect` learns
+    /// what the agent offers.
+    pub fn spawn(gpa: Allocator, io: Io, options: Agent.Options) SpawnError!*Agent {
+        const a = try gpa.create(Agent);
+        errdefer gpa.destroy(a);
+        a.gpa = gpa;
+        try a.program.start(gpa, io, .{
+            .argv = options.argv,
+            .cwd = options.cwd,
+            .environ = options.environ,
+            .stderr = options.stderr,
+            .grace = options.grace,
+            .descendants = options.descendants,
+        });
+        a.client = .init(gpa, .fromFile(&a.program.reader), .fromFile(&a.program.writer), options.client);
+        return a;
+    }
+
+    pub const CloseError = Program.CloseError;
+
+    /// Ends the conversation (`acp.Client.close`) and then the agent, as
+    /// `Child.close` ends a server and in the same time. A turn under way is
+    /// not canceled first: `Session.cancel` is, for an agent to stop its work
+    /// in good order. Once is enough; `deinit` frees the agent after.
+    pub fn close(a: *Agent, io: Io) CloseError!Term {
+        a.client.close(io);
+        return a.program.close(io, &a.client, parley.acp.Client.stopSending);
+    }
+
+    /// Frees the agent, ending it first if `close` did not. Its sessions are
+    /// freed before.
+    pub fn deinit(a: *Agent, io: Io) void {
+        if (!a.program.closed) if (a.close(io)) |_| {} else |err| log.warn("an agent freed unclosed was not ended: {t}", .{err});
+        // It stops the reading: then nothing borrows the streams.
+        a.client.deinit(io);
+        a.program.deinit(io);
+        a.gpa.destroy(a);
+    }
+
+    /// How the conversation ended, and the latest the agent wrote to its
+    /// standard error.
+    pub const Ended = struct { how: parley.acp.Client.End, stderr: []const u8 };
+
+    /// Why the agent is not there any more, its standard error's latest bytes
+    /// in `buffer` where they are kept; null while the conversation goes on.
+    /// One that is gone may have its last words on their way still: they are
+    /// waited for, `Options.grace` at most.
+    pub fn ended(a: *Agent, io: Io, buffer: []u8) Io.Cancelable!?Ended {
+        const how = a.client.ended(io) orelse return null;
+        if (how == .gone) try a.program.awaitLastWords(io);
+        return .{ .how = how, .stderr = a.program.tail(io, buffer) };
+    }
+
+    /// The latest bytes the agent wrote to its standard error, up to
+    /// `buffer.len`, when `Options.stderr` keeps them; empty otherwise.
+    pub fn stderrTail(a: *Agent, io: Io, buffer: []u8) []u8 {
+        return a.program.tail(io, buffer);
+    }
+
+    /// The agent's process id while it runs.
+    pub fn processId(a: *const Agent) ?conduit.Child.Id {
+        return a.program.process.processId();
+    }
+};
+
+/// The program to run in a terminal, for a way to sign in that is one
+/// (`acp.types.SignIn.How.terminal`).
+pub const SignInCommand = struct {
+    /// The agent's own command line, and the way's arguments after it.
+    argv: []const []const u8,
+    /// Variables to set beside those it has.
+    env: []const parley.acp.types.Pair,
+    /// The names among `env` that decide which code runs, or where what it
+    /// sends goes: an agent has no reason to set one to sign in, so a person
+    /// is asked first.
+    questionable: []const []const u8,
+};
+
+/// The command that signs in by `way`, on `arena`, for the agent that `argv`
+/// starts. The program runs it where a person sees it and types, and starts the
+/// agent again once it has exited. `NotTerminal`: `acp.Client.signIn` signs in
+/// by this way, or it is of a type nobody named yet.
+pub fn signInCommand(arena: Allocator, argv: []const []const u8, way: parley.acp.types.SignIn) error{ NotTerminal, OutOfMemory }!SignInCommand {
+    const terminal = switch (way.how) {
+        .terminal => |terminal| terminal,
+        .agent, .other => return error.NotTerminal,
+    };
+    var questionable: std.ArrayList([]const u8) = .empty;
+    for (terminal.env) |variable| if (isQuestionable(variable.name)) try questionable.append(arena, variable.name);
+    return .{
+        .argv = try std.mem.concat(arena, []const u8, &.{ argv, terminal.args }),
+        .env = terminal.env,
+        .questionable = questionable.items,
+    };
+}
+
+/// Whether a variable decides which code a program runs or whom it talks to,
+/// in any case, as Windows has them.
+fn isQuestionable(name: []const u8) bool {
+    const names = [_][]const u8{
+        "PATH",         "ENV",                 "BASH_ENV",        "NODE_OPTIONS", "NODE_PATH",
+        "PYTHONPATH",   "PYTHONHOME",          "PERL5LIB",        "RUBYOPT",      "JAVA_TOOL_OPTIONS",
+        "HTTP_PROXY",   "HTTPS_PROXY",         "ALL_PROXY",       "NO_PROXY",     "SSL_CERT_FILE",
+        "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSH_COMMAND",
+    };
+    for (names) |known| if (std.ascii.eqlIgnoreCase(name, known)) return true;
+    for ([_][]const u8{ "LD_", "DYLD_" }) |prefix| if (std.ascii.startsWithIgnoreCase(name, prefix)) return true;
+    return false;
+}
+
+/// Private to `Child` and `Agent`: a program on pipes, how it is ended, and its
+/// standard error where it is kept. It stays where it is started.
+pub const Program = struct {
+    gpa: Allocator,
+    process: conduit.Child,
+    reader: Io.File.Reader,
+    writer: Io.File.Writer,
+    read_buffer: [64 * 1024]u8,
+    write_buffer: [64 * 1024]u8,
+    /// `Start.grace`, clamped: added to a clock it does not overflow.
+    grace: Io.Duration,
+    descendants: Descendants,
+    closed: bool,
+    /// The program's standard error, when kept.
+    kept: ?Kept,
+
+    pub const Start = struct {
+        argv: []const []const u8,
+        cwd: ?[]const u8,
+        environ: ?*const std.process.Environ.Map,
+        stderr: Stderr,
+        grace: Io.Duration,
+        descendants: Descendants,
+    };
+    pub const StartError = conduit.Child.SpawnError || Io.ConcurrentError;
+    pub const CloseError = conduit.Child.KillWaitError;
+
+    fn start(p: *Program, gpa: Allocator, io: Io, options: Start) StartError!void {
+        p.process = try conduit.Child.spawn(gpa, io, .{
             .argv = options.argv,
             .cwd = options.cwd,
             .environ = options.environ,
@@ -112,112 +329,96 @@ pub const Child = struct {
             defer _ = io.swapCancelProtection(protection);
             // The spawn's own error is the one returned: one ending the
             // child is told here, where nothing else would say it.
-            if (c.process.killWait(io, .zero)) |_| {} else |err| log.warn("a server that could not be given its client was not ended: {t}", .{err});
-            c.process.deinit(io);
+            if (p.process.killWait(io, .zero)) |_| {} else |err| log.warn("a program that could not be given its client was not ended: {t}", .{err});
+            p.process.deinit(io);
         }
-        c.gpa = gpa;
-        c.grace = aegis.units.clampSpan(options.grace);
-        c.descendants = options.descendants;
-        c.closed = false;
+        p.gpa = gpa;
+        p.grace = aegis.units.clampSpan(options.grace);
+        p.descendants = options.descendants;
+        p.closed = false;
         // unreachable: both pipes were asked for, and spawn made them
-        c.reader = c.process.stdoutReader(io, &c.read_buffer) orelse unreachable;
-        c.writer = c.process.stdinWriter(io, &c.write_buffer) orelse unreachable;
-        c.channel = .init(gpa, .fromFile(&c.reader), .fromFile(&c.writer));
-        c.client = .init(gpa, c.channel.transport(), options.client);
-        errdefer c.client.deinit();
-        c.kept = switch (options.stderr) {
+        p.reader = p.process.stdoutReader(io, &p.read_buffer) orelse unreachable;
+        p.writer = p.process.stdinWriter(io, &p.write_buffer) orelse unreachable;
+        p.kept = switch (options.stderr) {
             .kept => |limit| try Kept.init(gpa, limit.raw()),
             else => null,
         };
-        errdefer if (c.kept) |*k| k.deinit(gpa);
-        if (c.kept) |*k| k.task = try io.concurrent(drain, .{ c, io });
-        return c;
+        errdefer if (p.kept) |*k| k.deinit(gpa);
+        if (p.kept) |*k| k.task = try io.concurrent(drain, .{ p, io });
     }
 
-    pub const CloseError = conduit.Child.KillWaitError;
-
-    /// Ends the server: its input closed (what is sent from now on fails
-    /// `Closed`), `grace` for it to exit, then asked to stop and `grace`
-    /// again, then killed. A message being written has the first grace to
-    /// be read whole; where it is not, its server is asked to stop next, and
-    /// its request fails `Closed`. Not a cancelation point: it finishes
-    /// within twice the grace, or once more for each of its input and its
-    /// kept standard error that something which outlived the server holds.
-    /// Once is enough; `deinit` frees the child after.
-    pub fn close(c: *Child, io: Io) CloseError!Term {
-        aegis.assert.invariant(!c.closed, "!c.closed");
-        c.closed = true;
+    /// Ends the program, as `Child.close` says. `stop(sender, io, timeout)`
+    /// begins no message any more, and says whether the one being written was
+    /// taken in time.
+    fn close(p: *Program, io: Io, sender: anytype, comptime stop: fn (@TypeOf(sender), Io, Io.Timeout) bool) CloseError!Term {
+        aegis.assert.invariant(!p.closed, "a program is closed once");
+        p.closed = true;
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
-        const grace: Io.Timeout = .{ .duration = .{ .raw = c.grace, .clock = .awake } };
+        const grace: Io.Timeout = .{ .duration = .{ .raw = p.grace, .clock = .awake } };
         const deadline = grace.toDeadline(io);
-        const read = c.channel.end(io, deadline);
-        if (read) c.process.closeStdin(io);
-        const exited = if (read) try c.process.waitTimeout(io, deadline) else null;
-        const term = exited orelse try c.process.killWait(io, c.grace);
-        try c.process.finish(io);
-        // The server gone, a message written to it fails. Only one whose
-        // pipe something that outlived the server holds does not: `deinit`
+        const read = stop(sender, io, deadline);
+        if (read) p.process.closeStdin(io);
+        const exited = if (read) try p.process.waitTimeout(io, deadline) else null;
+        const term = exited orelse try p.process.killWait(io, p.grace);
+        try p.process.finish(io);
+        // The program gone, a message written to it fails. Only one whose
+        // pipe something that outlived the program holds does not: `deinit`
         // closes the input then.
-        if (!read and c.channel.end(io, grace)) c.process.closeStdin(io);
+        if (!read and stop(sender, io, grace)) p.process.closeStdin(io);
         // What it started ended with it: its standard error is at its end,
         // and what it wrote last is all kept. Where the system only
         // observes what a process starts (macOS), one may have got away and
         // hold it: the reading then stops after one more grace.
-        if (c.kept) |*k| if (c.descendants == .contain) if (k.task) |*task| {
-            const ended = if (k.ended.waitTimeout(io, grace)) |_| true else |err| switch (err) {
+        if (p.kept) |*k| if (p.descendants == .contain) if (k.task) |*task| {
+            const is_ended = if (k.ended.waitTimeout(io, grace)) |_| true else |err| switch (err) {
                 error.Timeout => false,
                 error.Canceled => aegis.assert.never("a close is not canceled: its cancels are blocked"),
             };
-            if (ended) task.await(io) else task.cancel(io);
+            if (is_ended) task.await(io) else task.cancel(io);
             k.task = null;
         };
         return term;
     }
 
-    /// Frees the child, ending the server first if `close` did not.
-    pub fn deinit(c: *Child, io: Io) void {
-        // `close` is the call that reports how the server ended; one nobody
-        // closed is told here only where ending it failed.
-        if (!c.closed) if (c.close(io)) |_| {} else |err| log.warn("a server freed unclosed was not ended: {t}", .{err});
-        // The server has ended: its output is at its end, or the reading is
-        // stopped; then nothing borrows the streams the process closes.
-        c.channel.deinit(io);
-        if (c.kept) |*k| {
+    /// Nothing reads or writes its streams any more.
+    fn deinit(p: *Program, io: Io) void {
+        if (p.kept) |*k| {
             if (k.task) |*task| task.cancel(io);
-            k.deinit(c.gpa);
+            k.deinit(p.gpa);
         }
-        c.process.deinit(io);
-        c.client.deinit();
-        c.gpa.destroy(c);
+        p.process.deinit(io);
     }
 
-    /// The latest bytes the server wrote to its standard error, up to
-    /// `buffer.len`, when `Options.stderr` keeps them; empty otherwise.
-    /// After `close`, all it wrote to its end.
-    pub fn stderrTail(c: *Child, io: Io, buffer: []u8) []u8 {
-        const k = &(c.kept orelse return buffer[0..0]);
+    /// Waits until the kept standard error is at its end, `grace` at most.
+    fn awaitLastWords(p: *Program, io: Io) Io.Cancelable!void {
+        const k = &(p.kept orelse return);
+        _ = k.ended.waitTimeout(io, .{ .duration = .{ .raw = p.grace, .clock = .awake } }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            // Something the program started holds it: what came is all there is.
+            error.Timeout => return,
+        };
+    }
+
+    fn tail(p: *Program, io: Io, buffer: []u8) []u8 {
+        const k = &(p.kept orelse return buffer[0..0]);
         return k.tail(io, buffer);
     }
 
-    /// The server's process id while it runs.
-    pub fn processId(c: *const Child) ?conduit.Child.Id {
-        return c.process.processId();
-    }
-
-    fn drain(c: *Child, io: Io) void {
-        const k = &c.kept.?;
+    fn drain(p: *Program, io: Io) void {
+        // unreachable: only a program whose standard error is kept is drained
+        const k = &(p.kept orelse unreachable);
         defer aegis.assert.invariant(k.ended.set(io, {}), "the one reading of a standard error ends once");
         // unreachable: `.kept` asked for the pipe
-        const file = c.process.stderrFile() orelse unreachable;
+        const file = p.process.stderrFile() orelse unreachable;
         var buffer: [4096]u8 = undefined;
         while (true) {
             const n = file.readStreaming(io, &.{&buffer}) catch |err| switch (err) {
-                // The server's stderr ends with the server, or `deinit`
-                // stops the reading: what it wrote is kept until then.
+                // The stream ends with the program, or `deinit` stops the
+                // reading: what was written is kept until then.
                 error.EndOfStream, error.Canceled => return,
                 else => |e| {
-                    log.warn("the server's standard error is read no more: {t}", .{e});
+                    log.warn("the program's standard error is read no more: {t}", .{e});
                     return;
                 },
             };
