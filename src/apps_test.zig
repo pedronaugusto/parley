@@ -161,9 +161,9 @@ test "a policy allows what was declared, and what is no origin adds nothing to i
     const a = arena.allocator();
     const closed = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'";
     try testing.expectEqualStrings(closed, try policyOf(a, .{}));
-    const hostile = [_][]const u8{ "*", "https:", "https://a; script-src *", "'unsafe-eval'", "data:", "https://", "https://*", "https://a b", "https://a/x;y", "https://a\n", "https://a:80x", "https://a:", "//a", "javascript://a", "https://a..b", "https://user@a" };
-    for (hostile) |origin| try testing.expect(!apps.isOrigin(origin));
-    try testing.expectEqualStrings(closed, try policyOf(a, .{ .connect = &hostile, .resource = &hostile, .frame = &hostile, .base = &hostile }));
+    const malformed = [_][]const u8{ "*", "https:", "https://a; script-src *", "'unsafe-eval'", "data:", "https://", "https://*", "https://a b", "https://a/x;y", "https://a\n", "https://a:80x", "https://a:", "//a", "javascript://a", "https://a..b", "https://user@a" };
+    for (malformed) |origin| try testing.expect(!apps.isOrigin(origin));
+    try testing.expectEqualStrings(closed, try policyOf(a, .{ .connect = &malformed, .resource = &malformed, .frame = &malformed, .base = &malformed }));
     try testing.expectEqualStrings(
         "default-src 'none'; script-src 'self' 'unsafe-inline' https://*.b.example; style-src 'self' 'unsafe-inline' https://*.b.example; img-src 'self' data: https://*.b.example; media-src 'self' data: https://*.b.example; font-src 'self' https://*.b.example; connect-src 'self' wss://a.example:8443 https://a.example; frame-src https://c.example; object-src 'none'; base-uri https://d.example",
         try policyOf(a, .{

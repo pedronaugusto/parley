@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-30
+
 ### Breaking
 
 - `Client.callTool`, `Client.readResource`, `Client.getPrompt` and `Client.list` end in a `Client.CallOptions` in place of a `?*Client.Diagnostics`. Migration: write `.{}` for `null`, and `.{ .diagnostics = &why }` for `&why`.
@@ -17,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Server.Cache.Hint` is `types.CacheHint`, with the fields it had (`Server.Cache.Hint.ttl`, `Server.Cache.Hint.scope`). Migration: none, but where its type's name is printed.
 - `compat.canceledRequest` is gone. Migration: `notice.canceled(arena, params, limits)`, which takes the limits last.
 - Fields a program does not set changed too. New, set by `Client.init`: `Client.cache`, `Client.discovery`, `Client.hub` and `Client.watching`. New with a default: `Client.Exchange.progress`, `Client.Exchange.subscription`, `Client.Exchange.reported`, `Client.hearing`, `Call.variables`, `registry.Resource.hidden`. `Server.lists` holds the methods and extensions too; `Server.hub` and `compat.Session.listener` have a listener without an id, whose changes are taken together; `stdio.Channel.waiting` holds the exchange of each request that waits. Migration: none, for a program that leaves them alone. A listener is private: `Listener.take` takes at once what `Listener.takeLists` and `Listener.takeChanged` took apart, and `Listener.id` is its stream's to keep. A literal of `Client` names `Client.cache` too. Migration: `Client.init` makes one.
+- Pins uplink 0.16.0 and clearance 0.9.0: `parley.http` takes the `uplink.Client` and gives the `uplink.server.Handler` of that version, and `parley.oauth` takes what is clearance's. Migration: a program that names uplink or clearance itself moves its own pins to those versions with this one; what changes in them is in their own changelogs.
 
 ### Added
 
@@ -49,6 +52,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more: once for a client, and again only after the server has taken something it was sent. The call's own result is as before.
+- Pins aegis 0.7.0, almanac 0.3.0, conduit 0.14.0, strand 0.19.0 and strand-schema 0.3.0.
 
 ### Fixed
 
@@ -439,7 +443,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `wire`: JSON-RPC 2.0 as MCP speaks it. `decode` reads a message's envelope and tells a request, a notification, a result and an error apart, leaving `params` and `result` as their bytes; a refusal names its code and, when it could be read, the id. `writeRequest`, `writeNotification`, `writeResult` (and `beginResult`/`endResult` around a result written in place) and `writeFailure`.
 - `Revision`: the protocol revisions parley speaks.
 
-[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/pedronaugusto/parley/compare/v0.12.0...v0.13.0
 [0.8.1]: https://github.com/pedronaugusto/parley/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/pedronaugusto/parley/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/pedronaugusto/parley/compare/v0.5.1...v0.7.0
