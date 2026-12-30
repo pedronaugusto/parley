@@ -35,7 +35,7 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   so a program names that one without pinning it.
 - **Io is the caller's.** Every blocking call takes `io`; parley stores none and runs no loop of its own. A
   request runs as a task in its connection's group (`io.concurrent`), so a long tool never blocks a
-  cancellation, a ping or another request; one writer lock per connection writes a message whole. No `io.async`.
+  cancellation, a ping or another request; one task at a time writes to a connection, a message whole. No `io.async`.
 - **One change channel.** `subscriptions/listen` fans out list changes and resource updates; the legacy
   notifications and `resources/subscribe` are listeners on it. Pending changes coalesce (a flag per kind, a
   bounded set of URIs per listener), which is correct because each one means "fetch again", and a slow reader
@@ -157,7 +157,7 @@ client's request sends on a task of its own: its time covers the sending, and
 a server that reads nothing holds up no caller past it. What a session server
 asks the client is answered on tasks of their own too, 64 at once (one past them
 is refused as busy), so the answers behind it are read meanwhile. The client's
-first request starts the one task that reads the server. The client's end (`stdio.Channel`) is a `Peer`. A line
+first request starts the one task that reads the server. Each end (`stdio.Connection`, `stdio.Channel`) is a `Peer`. A line
 past the message limit is refused under its request's id, where that is short enough to keep, and the next one read;
 at the client, one that is an answer ends its request with `error.Protocol`. At the end of input the requests read are
 answered (one that waits for its client's input as refused it) and the streams

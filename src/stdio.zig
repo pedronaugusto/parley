@@ -8,13 +8,13 @@
 //! its task sees `error.Canceled` at its next `Io` call, and nothing more is
 //! written for it. Messages go out whole, one at a time, each flushed.
 //!
-//! A `Connection` is that reader's other half, for a transport whose
-//! messages come and go in other frames: HTTP+SSE (2024-11-05) hands it each
-//! POST's body and writes its messages as events
+//! Both ends are a `Peer`, with what is MCP's own over it: a server's
+//! `Connection`, and a client's `Channel`. A `Connection` serves any
+//! transport whose messages come and go in frames of its own: HTTP+SSE
+//! (2024-11-05) hands it each POST's body and writes its messages as events
 //! (`parley.http.SseEndpoint`).
 const std = @import("std");
 const aegis = @import("aegis");
-const strand = @import("strand");
 const Peer = @import("Peer.zig");
 const wire = @import("wire.zig");
 const notices = @import("notice.zig");
@@ -50,150 +50,29 @@ pub const ServeError = error{ ReadFailed, WriteFailed, Canceled, OutOfMemory, Co
 /// running then are canceled. A read or write on either end that failed
 /// because the task was canceled is `Canceled`, as the end says.
 pub fn serve(gpa: Allocator, io: Io, server: *Server, in: ReadEnd, out: WriteEnd, options: Options) ServeError!void {
-    var written: Out.Lines = .{ .end = out };
+    var written: Peer.Out.Lines = .{ .end = out };
     var conn: Connection = .init(gpa, server, &written.out, options);
     defer conn.deinit(io);
-    while (try conn.readLine(io, in)) |job| try conn.dispatch(io, job);
+    try conn.peer.run(io, in, &conn.handler);
     return conn.finish(io);
 }
 
-/// Where a connection's messages go, one whole message at a time: a line
-/// each on stdio (`Lines`), an event each on HTTP+SSE. A writer embeds one
-/// and finds itself from it by `@fieldParentPtr`.
-pub const Out = struct {
-    /// Where the next message is written, and why a write there failed.
-    beginFn: *const fn (o: *Out) Error!WriteEnd,
-    /// The message written to `beginFn`'s end is whole: framed, and
-    /// flushed.
-    endFn: *const fn (o: *Out) Error!void,
-    /// Keeps a quiet stream open (a comment, on HTTP+SSE); null where
-    /// nothing needs it.
-    keepAliveFn: ?*const fn (o: *Out) Error!void = null,
-    /// Whether a message whose writing task was canceled partway can be
-    /// written on by another. Where it cannot (an HTTP response takes
-    /// nothing after such a write), a request its client cancels is stopped
-    /// once the message it is writing is whole.
-    resumes: bool = true,
-
-    /// `Canceled`: the writing task was. `WriteFailed`: the stream broke.
-    pub const Error = error{ WriteFailed, Canceled };
-
-    /// Each message a line on `end`, flushed.
-    pub const Lines = struct {
-        end: WriteEnd,
-        out: Out = .{ .beginFn = lineBegin, .endFn = lineEnd },
-        /// Private: the message's line break is written, and not flushed:
-        /// a `lineEnd` made again only flushes.
-        broken: bool = false,
-
-        fn lineBegin(o: *Out) Error!WriteEnd {
-            const l: *Lines = @alignCast(@fieldParentPtr("out", o));
-            return l.end;
-        }
-
-        fn lineEnd(o: *Out) Error!void {
-            const l: *Lines = @alignCast(@fieldParentPtr("out", o));
-            if (!l.broken) l.end.writer().writeByte('\n') catch |err| return l.end.settle(err);
-            l.broken = true;
-            l.end.writer().flush() catch |err| return l.end.settle(err);
-            l.broken = false;
-        }
-    };
-};
-
-/// The messages written to an `Out`, one after the other: the next begins
-/// only where the last one ends. A write stopped partway, its task canceled,
-/// leaves the rest of its message here, and whoever writes next writes that
-/// first. One task at a time.
-pub const Outgoing = struct {
-    /// Where the message stopped partway goes on.
-    cut: ?WriteEnd = null,
-    /// What is still to be written of it, `sent` bytes of it already.
-    rest: std.ArrayList(u8) = .empty,
-    sent: usize = 0,
-    /// The message to write once it is whole.
-    after: std.ArrayList(u8) = .empty,
-    /// The rest could not be kept: nothing can be written after it.
-    torn: bool = false,
-
-    fn deinit(o: *Outgoing, gpa: Allocator) void {
-        o.rest.deinit(gpa);
-        o.after.deinit(gpa);
-    }
-
-    /// Writes `message`, whole. Where it is stopped partway, `after` is
-    /// written once the rest of it is.
-    fn send(o: *Outgoing, gpa: Allocator, out: *Out, message: []const u8, after: []const u8) Out.Error!void {
-        try o.finish(gpa, out);
-        return o.write(gpa, out, message, after);
-    }
-
-    /// Writes what is left of a message stopped partway: `out` is between
-    /// two messages then.
-    fn finish(o: *Outgoing, gpa: Allocator, out: *Out) Out.Error!void {
-        if (o.torn) return error.WriteFailed;
-        if (o.cut) |end| {
-            try put(end, o.rest.items, &o.sent);
-            try out.endFn(out);
-            o.cut = null;
-            o.rest.clearAndFree(gpa);
-            o.sent = 0;
-        }
-        if (o.after.items.len == 0) return;
-        var after = o.after;
-        defer after.deinit(gpa);
-        o.after = .empty;
-        return o.write(gpa, out, after.items, "");
-    }
-
-    fn write(o: *Outgoing, gpa: Allocator, out: *Out, message: []const u8, after: []const u8) Out.Error!void {
-        const end = try out.beginFn(out);
-        var sent: usize = 0;
-        put(end, message, &sent) catch |err| {
-            o.keep(gpa, end, message[sent..], after);
-            return err;
-        };
-        out.endFn(out) catch |err| {
-            o.keep(gpa, end, "", after);
-            return err;
-        };
-    }
-
-    /// Writes `bytes` from `sent` on, which counts what `end` has taken,
-    /// whatever is returned.
-    fn put(end: WriteEnd, bytes: []const u8, sent: *usize) Out.Error!void {
-        while (sent.* < bytes.len) sent.* += end.writer().write(bytes[sent.*..]) catch |err| return end.settle(err);
-    }
-
-    /// Keeps the rest of the message stopped partway, and what follows it.
-    fn keep(o: *Outgoing, gpa: Allocator, end: WriteEnd, rest: []const u8, after: []const u8) void {
-        o.rest.appendSlice(gpa, rest) catch {
-            o.torn = true;
-            return;
-        };
-        o.cut = end;
-        // Kept whole, or not at all: only a cancel notice follows one, and
-        // its request ends without it.
-        o.after.appendSlice(gpa, after) catch o.after.clearAndFree(gpa);
-    }
-};
-
-/// One client's messages, as they come, answered to `Out`: what `serve`
-/// reads line by line, and what HTTP+SSE takes POST by POST. It must not
-/// move once it takes a message.
+/// One client's messages, as they come, answered to a `Peer.Out`: what
+/// `serve` reads line by line, and what HTTP+SSE takes POST by POST. It must
+/// not move once it takes a message.
 pub const Connection = struct {
     gpa: Allocator,
     server: *Server,
-    /// Private: where messages go, one at a time.
-    out: aegis.BlockingGuarded(Writing),
-    /// Private: `Out.resumes`.
+    /// Private: the conversation.
+    peer: Peer,
+    /// Private: what hears the client. It takes batches once the session's
+    /// revision has them (2025-03-26 and 2024-11-05).
+    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .answerFn = answered },
+    /// Private: `Peer.Out.resumes`.
     resumes: bool,
     options: Options,
-    /// Private: one message taken at a time, in the order they come; once
-    /// ended, no more are.
-    taking: aegis.BlockingGuarded(Taking) = .init(.open),
-    /// Private: the requests being answered.
-    jobs: aegis.BlockingGuarded(std.ArrayList(*Job)) = .init(.empty),
+    /// Private: the streams in flight, each a `Job` by its `node`.
+    streams: aegis.BlockingGuarded(std.DoublyLinkedList) = .init(.{}),
     /// Private: the requests' tasks, and the one writing the session's
     /// list changes.
     group: Io.Group = .init,
@@ -206,45 +85,50 @@ pub const Connection = struct {
     /// Private: where lines that belong to no request go.
     target: Sink.Target = .{ .sendFn = sendLine },
 
-    const Taking = enum { open, ended };
+    /// What it says to a request it takes no more of.
+    const busy = "the server is answering as many requests as it takes at once";
 
-    const Writing = struct {
-        out: *Out,
-        messages: Outgoing = .{},
-    };
-
-    pub fn init(gpa: Allocator, server: *Server, out: *Out, options: Options) Connection {
-        return .{ .gpa = gpa, .server = server, .out = .init(.{ .out = out }), .resumes = out.resumes, .options = options };
+    pub fn init(gpa: Allocator, server: *Server, out: *Peer.Out, options: Options) Connection {
+        return .{ .gpa = gpa, .server = server, .resumes = out.resumes, .options = options, .peer = .init(gpa, out, .{
+            .message = server.options.limits.message,
+            .max_in_flight = options.max_in_flight,
+            .cancel = .{ .method = wire.notifications.canceled, .answered = false },
+            .says = .{ .busy = busy, .too_long = "the message is longer than the server reads" },
+        }) };
     }
 
     /// Takes no more messages; stops what is still answering, its streams
     /// first, each ended by its own act; and frees the session.
     pub fn deinit(c: *Connection, io: Io) void {
         c.close(io);
-        c.endStreams(io);
-        c.endSession(io);
         c.group.cancel(io);
         if (c.session) |session| {
             session.deinit();
             c.gpa.destroy(session);
         }
-        c.jobs.teardown().deinit(c.gpa);
-        c.out.teardown().messages.deinit(c.gpa);
+        c.peer.deinit(io);
     }
 
     /// The client is done sending: the requests taken are answered, and the
     /// streams that would never end are ended.
     pub fn finish(c: *Connection, io: Io) ServeError!void {
         c.close(io);
-        c.endStreams(io);
-        c.endSession(io);
-        return c.group.await(io);
+        try c.group.await(io);
+        return c.peer.flush(io);
     }
 
+    /// Takes no message more, and ends what would never end: the streams, and
+    /// the session's, which returns on its own. The connection's group waits
+    /// for each, as for the requests.
     fn close(c: *Connection, io: Io) void {
-        var held = c.taking.acquireUncancelable(io);
-        defer held.deinit(io);
-        held.value().* = .ended;
+        c.peer.stopTaking(io);
+        {
+            var held = c.streams.acquireUncancelable(io);
+            defer held.deinit(io);
+            var node = held.value().first;
+            while (node) |n| : (node = n.next) Job.of(n).stop(io);
+        }
+        if (c.session) |session| session.end(io);
     }
 
     pub const TakeError = ServeError || error{
@@ -258,149 +142,83 @@ pub const Connection = struct {
     /// here, whatever is returned. Messages are taken one at a time, in
     /// the order the calls come.
     pub fn take(c: *Connection, io: Io, bytes: []u8) TakeError!void {
-        const job = try Job.create(c, bytes);
-        var held = c.taking.acquireUncancelable(io);
-        defer held.deinit(io);
-        if (held.value().* == .ended) {
-            job.destroy();
-            return error.Ended;
-        }
-        return c.dispatch(io, job);
+        return c.peer.take(io, bytes, &c.handler);
     }
 
     /// Keeps a quiet stream open, where `out` has a way to.
     pub fn keepAlive(c: *Connection, io: Io) error{ WriteFailed, Canceled }!void {
-        var held = try c.out.acquire(io);
-        defer held.deinit(io);
-        const writing = held.value();
-        const keep = writing.out.keepAliveFn orelse return;
-        try writing.messages.finish(c.gpa, writing.out);
-        try keep(writing.out);
-    }
-
-    /// The next line, as the job it is; null at the end of input. A line
-    /// longer than the server reads is refused, and the one after it read.
-    fn readLine(c: *Connection, io: Io, in: ReadEnd) ServeError!?*Job {
-        while (true) {
-            // One reader a line: a job keeps the buffer its line was read
-            // into, and a long line is held once.
-            var lines: strand.jsonl.LineReader = .init(c.gpa, in.reader(), .{
-                .max_line_bytes = .fromRaw(c.server.options.limits.message.raw()),
-                // Refused where the line is decoded, which says what is
-                // wrong with it.
-                .reject_control_bytes = false,
-                .skip_bom = false,
-                .oversized_member = "id",
-            });
-            var kept = false;
-            defer if (!kept) lines.deinit();
-            const read = lines.next() catch |err| switch (err) {
-                error.LineTooLong => {
-                    try c.refuseLong(io, lines.oversizedMember());
-                    continue;
-                },
-                error.ReadFailed => return in.settle(error.ReadFailed),
-                error.OutOfMemory => return error.OutOfMemory,
-                error.ControlByte, error.MissingSeparator => aegis.assert.never("neither is looked for"),
-            };
-            const line = (read orelse return null).line;
-            // A line whole in the stream's own buffer is a slice of it,
-            // which the next line is read over.
-            const buffer = in.reader().buffer;
-            if (@intFromPtr(line.ptr) -% @intFromPtr(buffer.ptr) < buffer.len) return try Job.create(c, try c.gpa.dupe(u8, line));
-            const job = try Job.create(c, "");
-            job.lines = lines;
-            job.line = line;
-            kept = true;
-            return job;
-        }
-    }
-
-    /// Refuses a message longer than the server reads, under the id it has
-    /// (`id`, its member's JSON) where that is one a request may have; under
-    /// null where it is none, or was not kept, or is that of a request of the
-    /// session's own, whose answer the message may be.
-    fn refuseLong(c: *Connection, io: Io, id: ?strand.json.Raw) ServeError!void {
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        var named: ?wire.Id = if (id) |raw| wire.idFrom(arena.allocator(), raw.bytes, c.server.jsonLimits()) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.Invalid => null,
-        } else null;
-        if (named) |n| if (c.session) |session| if (session.awaits(io, n)) {
-            named = null;
+        c.peer.keepAlive(io) catch |err| return switch (err) {
+            error.Canceled => error.Canceled,
+            error.Closed, error.OutOfMemory => error.WriteFailed,
         };
-        return c.writeFailure(io, named, .invalid_request, "the message is longer than the server reads");
     }
 
-    fn dispatch(c: *Connection, io: Io, job: *Job) ServeError!void {
-        // A batch, on a session whose revision has them (2025-03-26 and
-        // 2024-11-05); anywhere else the decode refuses it.
-        if (wire.isBatch(job.line)) if (c.session) |session| if (session.revision(io).batches()) return c.dispatchBatch(io, job, session);
-        var fault: wire.Diagnostics = .{};
-        const message = wire.decode(job.arena.allocator(), job.line, .{ .diagnostics = &fault, .limits = c.server.jsonLimits() }) catch |err| {
-            // The id the refusal names is the job's.
-            defer job.destroy();
-            return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.Malformed, error.Invalid => c.writeFailure(io, fault.id, fault.code, fault.reason),
-            };
+    // What the client says, one message at a time, in the order it came.
+
+    fn from(h: *Peer.Handler) *Connection {
+        return @alignCast(@fieldParentPtr("handler", h));
+    }
+
+    /// A request, answered on a task of its own.
+    fn asked(h: *Peer.Handler, io: Io, q: *Peer.Incoming) Peer.Handler.Error!void {
+        const c = Connection.from(h);
+        const job = c.jobOf(q) catch |err| {
+            q.drop(io);
+            return err;
         };
-        switch (message) {
-            .request => |request| {
-                job.request = request;
-                const opens = std.mem.eql(u8, request.method, "initialize");
-                // Which era answers it is decided here, in reading order.
-                const of_session = (opens or c.session != null) and (sessionEra(job) catch |err| {
-                    job.destroy();
-                    return err;
-                });
-                if (opens and c.session == null and of_session) {
-                    const session = c.gpa.create(compat.Session) catch |err| {
-                        job.destroy();
-                        return err;
-                    };
-                    session.* = .init(c.gpa, c.server, c.options.session);
-                    session.principal = c.principal;
-                    c.session = session;
-                }
-                job.session = if (of_session) c.session else null;
-                const admitted = c.admit(io, job) catch |err| {
-                    job.destroy();
-                    return err;
-                };
-                if (!admitted) {
-                    // The id the refusal names is the job's.
-                    defer job.destroy();
-                    return c.writeFailure(io, request.id, .internal_error, "the server is answering as many requests as it takes at once");
-                }
-                // What sets the session's state (the handshake, the log
-                // level, subscriptions) is answered before the next line is
-                // read, so the requests after it find it set. Answered on
-                // this task, a cancel of it is this task's to return.
-                if (job.session != null and setsSession(request.method)) return Job.run(job, io);
-                c.group.concurrent(io, Job.run, .{ job, io }) catch {
-                    // No task to spare: answered here, before the next line
-                    // is read.
-                    return Job.run(job, io);
-                };
-            },
-            .notification => |n| {
-                defer job.destroy();
-                try c.notice(io, job.arena.allocator(), n);
-            },
-            // Answers to requests the session sent (2025-11-25 and before).
-            .result, .failure => {
-                defer job.destroy();
-                if (c.session) |session| session.deliver(io, message);
-            },
+        const opens = std.mem.eql(u8, q.method, "initialize");
+        const session = job.session;
+        try c.start(io, job);
+        // Answered by now, so the session has its revision.
+        if (opens) if (session) |s| {
+            h.batchFn = if (s.revision(io).batches()) batched else null;
+        };
+    }
+
+    /// The request `q` as a job, in `q`'s own memory. Which era answers it is
+    /// decided here, in reading order.
+    fn jobOf(c: *Connection, q: *Peer.Incoming) Allocator.Error!*Job {
+        const opens = std.mem.eql(u8, q.method, "initialize");
+        const of_session = (opens or c.session != null) and try c.sessionEra(q);
+        const job = try q.arena.allocator().create(Job);
+        if (of_session and c.session == null) {
+            const session = try c.gpa.create(compat.Session);
+            session.* = .init(c.gpa, c.server, c.options.session);
+            session.principal = c.principal;
+            c.session = session;
         }
+        job.* = .{ .conn = c, .q = q, .session = if (of_session) c.session else null };
+        return job;
+    }
+
+    /// Answers `job` on a task of its own.
+    fn start(c: *Connection, io: Io, job: *Job) Io.Cancelable!void {
+        if (job.streaming()) {
+            // Before the next message is read, which may be its cancel.
+            var held = c.streams.acquireUncancelable(io);
+            defer held.deinit(io);
+            held.value().append(&job.node);
+        }
+        // What sets the session's state (the handshake, the log level,
+        // subscriptions) is answered before the next message is read, so the
+        // requests after it find it set. Answered on this task, a cancel of
+        // it is this task's to return.
+        if (job.session != null and setsSession(job.q.method)) return job.run(io);
+        // No task to spare: answered here, before the next message is read.
+        c.group.concurrent(io, Job.run, .{ job, io }) catch return job.run(io);
+    }
+
+    fn told(h: *Peer.Handler, io: Io, arena: Allocator, n: wire.Notification) Peer.Handler.Error!void {
+        return Connection.from(h).notice(io, arena, n);
     }
 
     /// A notification from the client: a request canceled, or the session
     /// begun.
-    fn notice(c: *Connection, io: Io, arena: Allocator, n: wire.Notification) ServeError!void {
-        if (std.mem.eql(u8, n.method, wire.notifications.canceled)) try c.cancel(io, arena, n.params);
+    fn notice(c: *Connection, io: Io, arena: Allocator, n: wire.Notification) (Io.Cancelable || Io.ConcurrentError || Allocator.Error)!void {
+        if (std.mem.eql(u8, n.method, wire.notifications.canceled)) {
+            const id = try notices.canceled(arena, n.params, c.server.jsonLimits()) orelse return;
+            return c.cancel(io, id);
+        }
         if (std.mem.eql(u8, n.method, wire.notifications.initialized)) if (c.session) |session| {
             if (session.initialized(io)) {
                 // The session's list changes go out on stdout from here.
@@ -409,31 +227,54 @@ pub const Connection = struct {
         };
     }
 
-    /// A batch's elements, each as `dispatch` takes one message: its
-    /// requests run as tasks whose answers go out together, one array on one
-    /// line, once the last is answered (none when it held no request, or
-    /// none was answered). `initialize` is refused inside one (2025-03-26).
-    fn dispatchBatch(c: *Connection, io: Io, job: *Job, session: *compat.Session) ServeError!void {
+    /// `notifications/cancelled`: the request `id`, if still running, is
+    /// canceled. One that is not, or is answered already, is passed over
+    /// (cancellation §error handling).
+    fn cancel(c: *Connection, io: Io, id: wire.Id) void {
+        // One that came by itself is marked already, one in a batch is not.
+        c.peer.cancel(io, id);
+        var held = c.streams.acquireUncancelable(io);
+        defer held.deinit(io);
+        var node = held.value().first;
+        while (node) |n| : (node = n.next) {
+            const job = Job.of(n);
+            if (job.q.id.eql(id)) job.stop(io);
+        }
+    }
+
+    /// An answer to a request the session sent (2025-11-25 and before). Of
+    /// one too long only the id is known: whether the session waits for it.
+    fn answered(h: *Peer.Handler, io: Io, id: wire.Id, answer: Peer.Answer) bool {
+        const session = Connection.from(h).session orelse return false;
+        switch (answer) {
+            .result => |result| session.deliver(io, .{ .result = .{ .id = id, .result = result } }),
+            .failure => |failure| session.deliver(io, .{ .failure = failure }),
+            .too_long => return session.awaits(io, id),
+            .out_of_memory, .closed => return false,
+        }
+        return true;
+    }
+
+    /// A batch's elements, each as one message is taken: its requests run as
+    /// tasks whose answers go out together, one array on one line, once the
+    /// last is answered (none when it held no request, or none was
+    /// answered). `initialize` is refused inside one (2025-03-26).
+    fn batched(h: *Peer.Handler, io: Io, line: Peer.Line) Peer.Handler.Error!void {
+        const c = Connection.from(h);
+        const session = c.session orelse aegis.assert.never("batches are taken once a session has them");
+        const batch = try Batch.create(c, line);
         var fault: wire.Diagnostics = .{};
-        const elements = wire.decodeBatch(job.arena.allocator(), job.line, .{ .diagnostics = &fault, .limits = c.server.jsonLimits() }) catch |err| {
-            defer job.destroy();
+        const elements = wire.decodeBatch(batch.arena.allocator(), line.text, .{ .diagnostics = &fault, .limits = c.server.jsonLimits() }) catch |err| {
+            defer batch.destroy();
             return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
-                error.Malformed, error.Invalid => c.writeFailure(io, fault.id, fault.code, fault.reason),
+                error.Malformed, error.Invalid => c.peer.refuse(io, fault.id, fault.code, fault.reason),
             };
         };
-        var answers: compat.Answers = .init(c.gpa, c.server);
-        if (!answers.take(elements)) {
-            defer job.destroy();
-            return c.writeFailure(io, null, .invalid_request, compat.Answers.too_many);
+        if (!batch.promise(io, elements)) {
+            defer batch.destroy();
+            return c.peer.refuse(io, null, .invalid_request, compat.Answers.too_many);
         }
-        // The batch holds the line its messages point into until its last
-        // answer is written.
-        const batch = c.gpa.create(Batch) catch |err| {
-            job.destroy();
-            return err;
-        };
-        batch.* = .{ .conn = c, .source = job, .held = .init(.{ .answers = answers }) };
         const taken = c.takeBatch(io, batch, session, elements);
         // The reader's hold: let go whatever came of the elements.
         const released = batch.release(io);
@@ -441,53 +282,33 @@ pub const Connection = struct {
         return released;
     }
 
-    /// The elements of `batch`, each as `dispatch` takes one message.
-    fn takeBatch(c: *Connection, io: Io, batch: *Batch, session: *compat.Session, elements: []const wire.Element) ServeError!void {
-        const job = batch.source;
-        for (elements) |element| {
-            const message = switch (element.read) {
-                .refused => |f| {
-                    try batch.addFailure(io, f.id, f.code, f.reason);
-                    continue;
-                },
-                .message => |m| m,
-            };
-            switch (message) {
-                .request => |request| {
-                    if (std.mem.eql(u8, request.method, "initialize")) {
-                        try batch.addFailure(io, request.id, .invalid_request, "initialize is not sent in a batch");
-                        continue;
-                    }
-                    const member = try Job.create(c, "");
-                    member.request = request;
-                    member.session = session;
-                    member.batch = batch;
-                    const admitted = c.admit(io, member) catch |err| {
-                        member.destroy();
-                        return err;
-                    };
-                    if (!admitted) {
-                        member.destroy();
-                        try batch.addFailure(io, request.id, .internal_error, "the server is answering as many requests as it takes at once");
-                        continue;
-                    }
-                    batch.hold(io);
-                    if (setsSession(request.method)) {
-                        try Job.run(member, io);
-                        continue;
-                    }
-                    c.group.concurrent(io, Job.run, .{ member, io }) catch try Job.run(member, io);
-                },
-                .notification => |n| try c.notice(io, job.arena.allocator(), n),
+    fn takeBatch(c: *Connection, io: Io, batch: *Batch, session: *compat.Session, elements: []const wire.Element) Peer.Handler.Error!void {
+        for (elements) |element| switch (element.read) {
+            .refused => |f| try batch.addFailure(io, f.id, f.code, f.reason),
+            .message => |message| switch (message) {
+                .request => |request| try c.takeMember(io, batch, session, request),
+                .notification => |n| try c.notice(io, batch.arena.allocator(), n),
                 .result, .failure => session.deliver(io, message),
-            }
-        }
+            },
+        };
     }
 
-    /// Ends the session's stream, which returns on its own: the connection's
-    /// group waits for it, as for the requests.
-    fn endSession(c: *Connection, io: Io) void {
-        if (c.session) |session| session.end(io);
+    /// One request of a batch's.
+    fn takeMember(c: *Connection, io: Io, batch: *Batch, session: *compat.Session, request: wire.Request) (Io.Cancelable || Allocator.Error)!void {
+        if (std.mem.eql(u8, request.method, "initialize"))
+            return batch.addFailure(io, request.id, .invalid_request, "initialize is not sent in a batch");
+        const q = c.peer.admit(io, request) catch |err| return switch (err) {
+            error.Busy => batch.addFailure(io, request.id, .internal_error, busy),
+            error.Canceled => error.Canceled,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+        const job = q.arena.allocator().create(Job) catch |err| {
+            q.drop(io);
+            return err;
+        };
+        job.* = .{ .conn = c, .q = q, .session = session, .batch = batch };
+        batch.hold(io);
+        return c.start(io, job);
     }
 
     fn setsSession(method: []const u8) bool {
@@ -498,8 +319,8 @@ pub const Connection = struct {
 
     /// Whether a request belongs to the session: its handshake, or one
     /// without the version a 2026-07-28 request carries in its `_meta`.
-    fn sessionEra(job: *Job) Allocator.Error!bool {
-        const m = meta.read(job.arena.allocator(), job.request.params, job.conn.server.jsonLimits()) catch |err| switch (err) {
+    fn sessionEra(c: *const Connection, q: *Peer.Incoming) Allocator.Error!bool {
+        const m = meta.read(q.arena.allocator(), q.params, c.server.jsonLimits()) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Malformed => return true,
         };
@@ -521,85 +342,7 @@ pub const Connection = struct {
 
     fn sendLine(t: *Sink.Target, io: Io, message: []const u8) Sink.SendError!void {
         const c: *Connection = @alignCast(@fieldParentPtr("target", t));
-        c.send(io, message) catch |err| return switch (err) {
-            error.Canceled => error.Canceled,
-            error.WriteFailed => error.Closed,
-        };
-    }
-
-    /// Adds `job` to the requests in flight, unless they are at the bound.
-    fn admit(c: *Connection, io: Io, job: *Job) (Io.Cancelable || Allocator.Error)!bool {
-        var held = try c.jobs.acquire(io);
-        defer held.deinit(io);
-        const jobs = held.value();
-        if (jobs.items.len >= c.options.max_in_flight) return false;
-        try jobs.append(c.gpa, job);
-        return true;
-    }
-
-    /// Ends every `subscriptions/listen` in flight, unanswered.
-    fn endStreams(c: *Connection, io: Io) void {
-        var held = c.jobs.acquireUncancelable(io);
-        defer held.deinit(io);
-        for (held.value().items) |j| if (j.streams()) j.stop(io);
-    }
-
-    fn retire(c: *Connection, io: Io, job: *Job) void {
-        var held = c.jobs.acquireUncancelable(io);
-        defer held.deinit(io);
-        const jobs = held.value();
-        for (jobs.items, 0..) |j, i| if (j == job) {
-            _ = jobs.swapRemove(i);
-            return;
-        };
-    }
-
-    /// `notifications/cancelled`: the request it names, if still running,
-    /// is canceled. One it does not name, or one already answered, is
-    /// passed over (cancellation §error handling).
-    fn cancel(c: *Connection, io: Io, arena: Allocator, params: ?[]const u8) ServeError!void {
-        const id = try notices.canceled(arena, params, c.server.jsonLimits()) orelse return;
-        var held = try c.jobs.acquire(io);
-        defer held.deinit(io);
-        for (held.value().items) |j| if (j.request.id.eql(id)) j.stop(io);
-    }
-
-    /// Writes `message`, whole: one its task is canceled in is finished by
-    /// the next to write.
-    fn send(c: *Connection, io: Io, message: []const u8) error{ WriteFailed, Canceled }!void {
-        var held = try c.out.acquire(io);
-        defer held.deinit(io);
-        const writing = held.value();
-        return writing.messages.send(c.gpa, writing.out, message, "");
-    }
-
-    /// Writes a request's answer, whole. Its request's cancel does not reach
-    /// it; the connection's end does, and nothing is written after.
-    fn sendAnswer(c: *Connection, io: Io, id: wire.Id, answer: Server.Answer) error{ WriteFailed, Canceled }!void {
-        var held = try c.out.acquire(io);
-        defer held.deinit(io);
-        const writing = held.value();
-        try writing.messages.finish(c.gpa, writing.out);
-        const end = try writing.out.beginFn(writing.out);
-        answer.write(end.writer(), id) catch |err| {
-            writing.messages.torn = true;
-            return end.settle(err);
-        };
-        writing.out.endFn(writing.out) catch |err| {
-            writing.messages.keep(c.gpa, end, "", "");
-            return err;
-        };
-    }
-
-    fn writeFailure(c: *Connection, io: Io, id: ?wire.Id, code: wire.Code, message: []const u8) error{ WriteFailed, Canceled }!void {
-        var buffer: [512]u8 = undefined;
-        var w: Io.Writer = .fixed(&buffer);
-        wire.writeFailure(&w, .{ .id = id, .code = code, .message = message, .data = null }, .{}) catch {
-            // An id too long for the buffer: answered without it.
-            w = .fixed(&buffer);
-            wire.writeFailure(&w, .{ .id = null, .code = code, .message = message, .data = null }, .{}) catch aegis.assert.never("each of the connection's own failure messages fits the buffer");
-        };
-        return c.send(io, w.buffered());
+        return c.peer.send(io, message);
     }
 };
 
@@ -607,8 +350,9 @@ pub const Connection = struct {
 /// when the last request still running lets go of it.
 const Batch = struct {
     conn: *Connection,
-    /// The batch's line, which its requests point into.
-    source: *Job,
+    /// The batch's line, which its requests point into, or into the arena.
+    line: Peer.Line,
+    arena: std.heap.ArenaAllocator,
     held: aegis.BlockingGuarded(Held),
 
     const Held = struct {
@@ -617,10 +361,35 @@ const Batch = struct {
         answers: compat.Answers,
     };
 
+    /// `line` is the batch's from here, whatever is returned.
+    fn create(c: *Connection, line: Peer.Line) Allocator.Error!*Batch {
+        errdefer line.free(c.gpa);
+        const b = try c.gpa.create(Batch);
+        b.* = .{ .conn = c, .line = line, .arena = .init(c.gpa), .held = .init(.{ .answers = .init(c.gpa, c.server) }) };
+        return b;
+    }
+
+    /// No other task reaches the batch.
+    fn destroy(b: *Batch) void {
+        const gpa = b.conn.gpa;
+        b.held.teardown().answers.deinit();
+        b.arena.deinit();
+        b.line.free(gpa);
+        gpa.destroy(b);
+    }
+
     fn hold(b: *Batch, io: Io) void {
         var held = b.held.acquireUncancelable(io);
         defer held.deinit(io);
         held.value().holders += 1;
+    }
+
+    /// Room for an answer to each of `elements`; false: they do not all have
+    /// it.
+    fn promise(b: *Batch, io: Io, elements: []const wire.Element) bool {
+        var held = b.held.acquireUncancelable(io);
+        defer held.deinit(io);
+        return held.value().answers.take(elements);
     }
 
     /// The answer to one element, `id` null where a refused one's does not
@@ -639,23 +408,22 @@ const Batch = struct {
     /// `Canceled`: the last holder's task was, while the array waited to go
     /// out.
     fn release(b: *Batch, io: Io) Io.Cancelable!void {
-        const c = b.conn;
-        {
+        const array = blk: {
             var held = b.held.acquireUncancelable(io);
             defer held.deinit(io);
             const a = held.value();
             a.holders -= 1;
             if (a.holders != 0) return;
-        }
-        // The last holder: no other task reaches the batch.
-        const answers = &b.held.teardown().answers;
-        defer {
-            answers.deinit();
-            b.source.destroy();
-            c.gpa.destroy(b);
-        }
+            break :blk a.answers.array();
+        };
+        // The last holder.
+        defer b.destroy();
         // No answer: nothing is written.
-        return wentOut(c.send(io, answers.array() orelse return));
+        b.conn.peer.send(io, array orelse return) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            // The client is gone, and the reader sees its end.
+            error.Closed, error.OutOfMemory => {},
+        };
     }
 };
 
@@ -670,58 +438,38 @@ fn wentOut(written: Peer.Incoming.SettleError!void) Io.Cancelable!void {
     };
 }
 
-/// One request: its bytes, its arena, and its cancellation.
+/// One request being answered, in the request's own memory: both are freed as
+/// it is settled.
 const Job = struct {
     conn: *Connection,
-    arena: std.heap.ArenaAllocator,
-    /// The message, which the request's strings point into; empty for one a
-    /// batch's line holds. In the buffer of `lines` where there is one, else
-    /// on the connection's allocator.
-    line: []const u8,
-    lines: ?strand.jsonl.LineReader = null,
-    request: wire.Request = undefined,
-    /// Set by `notifications/cancelled`; the request's task waits on it.
-    cancel: aegis.Signal(void) = .{},
+    /// The request. Once its `canceled` is set, nothing more is written for
+    /// it.
+    q: *Peer.Incoming,
     /// How a stream the request opens is ended (`subscriptions/listen`).
     end: subscriptions.End = .{},
-    /// Once set, nothing more is written for the request.
-    canceled: aegis.Atomic(Canceled) = .init(.running),
+    /// Its place among the connection's streams.
+    node: std.DoublyLinkedList.Node = .{},
     /// The session that answers the request, or null for the core.
     session: ?*compat.Session = null,
     /// The batch the request came in, whose array its answer joins.
     batch: ?*Batch = null,
     target: Sink.Target = .{ .sendFn = sendFn },
 
-    const Canceled = enum(u8) { running, canceled };
-
-    /// `line`, on the connection's allocator, is the job's from here,
-    /// whatever is returned.
-    fn create(conn: *Connection, line: []const u8) Allocator.Error!*Job {
-        errdefer conn.gpa.free(line);
-        const job = try conn.gpa.create(Job);
-        job.* = .{ .conn = conn, .arena = .init(conn.gpa), .line = line };
-        return job;
+    fn of(node: *std.DoublyLinkedList.Node) *Job {
+        return @alignCast(@fieldParentPtr("node", node));
     }
 
     /// Whether the request is a stream, which ends by its own act.
-    fn streams(job: *const Job) bool {
-        return std.mem.eql(u8, job.request.method, "subscriptions/listen");
+    fn streaming(job: *const Job) bool {
+        return std.mem.eql(u8, job.q.method, "subscriptions/listen");
     }
 
-    /// The client's cancellation, or its input's end: nothing more is
-    /// written for the request. A stream is ended, and returns on its own;
-    /// anything else is stopped where it is.
+    /// Ends a stream, by its client's cancel or its input's end: nothing more
+    /// is written for it, and it returns on its own.
     fn stop(job: *Job, io: Io) void {
-        // Stopped already: the request's task sees the first stop.
-        if (job.canceled.swap(.canceled, .acq_rel) == .canceled) return;
-        if (job.streams()) job.end.end(io) else aegis.assert.invariant(job.cancel.set(io, {}), "a request's cancel is set by its first stop alone");
-    }
-
-    fn destroy(job: *Job) void {
-        const gpa = job.conn.gpa;
-        job.arena.deinit();
-        if (job.lines) |*lines| lines.deinit() else gpa.free(job.line);
-        gpa.destroy(job);
+        // One canceled is marked already.
+        _ = job.q.canceled.set(io, {});
+        job.end.end(io);
     }
 
     const Outcome = union(enum) {
@@ -733,88 +481,97 @@ const Job = struct {
     /// frees it. `Canceled`: the task running it was canceled (on `serve`'s
     /// own task, `serve` returns it); nothing is answered then.
     fn run(job: *Job, io: Io) Io.Cancelable!void {
-        const c = job.conn;
         const batch = job.batch;
-        const ran = job.respond(io);
-        c.retire(io, job);
-        job.destroy();
+        const replied = job.respond(io);
+        if (job.streaming()) {
+            var held = job.conn.streams.acquireUncancelable(io);
+            defer held.deinit(io);
+            held.value().remove(&job.node);
+        }
+        const ran = job.finish(io, replied);
         if (batch) |b| try b.release(io);
         return ran;
     }
 
-    fn respond(job: *Job, io: Io) Io.Cancelable!void {
+    /// What the handler returns, in the request's memory; `Closed` where its
+    /// client canceled it first. Every task started for it has ended.
+    fn respond(job: *Job, io: Io) Server.HandleError!Server.Reply {
         var gate: Gate = .{ .to = .{ .target = &job.target, .end = &job.end } };
+        // A stream returns on its own once it is ended.
+        if (job.streaming()) return job.answer(io, gate.sink());
         var buffer: [2]Outcome = undefined;
         var select: Io.Select(Outcome) = .init(io, &buffer);
-        // Every task of the select has ended before the job's memory goes:
-        // a task still finishing would write into what is freed. What they
-        // return lives in the job's arena.
         defer select.cancelDiscard();
         select.concurrent(.done, answer, .{ job, io, gate.sink() }) catch {
             // No task to spare for watching: answered here, where a cancel
             // the handler meets is this task's (its client's cancel reaches
             // it only through its sink, as `Closed`).
-            return job.finish(io, job.answer(io, gate.sink()));
+            return job.answer(io, gate.sink());
         };
-        select.concurrent(.canceled, waitCancel, .{ &job.cancel, io }) catch {
+        select.concurrent(.canceled, waitCancel, .{ &job.q.canceled, io }) catch {
             const result = try select.await();
-            return job.finish(io, result.done);
+            return result.done;
         };
         switch (try select.await()) {
-            .done => |result| return job.finish(io, result),
+            .done => |result| return result,
             // Canceled by its client: the request's task ends; nothing is
             // answered.
-            .canceled => if (!job.conn.resumes) try gate.shut(io),
+            .canceled => {
+                if (!job.conn.resumes) try gate.shut(io);
+                return error.Closed;
+            },
         }
     }
 
     fn answer(job: *Job, io: Io, sink: Sink) Server.HandleError!Server.Reply {
         const c = job.conn;
-        if (job.session) |session| return session.handle(io, job.arena.allocator(), job.request, sink);
-        return c.server.serve(io, job.arena.allocator(), job.request, c.principal, sink);
+        const request: wire.Request = .{ .id = job.q.id, .method = job.q.method, .params = job.q.params };
+        if (job.session) |session| return session.handle(io, job.q.arena.allocator(), request, sink);
+        return c.server.serve(io, job.q.arena.allocator(), request, c.principal, sink);
     }
 
-    fn waitCancel(cancel: *const aegis.Signal(void), io: Io) Io.Cancelable!void {
-        _ = try cancel.wait(io);
+    fn waitCancel(canceled: *const aegis.Signal(void), io: Io) Io.Cancelable!void {
+        _ = try canceled.wait(io);
     }
 
-    /// Writes what the handler returned. `Canceled`: the task running it
-    /// was, in the handler or while the answer waited to go out.
+    /// Writes what the handler returned, and frees the request, and this with
+    /// it. `Canceled`: the task running it was, in the handler or while the
+    /// answer waited to go out.
     fn finish(job: *Job, io: Io, result: Server.HandleError!Server.Reply) Io.Cancelable!void {
-        const c = job.conn;
-        const returned: ?Server.Reply = result catch |err| switch (err) {
+        const q = job.q;
+        const reply = result catch |err| switch (err) {
             // The task the handler ran on was canceled: nothing is answered,
             // and on `serve`'s own task `serve` returns it.
-            error.Canceled => return error.Canceled,
+            error.Canceled => {
+                q.drop(io);
+                return error.Canceled;
+            },
             // Nothing to answer: the stream is gone, or the client canceled
             // the request.
-            error.Closed => return,
-            error.OutOfMemory => null,
+            error.Closed => return q.drop(io),
+            error.OutOfMemory => return withoutMemory(q, io),
+        };
+        const out = job.conn.server.answerOf(q.arena.allocator(), reply) catch return withoutMemory(q, io);
+        const batch = job.batch orelse {
+            // It goes to the stream as it is written: a result is never
+            // copied into a message first.
+            return wentOut(q.answerWith(io, out));
         };
         // Canceled by its client: nothing more is written for it.
-        if (job.canceled.load(.acquire) == .canceled) return;
-        const reply = returned orelse return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory"));
-        const out = c.server.answerOf(job.arena.allocator(), reply) catch
-            return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory"));
-        if (job.batch) |batch| {
-            batch.add(io, job.request.id, out) catch
-                return wentOut(c.writeFailure(io, job.request.id, .internal_error, "out of memory"));
-            return;
-        }
-        // It goes to the stream as it is written: a result is never copied
-        // into a message first.
-        return wentOut(c.sendAnswer(io, job.request.id, out));
+        if (q.canceled.get() == null) batch.add(io, q.id, out) catch return withoutMemory(q, io);
+        return q.drop(io);
+    }
+
+    fn withoutMemory(q: *Peer.Incoming, io: Io) Io.Cancelable!void {
+        return wentOut(q.refuse(io, .internal_error, "out of memory", null));
     }
 
     fn sendFn(t: *Sink.Target, io: Io, message: []const u8) Sink.SendError!void {
         const job: *Job = @alignCast(@fieldParentPtr("target", t));
         // Canceled by its client: nothing more is written for it, which is
         // not a cancel of the task sending.
-        if (job.canceled.load(.acquire) == .canceled) return error.Closed;
-        job.conn.send(io, message) catch |err| return switch (err) {
-            error.Canceled => error.Canceled,
-            error.WriteFailed => error.Closed,
-        };
+        if (job.q.canceled.get() != null) return error.Closed;
+        return job.conn.peer.send(io, message);
     }
 };
 

@@ -105,7 +105,7 @@ const Session = struct {
     buffer: [256]u8 = undefined,
     /// The connection's messages, an event each. Once a write to the
     /// response is canceled it takes no other.
-    out: parley.stdio.Out = .{ .beginFn = begin, .endFn = end, .keepAliveFn = keepAlive, .resumes = false },
+    out: parley.Peer.Out = .{ .beginFn = begin, .endFn = end, .keepAliveFn = keepAlive, .resumes = false },
 
     /// Lets the POSTs waiting through: the endpoint event is written, or
     /// the stream ended first. Its stream's task alone calls it, once.
@@ -113,7 +113,7 @@ const Session = struct {
         aegis.assert.invariant(s.opened.set(io, {}), "a session is opened once, by its stream");
     }
 
-    fn begin(o: *parley.stdio.Out) parley.stdio.Out.Error!aegis.io.WriteEnd {
+    fn begin(o: *parley.Peer.Out) parley.Peer.Out.Error!aegis.io.WriteEnd {
         const s: *Session = @alignCast(@fieldParentPtr("out", o));
         const w = s.response.writer(s.io) catch |err| return failed(err);
         s.event = sse.EventWriter.begin(w, &s.buffer, .{ .type = "message" }) catch return s.response.failure();
@@ -126,13 +126,13 @@ const Session = struct {
         return s.response.failure();
     }
 
-    fn end(o: *parley.stdio.Out) parley.stdio.Out.Error!void {
+    fn end(o: *parley.Peer.Out) parley.Peer.Out.Error!void {
         const s: *Session = @alignCast(@fieldParentPtr("out", o));
         s.event.end() catch return s.response.failure();
         s.response.flush(s.io) catch |err| return failed(err);
     }
 
-    fn keepAlive(o: *parley.stdio.Out) parley.stdio.Out.Error!void {
+    fn keepAlive(o: *parley.Peer.Out) parley.Peer.Out.Error!void {
         const s: *Session = @alignCast(@fieldParentPtr("out", o));
         const w = s.response.writer(s.io) catch |err| return failed(err);
         w.writeAll(":\n\n") catch return s.response.failure();
@@ -140,7 +140,7 @@ const Session = struct {
     }
 
     /// A response's refusal: its cancel, or a stream that cannot be written.
-    fn failed(err: Response.Error) parley.stdio.Out.Error {
+    fn failed(err: Response.Error) parley.Peer.Out.Error {
         return if (err == error.Canceled) error.Canceled else error.WriteFailed;
     }
 };

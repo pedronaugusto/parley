@@ -409,22 +409,22 @@ test "a request answered on serve's own task, canceled there, ends serve Cancele
 /// Messages a line each into `written`; `keepAliveFn` holds the stream
 /// until `let_go`, so another message waits for its turn.
 const Holding = struct {
-    out: stdio.Out = .{ .beginFn = begin, .endFn = end, .keepAliveFn = hold },
+    out: parley.Peer.Out = .{ .beginFn = begin, .endFn = end, .keepAliveFn = hold },
     written: std.Io.Writer.Allocating,
     holding: std.atomic.Value(bool) = .init(false),
     let_go: std.Io.Event = .unset,
 
-    fn begin(o: *stdio.Out) stdio.Out.Error!aegis.io.WriteEnd {
+    fn begin(o: *parley.Peer.Out) parley.Peer.Out.Error!aegis.io.WriteEnd {
         const h: *Holding = @alignCast(@fieldParentPtr("out", o));
         return .causeless(&h.written.writer);
     }
 
-    fn end(o: *stdio.Out) stdio.Out.Error!void {
+    fn end(o: *parley.Peer.Out) parley.Peer.Out.Error!void {
         const h: *Holding = @alignCast(@fieldParentPtr("out", o));
         h.written.writer.writeByte('\n') catch return error.WriteFailed;
     }
 
-    fn hold(o: *stdio.Out) stdio.Out.Error!void {
+    fn hold(o: *parley.Peer.Out) parley.Peer.Out.Error!void {
         const h: *Holding = @alignCast(@fieldParentPtr("out", o));
         h.holding.store(true, .release);
         h.let_go.waitUncancelable(testing.io);
