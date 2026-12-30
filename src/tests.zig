@@ -26,5 +26,7 @@ test {
     _ = @import("Subscription.zig");
     _ = @import("acp/types_test.zig");
     _ = @import("acp/show_test.zig");
+    _ = @import("acp/v1_test.zig");
+    _ = @import("acp/v1_schema_test.zig");
     _ = @import("acp/property_test.zig");
 }

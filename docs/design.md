@@ -62,7 +62,9 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   content has members MCP's has not, and its sets are open. Where two versions name one thing twice, the later name
   is used; where they mean different things, the type has both. A word or a kind nobody named yet is kept, a known
   kind with a body that does not read is an error, and a field of an update says whether it was left out, null or
-  given (`types.Patch`). What an agent wrote is spelled out for a screen by `acp.show`, and what may hold a
+  given (`types.Patch`). A version's own names and shapes are in one file (`acp/v1.zig`), which makes `types` of
+  them and them of `types`; its tests read every example of the protocol's pages and hold each method and kind of
+  update against the protocol's schema (`testdata/acp`). What an agent wrote is spelled out for a screen by `acp.show`, and what may hold a
   credential prints as its name.
 - **Not built:** HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).

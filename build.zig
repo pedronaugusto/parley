@@ -339,6 +339,8 @@ fn suite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, opti
         // The validation tests give their clients and servers strand_schema's
         // validator: the one place parley's own module meets the module above it.
         module.addImport("parley.validation", package.module("parley.validation")); // made by `dev`
+        // Examples and schemas the tests read, outside src/ and the paths a project fetches.
+        module.addImport("testdata", b.createModule(.{ .root_source_file = package.path("testdata/root.zig") }));
     }
     return b.addTest(.{ .name = name, .filters = filters, .root_module = module });
 }

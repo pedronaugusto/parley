@@ -2,7 +2,13 @@
 //! test run, and by the fuzzer under `bay properties --fuzz`.
 const std = @import("std");
 const shake = @import("shakedown");
+const strand = @import("strand");
+const mcp = @import("../types.zig");
+const wire = @import("../wire.zig");
 const show = @import("show.zig");
+const v1 = @import("v1.zig");
+
+const limits = wire.limitsFor(wire.default_message);
 
 /// The text `written` spells, or an error where it is not a writing of
 /// `show`'s.
@@ -83,4 +89,50 @@ fn hosted(_: void, c: *shake.Case) !void {
 
 test "the host of any URL is a host, from the URL" {
     try shake.check(std.testing.allocator, {}, hosted, .{ .cases = 2000 });
+}
+
+const updates = [_][]const u8{
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hi\"}}}",
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"title\":\"T\",\"kind\":\"edit\",\"content\":[{\"type\":\"diff\",\"path\":\"/a\",\"newText\":\"b\"}]}}",
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"plan_update\",\"plan\":{\"type\":\"items\",\"planId\":\"p\",\"entries\":[]}}}",
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":5,\"size\":9,\"cost\":{\"amount\":0.5,\"currency\":\"USD\"}}}",
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"type\":\"select\",\"id\":\"i\",\"name\":\"n\",\"currentValue\":\"v\",\"options\":[{\"value\":\"v\",\"name\":\"V\"}]}]}}",
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"c\",\"state\":{\"state\":\"idle\"},\"title\":null}}",
+    "{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"_ours\",\"n\":[1,2]}}",
+};
+
+fn encoded(gpa: std.mem.Allocator, value: anytype) ![]const u8 {
+    return (try strand.json.Raw.encode(gpa, value, mcp.valueOptions(gpa, limits))).bytes;
+}
+
+/// Any params of an update: they are refused, or they are written as bytes
+/// that read as the same, and what `types` makes of them can be said again
+/// where it is a kind this package knows.
+fn anyUpdate(_: void, c: *shake.Case) !void {
+    var buffer: [512]u8 = undefined;
+    const input = shake.gen.mutated(c.source, &buffer, &updates);
+    const read = v1.read(v1.Updated, c.gpa, input, limits) catch |err| switch (err) {
+        error.Malformed => return,
+        error.OutOfMemory => return err,
+    };
+    const written = try encoded(c.gpa, read);
+    const again = try v1.read(v1.Updated, c.gpa, written, limits);
+    if (!std.mem.eql(u8, written, try encoded(c.gpa, again))) return error.NotTheSame;
+
+    const said = read.update.plain(c.gpa, limits) catch |err| switch (err) {
+        error.Malformed => return,
+        error.OutOfMemory => return err,
+    };
+    switch (said) {
+        .update => |update| {
+            if (update == .other) return if (read.update != .other) error.KindLost;
+            const back = try v1.Update.of(c.gpa, update, read.update == .tool_call);
+            if (std.meta.activeTag(back) != std.meta.activeTag(read.update)) return error.KindChanged;
+        },
+        .commands, .mode, .settings => {},
+    }
+}
+
+test "any update is refused, or says the same when it is written" {
+    try shake.check(std.testing.allocator, {}, anyUpdate, .{ .cases = 2000 });
 }

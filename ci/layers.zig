@@ -97,6 +97,7 @@ const package_references = [_]gantry.rules.ReferenceRule{
         "uplink",
         "conduit",
         "shakedown",
+        "testdata",
         "parley",
         "parley.http",
         "parley.validation",

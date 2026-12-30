@@ -1,0 +1,460 @@
+//! Version 1 on the wire: every example of its pages read and written back,
+//! as it is and by way of `types`, and what neither way may lose or invent.
+const std = @import("std");
+const strand = @import("strand");
+const testdata = @import("testdata");
+const mcp = @import("../types.zig");
+const wire = @import("../wire.zig");
+const types = @import("types.zig");
+const v1 = @import("v1.zig");
+
+const testing = std.testing;
+const json = strand.json;
+const Allocator = std.mem.Allocator;
+const Raw = json.Raw;
+const limits = wire.limitsFor(wire.default_message);
+
+/// A block of the protocol's pages (testdata/acp/README.md).
+const Example = struct {
+    name: []const u8,
+    part: Part,
+    of: []const u8,
+    block: Raw,
+
+    const Part = enum { params, result, @"error", fragment, extension };
+};
+
+/// A message's parts, of which a response has one.
+const Message = struct { params: ?Raw = null, result: ?Raw = null, @"error": ?Raw = null };
+
+/// The blocks that are not read here, and why.
+const left_out = [_]struct { name: []const u8, why: []const u8 }{
+    .{ .name = "extensibility2", .why = "a request of an extension's own" },
+    .{ .name = "extensibility3", .why = "the answer to it" },
+    .{ .name = "extensibility5", .why = "a notification of an extension's own" },
+};
+
+test "every example of the pages is read, and written back as it was" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var skipped: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, testdata.file("acp/v1/examples.jsonl"), '\n');
+    while (lines.next()) |line| {
+        const example = try v1.read(Example, a, line, limits);
+        errdefer std.log.err("{s}: {s}", .{ example.name, example.block.bytes });
+        const is_left_out = for (left_out) |left| {
+            if (std.mem.eql(u8, left.name, example.name)) break true;
+        } else false;
+        try testing.expectEqual(is_left_out, example.part == .extension);
+        if (is_left_out) {
+            skipped += 1;
+            continue;
+        }
+        const message: Message = if (example.part == .fragment) .{} else try v1.read(Message, a, example.block.bytes, limits);
+        switch (example.part) {
+            .params => try expectParams(a, example.of, message.params.?),
+            .result => try expectResult(a, example.of, message.result.?),
+            .@"error" => try expectRound(types.Failure, a, message.@"error".?),
+            .fragment => try expectFragment(a, example.of, example.block),
+            .extension => return error.ExampleNotRead,
+        }
+    }
+    try testing.expectEqual(left_out.len, skipped);
+}
+
+fn expectParams(a: Allocator, method: []const u8, bytes: Raw) !void {
+    inline for (.{ v1.agent, v1.client, v1.either }) |Side| {
+        inline for (@typeInfo(Side).@"struct".decl_names) |name| {
+            const known = comptime @field(Side, name);
+            if (std.mem.eql(u8, known.name, method)) return expectRound(known.Params, a, bytes);
+        }
+    }
+    return error.NoSuchMethod;
+}
+
+fn expectResult(a: Allocator, method: []const u8, bytes: Raw) !void {
+    inline for (.{ v1.agent, v1.client }) |Side| {
+        inline for (@typeInfo(Side).@"struct".decl_names) |name| {
+            const known = comptime @field(Side, name);
+            if (comptime known.Result) |Result| {
+                if (std.mem.eql(u8, known.name, method)) return expectRound(Result, a, bytes);
+            }
+        }
+    }
+    return error.NoSuchMethod;
+}
+
+fn expectFragment(a: Allocator, kind: []const u8, bytes: Raw) !void {
+    const Options = struct { options: []const v1.Entry };
+    const Capabilities = struct {
+        client_capabilities: v1.ClientCan,
+
+        pub const strand = .{ .rename_all = .camel_case };
+    };
+    inline for (.{
+        .{ "content", types.Content },
+        .{ "location", types.Location },
+        .{ "tool_content", v1.ToolContent },
+        .{ "mcp_server", v1.McpServer },
+        .{ "config_option", v1.ConfigOption },
+        .{ "auth_method", v1.AuthMethod },
+        .{ "options", Options },
+        .{ "initialize", Capabilities },
+    }) |known| {
+        if (std.mem.eql(u8, known[0], kind)) {
+            try expectRound(known[1], a, bytes);
+            // A way to sign in goes by way of `types` in its list.
+            return if (known[1] == v1.AuthMethod) expectWays(a, &.{bytes});
+        }
+    }
+    return error.NoSuchKind;
+}
+
+fn expectWays(a: Allocator, methods: []const Raw) !void {
+    const answer: v1.Initialized = .{ .protocol_version = 1, .auth_methods = methods };
+    const ways = try answer.signIns(a, limits);
+    const again = try v1.authMethods(a, ways, limits);
+    try testing.expectEqual(methods.len, again.len);
+    for (methods, again) |before, after| try expectSame(a, before, after);
+}
+
+/// `bytes` read as a `T` and written says what `bytes` did, and so it does
+/// by way of `types`.
+fn expectRound(comptime T: type, a: Allocator, bytes: Raw) !void {
+    const value = try v1.read(T, a, bytes.bytes, limits);
+    try expectSame(a, bytes, try encoded(a, value));
+    try expectSame(a, bytes, try encoded(a, try through(T, a, value)));
+}
+
+fn encoded(a: Allocator, value: anytype) !Raw {
+    return Raw.encode(a, value, mcp.valueOptions(a, limits));
+}
+
+/// Whether `after` says what the page's `before` does. A null on a page may
+/// be left out: the members of a result it stands in are optional.
+fn expectSame(a: Allocator, before: Raw, after: Raw) !void {
+    const page = try before.parse(json.Value, a, .{ .limits = limits });
+    const ours = try after.parse(json.Value, a, .{ .limits = limits });
+    if (same(page, ours)) return;
+    // They differ: this shows where.
+    try testing.expectEqualStrings(before.bytes, after.bytes);
+    return error.NotTheSame;
+}
+
+fn same(page: json.Value, ours: json.Value) bool {
+    if (page == .array and ours == .array) {
+        if (page.array.len != ours.array.len) return false;
+        for (page.array, ours.array) |x, y| if (!same(x, y)) return false;
+        return true;
+    }
+    if (page != .object or ours != .object) return page.eql(ours);
+    for (page.object) |member| {
+        const kept = ours.get(member.key) orelse {
+            if (member.value == .null_value) continue;
+            return false;
+        };
+        if (!same(member.value, kept)) return false;
+    }
+    // Nothing was added.
+    for (ours.object) |member| if (page.get(member.key) == null) return false;
+    return true;
+}
+
+/// `value` as `types` has it, and back; as it is, where it is all wire.
+fn through(comptime T: type, a: Allocator, value: T) !T {
+    var out = value;
+    switch (T) {
+        v1.Updated => out.update = try throughUpdate(a, value.update),
+        v1.Initialized => if (value.auth_methods != null) {
+            out.auth_methods = try v1.authMethods(a, try value.signIns(a, limits), limits);
+        },
+        v1.New, v1.Load => {
+            out.mcp_servers = try throughServers(a, value.mcp_servers);
+            out.config_options = try throughChosen(a, value.config_options);
+        },
+        v1.Reopen => {
+            if (value.mcp_servers) |servers| out.mcp_servers = try throughServers(a, servers);
+            out.config_options = try throughChosen(a, value.config_options);
+        },
+        v1.Opened, v1.Reopened => if (value.config_options) |options| {
+            out.config_options = try v1.configOptions(a, try v1.settings(a, value.modes, options, limits));
+        },
+        v1.OptionsNow => out.config_options = try v1.configOptions(a, try v1.settings(a, null, value.config_options, limits)),
+        v1.ConfigOption => out = try .of(a, try value.plain(a, limits)),
+        v1.McpServer => out = .of(try value.plain()),
+        v1.ToolContent => out = try .of(value.plain()),
+        v1.SetOption => out = .of(value.session_id, try value.plain()),
+        v1.AskPermission => out.tool_call = try .of(a, try value.tool_call.plain(a)),
+        v1.Elicit => out = try .of(try value.plain()),
+        v1.Stopped => out.stop_reason = try .of(value.stop_reason.plain()),
+        else => {},
+    }
+    return out;
+}
+
+fn throughUpdate(a: Allocator, update: v1.Update) !v1.Update {
+    return switch (try update.plain(a, limits)) {
+        .update => |plain| v1.Update.of(a, plain, update == .tool_call),
+        .commands => |commands| .{ .available_commands_update = try .of(a, commands) },
+        .mode => |id| .{ .current_mode_update = .{ .current_mode_id = id } },
+        .settings => |settings| .{ .config_option_update = .{ .config_options = try v1.configOptions(a, settings) } },
+    };
+}
+
+fn throughServers(a: Allocator, servers: []const v1.McpServer) ![]const v1.McpServer {
+    const out = try a.alloc(v1.McpServer, servers.len);
+    for (out, servers) |*to, from| to.* = .of(try from.plain());
+    return out;
+}
+
+fn throughChosen(a: Allocator, options: ?[]const v1.Chosen) !?[]const v1.Chosen {
+    const chosen = options orelse return null;
+    const out = try a.alloc(v1.Chosen, chosen.len);
+    for (out, chosen) |*to, from| to.* = .of(try from.plain());
+    return out;
+}
+
+fn said(a: Allocator, update: []const u8) !v1.Said {
+    return (try v1.read(v1.Update, a, update, limits)).plain(a, limits);
+}
+
+test "null in a tool call's update leaves the member as it was, and in a title's clears it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const tool = (try said(a, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"title\":null,\"content\":null,\"locations\":[],\"status\":\"failed\"}")).update.tool;
+    try testing.expect(tool.title == .keep);
+    try testing.expect(tool.content == .keep);
+    try testing.expectEqual(@as(usize, 0), tool.locations.set.len);
+    try testing.expect(tool.status.set == .failed);
+
+    const info = (try said(a, "{\"sessionUpdate\":\"session_info_update\",\"title\":null}")).update.info;
+    try testing.expect(info.title == .clear);
+    try testing.expect(info.updated_at == .keep);
+
+    const subagent = (try said(a, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"s\",\"capabilities\":{},\"cwd\":null}")).update.subagent;
+    try testing.expectEqual(false, subagent.can_cancel.set);
+    try testing.expect(subagent.cwd == .clear);
+    try testing.expect(subagent.title == .keep);
+}
+
+test "a kind of update nobody named is told by its name, and written back whole" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const bytes = "{\"sessionUpdate\":\"_ours.weather\",\"degrees\":21.50}";
+    const update = try v1.read(v1.Update, a, bytes, limits);
+    try testing.expectEqualStrings("_ours.weather", (try update.plain(a, limits)).update.other);
+    try testing.expectEqualStrings(bytes, (try encoded(a, update)).bytes);
+
+    // The type of a plan and of a setting are kept so too.
+    const plan = (try said(a, "{\"sessionUpdate\":\"plan_update\",\"plan\":{\"type\":\"graph\",\"planId\":\"p\",\"edges\":[]}}")).update.plan;
+    try testing.expectEqualStrings("p", plan.id.?);
+    try testing.expectEqualStrings("{\"type\":\"graph\",\"planId\":\"p\",\"edges\":[]}", plan.what.other.bytes);
+    const option = try v1.read(v1.ConfigOption, a, "{\"type\":\"range\",\"id\":\"i\",\"name\":\"n\",\"max\":3}", limits);
+    const setting = try option.plain(a, limits);
+    try testing.expectEqualStrings("i", setting.id);
+    try testing.expectEqualStrings("{\"type\":\"range\",\"id\":\"i\",\"name\":\"n\",\"max\":3}", setting.value.other.bytes);
+}
+
+test "a known kind with a body that does not read is an error" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const bad = [_][]const u8{
+        "{\"sessionUpdate\":\"agent_message_chunk\"}",
+        "{\"sessionUpdate\":\"usage_update\",\"used\":1}",
+        "{\"sessionUpdate\":\"usage_update\",\"used\":-1,\"size\":2}",
+        "{\"sessionUpdate\":\"plan_update\",\"plan\":{\"type\":\"items\",\"planId\":\"p\"}}",
+        "{\"sessionUpdate\":\"plan_update\",\"plan\":{\"type\":\"graph\"}}",
+        // The first of a tool call has a title, and a compaction a status.
+        "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\"}",
+        "{\"sessionUpdate\":\"compaction_update\",\"compactionId\":\"c\"}",
+        "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"type\":\"select\",\"id\":\"i\",\"name\":\"n\",\"currentValue\":\"v\",\"options\":[{\"name\":\"no value\"}]}]}",
+        "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"type\":\"boolean\",\"id\":\"i\",\"name\":\"n\",\"currentValue\":\"on\"}]}",
+        "{\"update\":\"agent_message_chunk\"}",
+        "[]",
+        "",
+    };
+    for (bad) |bytes| try testing.expectError(error.Malformed, said(a, bytes));
+}
+
+test "params left out are read as an empty object" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const nothing = try v1.read(v1.Done, a, null, limits);
+    try testing.expectEqualStrings("{}", (try encoded(a, nothing)).bytes);
+    try testing.expectError(error.Malformed, v1.read(v1.InSession, a, null, limits));
+}
+
+test "what version 1 cannot say is not said" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const unsayable = [_]types.Update{
+        .{ .message = .{ .from = .agent, .message_id = "m" } },
+        .{ .terminal_chunk = .{ .id = "t", .data = "" } },
+        .{ .other = "_ours.weather" },
+        .{ .tool = .{ .id = "t", .title = .clear } },
+        .{ .tool = .{ .id = "t", .content = .{ .set = &.{.{ .diff = .{ .changes = .{ .changes = &.{} } } }} } } },
+        .{ .usage = .{ .used = .{ .set = 1 } } },
+        .{ .compaction = .{ .id = "c" } },
+        .{ .plan = .{ .what = .{ .markdown = .{ .content = "" } } } },
+    };
+    for (unsayable) |update| try testing.expectError(error.Unsayable, v1.Update.of(a, update, false));
+
+    // The first of a tool call has a title here.
+    const untitled: types.Update = .{ .tool = .{ .id = "t" } };
+    try testing.expectError(error.Unsayable, v1.Update.of(a, untitled, true));
+    try testing.expectEqualStrings("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\"}", (try encoded(a, try v1.Update.of(a, untitled, false))).bytes);
+    // A list cleared is an empty one.
+    const emptied: types.Update = .{ .tool = .{ .id = "t", .content = .clear } };
+    try testing.expectEqualStrings("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"content\":[]}", (try encoded(a, try v1.Update.of(a, emptied, false))).bytes);
+
+    try testing.expectError(error.Unsayable, v1.Stopped.Reason.of(.unsaid));
+    try testing.expectError(error.Unsayable, v1.Stopped.Reason.of(.{ .failed = null }));
+    const twice: types.SignIn = .{ .id = "i", .name = "n", .how = .{ .terminal = .{ .env = &.{ .{ .name = "A", .value = "1" }, .{ .name = "A", .value = "2" } } } } };
+    try testing.expectError(error.Unsayable, v1.authMethods(a, &.{twice}, limits));
+}
+
+test "modes are one setting, and only where there are no config options" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const both =
+        \\{"sessionId":"s","modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"},{"id":"code","name":"Code"}]},
+        \\"configOptions":[{"type":"boolean","id":"brave","name":"Brave","currentValue":false}]}
+    ;
+    const opened = try v1.read(v1.Opened, a, both, limits);
+    const options = try v1.settings(a, opened.modes, opened.config_options, limits);
+    try testing.expectEqual(@as(usize, 1), options.len);
+    try testing.expectEqualStrings("brave", options[0].id);
+    try testing.expectEqual(false, options[0].value.toggle);
+
+    const modes = try v1.settings(a, opened.modes, null, limits);
+    try testing.expectEqual(@as(usize, 1), modes.len);
+    try testing.expectEqualStrings("mode", modes[0].id);
+    try testing.expect(modes[0].category.? == .mode);
+    try testing.expectEqualStrings("ask", modes[0].value.choice.current);
+    try testing.expectEqual(@as(usize, 1), modes[0].value.choice.groups.len);
+    try testing.expectEqualStrings("code", modes[0].value.choice.groups[0].choices[1].value);
+
+    try testing.expectEqual(@as(usize, 0), (try v1.settings(a, null, null, limits)).len);
+}
+
+test "choices in groups and in none keep their order" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const bytes = "{\"type\":\"select\",\"id\":\"i\",\"name\":\"n\",\"currentValue\":\"b\",\"options\":[{\"value\":\"a\",\"name\":\"A\"},{\"value\":\"b\",\"name\":\"B\"},{\"group\":\"g\",\"name\":\"G\",\"options\":[{\"value\":\"c\",\"name\":\"C\"}]},{\"value\":\"d\",\"name\":\"D\"}]}";
+    const option = try v1.read(v1.ConfigOption, a, bytes, limits);
+    const setting = try option.plain(a, limits);
+    const groups = setting.value.choice.groups;
+    try testing.expectEqual(@as(usize, 3), groups.len);
+    try testing.expectEqual(@as(?[]const u8, null), groups[0].id);
+    try testing.expectEqual(@as(usize, 2), groups[0].choices.len);
+    try testing.expectEqualStrings("g", groups[1].id.?);
+    try testing.expectEqualStrings("d", groups[2].choices[0].value);
+    try testing.expectEqualStrings(bytes, (try encoded(a, try v1.ConfigOption.of(a, setting))).bytes);
+}
+
+test "a server's lists may be null, but `mcpServers` is there" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const new = try v1.read(v1.New, a, "{\"cwd\":\"/\",\"mcpServers\":[{\"name\":\"n\",\"command\":\"c\",\"args\":null,\"env\":null}]}", limits);
+    const server = try new.mcp_servers[0].plain();
+    try testing.expectEqual(@as(usize, 0), server.stdio.args.len);
+    try testing.expectEqual(@as(usize, 0), server.stdio.env.len);
+    // What is sent has the lists the schema requires.
+    try testing.expectEqualStrings("{\"name\":\"n\",\"command\":\"c\",\"args\":[],\"env\":[]}", (try encoded(a, v1.McpServer.of(server))).bytes);
+
+    try testing.expectEqual(@as(usize, 0), (try v1.read(v1.New, a, "{\"cwd\":\"/\",\"mcpServers\":null}", limits)).mcp_servers.len);
+    try testing.expectError(error.Malformed, v1.read(v1.New, a, "{\"cwd\":\"/\"}", limits));
+
+    const unknown = try v1.read(v1.McpServer, a, "{\"type\":\"pigeon\",\"name\":\"n\",\"url\":\"u\"}", limits);
+    try testing.expectError(error.Malformed, unknown.plain());
+    const no_command = try v1.read(v1.McpServer, a, "{\"name\":\"n\"}", limits);
+    try testing.expectError(error.Malformed, no_command.plain());
+}
+
+test "a setting's value is what its type says" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const cases = [_]struct { []const u8, ?types.Value }{
+        .{ "{\"configId\":\"i\",\"value\":\"v\"}", .{ .choice = "v" } },
+        .{ "{\"configId\":\"i\",\"type\":\"boolean\",\"value\":true}", .{ .toggle = true } },
+        // A type the schema has not, with a text, is a choice.
+        .{ "{\"configId\":\"i\",\"type\":\"_ours\",\"value\":\"v\"}", .{ .choice = "v" } },
+        .{ "{\"configId\":\"i\",\"type\":\"boolean\",\"value\":\"true\"}", null },
+        .{ "{\"configId\":\"i\",\"value\":true}", null },
+    };
+    for (cases) |case| {
+        const chosen = try v1.read(v1.Chosen, a, case[0], limits);
+        if (case[1]) |expected| {
+            try testing.expectEqualDeep(expected, (try chosen.plain()).value);
+        } else try testing.expectError(error.Malformed, chosen.plain());
+    }
+}
+
+test "an elicitation is in a session or for a request, and an unknown mode is no other" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const by_text = try v1.read(v1.Elicit, a, "{\"mode\":\"url\",\"message\":\"m\",\"requestId\":\"r\",\"elicitationId\":\"e\",\"url\":\"https://example.com\"}", limits);
+    try testing.expectEqualStrings("r", (try by_text.plain()).scope.request.string);
+    const other = try v1.read(v1.Elicit, a, "{\"mode\":\"_ours\",\"message\":\"m\",\"sessionId\":\"s\"}", limits);
+    try testing.expectEqualStrings("_ours", (try other.plain()).what.other);
+    for ([_][]const u8{
+        "{\"mode\":\"form\",\"message\":\"m\",\"sessionId\":\"s\"}",
+        "{\"mode\":\"url\",\"message\":\"m\",\"sessionId\":\"s\",\"url\":\"u\"}",
+        "{\"mode\":\"form\",\"message\":\"m\",\"requestedSchema\":{}}",
+    }) |bytes| try testing.expectError(error.Malformed, (try v1.read(v1.Elicit, a, bytes, limits)).plain());
+}
+
+test "a decision nobody named is no decision" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectError(error.Malformed, v1.read(v1.Decided, a, "{\"outcome\":{\"outcome\":\"_ours\",\"optionId\":\"allow\"}}", limits));
+    try testing.expectError(error.Malformed, v1.read(v1.Decided, a, "{\"outcome\":{\"outcome\":\"selected\"}}", limits));
+}
+
+test "a request's id is an integer or a text" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "{\"requestId\":7}", "{\"requestId\":\"seven\"}" }) |bytes| try expectRound(v1.CancelRequest, a, .{ .bytes = bytes });
+    try testing.expectError(error.Malformed, v1.read(v1.CancelRequest, a, "{\"requestId\":null}", limits));
+    try testing.expectError(error.Malformed, v1.read(v1.CancelRequest, a, "{\"requestId\":1.5}", limits));
+}
+
+/// Reads an update and an answer with much in them, and makes both again, on
+/// an arena over `gpa`.
+fn withoutMemory(gpa: Allocator) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const update = try v1.read(v1.Update, a, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"title\":\"a\\nb\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"x\"}},{\"type\":\"terminal\",\"terminalId\":\"t\"}],\"locations\":[{\"path\":\"/a\"}]}", limits);
+    try testing.expect(try throughUpdate(a, update) == .tool_call);
+    const answer = try v1.read(v1.Initialized, a, "{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"i\",\"name\":\"n\",\"type\":\"terminal\",\"args\":[\"-l\"],\"env\":{\"A\":\"1\"}}]}", limits);
+    const again = try v1.authMethods(a, try answer.signIns(a, limits), limits);
+    try testing.expectEqual(@as(usize, 1), again.len);
+}
+
+test "memory that runs out is OutOfMemory wherever it does, and not a message that does not read" {
+    try testing.checkAllAllocationFailures(testing.allocator, withoutMemory, .{});
+}
