@@ -6,7 +6,8 @@ revision has it; the session revisions before it (2025-11-25 and 2025-06-18,
 which Codex and Claude Code speak today, and 2025-03-26 and 2024-11-05 for the
 clients that still do) are served above the core, from the same handlers.
 Transports: stdio, Streamable HTTP, and 2024-11-05's HTTP+SSE on the server's
-side, on [uplink](https://github.com/pedronaugusto/uplink).
+side, on [uplink](https://github.com/pedronaugusto/uplink). Beside it is a client
+of the Agent Client Protocol (ACP), for a program that runs a coding agent.
 
 Work in progress toward the public cut: the server, the client, the tasks
 extension and authorization are built.
@@ -286,9 +287,57 @@ const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ 
 ```
 <!-- END GENERATED -->
 
-Each call takes `CallOptions`: where a failure's details go, a timeout of its
-own, members for the request's `_meta` (a trace context), and what hears its
-progress. `listTools`, `listPrompts`, `listResources` and `listTemplates` walk
+A coding agent that speaks the Agent Client Protocol (ACP) is launched the same
+way, with a client of its own (`parley.acp`):
+
+<!-- BEGIN GENERATED zig build docs -- acp -->
+```zig
+const process = @import("parley.process");
+
+// A coding agent launched as a child process, and one turn with it: what it
+// says as it says it, and its requests for permission answered.
+const agent = try process.Agent.spawn(gpa, io, .{
+    .argv = &.{ self, "--agent" },
+    .client = .{ .info = .{ .name = "desk", .version = "1.0.0" } },
+});
+defer agent.deinit(io);
+try agent.client.connect(io, .{});
+const session = try agent.client.open(io, .{ .cwd = "/" }, .{});
+defer session.deinit(io);
+var turn = try session.ask(io, "Do the tests pass?");
+while (try turn.next(io, arena.allocator())) |event| switch (event.what) {
+    .update => |update| switch (update) {
+        .chunk => |chunk| if (chunk.from == .agent and chunk.content == .text) try said.appendSlice(arena.allocator(), chunk.content.text.text),
+        else => {},
+    },
+    // A person's to say: here, yes to what is asked, this once.
+    .permission => |permission| {
+        const option: ?[]const u8 = for (permission.options) |option| {
+            if (option.kind == .allow_once) break option.id;
+        } else null;
+        try session.decide(io, permission.ask, .{ .option = option });
+    },
+    else => {},
+};
+// Its end: a reason, a refusal, or that the agent is not there any more.
+const end = turn.end orelse return error.SessionClosed;
+if (end.what.settled.how != .finished) return error.NotAnswered;
+_ = try agent.close(io);
+```
+<!-- END GENERATED -->
+
+A session is opened again with `client.reopen`, by its id, after either side
+was started anew; `cancel` stops a turn, and answers what the agent still asks
+for; `Agent.ended` says why one is not there any more, with the last of its
+standard error. An agent that wants to be signed in to is
+`error.SignInNeeded`: `client.signIn`, or `process.signInCommand` for a
+terminal. A program that reads slowly holds the agent back. What an agent
+writes is its own word: show it with `parley.acp.show`, and decide by an
+option's `kind`, never by a title.
+
+Each call of an MCP client takes `CallOptions`: where a failure's details go, a
+timeout of its own, members for the request's `_meta` (a trace context), and
+what hears its progress. `listTools`, `listPrompts`, `listResources` and `listTemplates` walk
 every page, within the client's limits whatever the server does. A
 subscription says when to fetch again:
 
@@ -478,8 +527,14 @@ Skills: without the bridge between a host and the frame it shows a view in, and
 with a shelf of skills whose files are fixed when they are added. No
 conformance set covers 2025-03-26 or 2024-11-05: their proof is the handshake
 at each revision, batches on each transport, and the TypeScript SDK's
-2025-03-26 client (trials) over stdio, Streamable HTTP and HTTP+SSE. No
-32-bit targets.
+2025-03-26 client (trials) over stdio, Streamable HTTP and HTTP+SSE.
+
+ACP version 1, the client's side, over a process's streams. Not built: version
+2, the agent's side, and an agent's use of the program's files, terminals and
+forms, none of which it is told it has. Its proof is a scripted agent and the
+protocol's own examples and schema.
+
+No 32-bit targets.
 
 ## Built with
 

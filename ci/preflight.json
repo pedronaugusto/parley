@@ -62,6 +62,13 @@
         "parley"
       ]
     },
+    "zig build docs -- acp": {
+      "source": "examples/usage.zig",
+      "region": "acp",
+      "imports": [
+        "process"
+      ]
+    },
     "zig build docs -- changes": {
       "source": "examples/usage.zig",
       "region": "changes",

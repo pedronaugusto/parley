@@ -14,6 +14,7 @@ pub fn main(init: std.process.Init) !void {
     defer server.deinit(io);
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len > 1 and std.mem.eql(u8, args[1], "--serve")) return serveStdio(io, gpa, &server);
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--agent")) return actAgent(io);
     try overStdio(io, gpa, &server);
     try inMemory(io, gpa, &server);
     try overHttp(io, gpa, &server);
@@ -22,7 +23,9 @@ pub fn main(init: std.process.Init) !void {
     try withSkills(io, gpa);
     try withViews(io, gpa);
     try ownProtocol(io, gpa);
-    try overProcess(io, gpa, try std.process.executablePathAlloc(io, init.arena.allocator()));
+    const self = try std.process.executablePathAlloc(io, init.arena.allocator());
+    try overProcess(io, gpa, self);
+    try withAgent(io, gpa, self);
 }
 
 /// This program as a stdio server, which `overProcess` launches.
@@ -55,6 +58,72 @@ fn overProcess(io: Io, gpa: std.mem.Allocator, self: []const u8) !void {
     const outcome = try child.client.callTool(io, arena.allocator(), "forecast", .{ .city = "Porto" }, .{});
     // --- README:process ---
     std.debug.assert(std.mem.find(u8, outcome.structured.?.bytes, "Porto") != null);
+}
+
+/// This program as a coding agent, which `withAgent` launches: it asks for
+/// leave to run one command, and says how that went. Its client's requests are
+/// numbered from one.
+fn actAgent(io: Io) !void {
+    var buffer: [16 * 1024]u8 = undefined;
+    var stdin = Io.File.stdin().readerStreaming(io, &buffer);
+    const answers = [_][]const u8{
+        \\{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+        \\
+        ,
+        \\{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}
+        \\
+        ,
+        \\{"jsonrpc":"2.0","id":"a","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run the tests"},"options":[{"optionId":"yes","name":"Run them","kind":"allow_once"},{"optionId":"no","name":"Leave it","kind":"reject_once"}]}}
+        \\
+        ,
+        \\{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"They pass."}}}}
+        \\{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+        \\
+        ,
+    };
+    for (answers) |answer| {
+        _ = try stdin.interface.takeDelimiterInclusive('\n');
+        try Io.File.stdout().writeStreamingAll(io, answer);
+    }
+    _ = try stdin.interface.discardRemaining();
+}
+
+fn withAgent(io: Io, gpa: std.mem.Allocator, self: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var said: std.ArrayList(u8) = .empty;
+    // --- README:acp ---
+    // A coding agent launched as a child process, and one turn with it: what it
+    // says as it says it, and its requests for permission answered.
+    const agent = try process.Agent.spawn(gpa, io, .{
+        .argv = &.{ self, "--agent" },
+        .client = .{ .info = .{ .name = "desk", .version = "1.0.0" } },
+    });
+    defer agent.deinit(io);
+    try agent.client.connect(io, .{});
+    const session = try agent.client.open(io, .{ .cwd = "/" }, .{});
+    defer session.deinit(io);
+    var turn = try session.ask(io, "Do the tests pass?");
+    while (try turn.next(io, arena.allocator())) |event| switch (event.what) {
+        .update => |update| switch (update) {
+            .chunk => |chunk| if (chunk.from == .agent and chunk.content == .text) try said.appendSlice(arena.allocator(), chunk.content.text.text),
+            else => {},
+        },
+        // A person's to say: here, yes to what is asked, this once.
+        .permission => |permission| {
+            const option: ?[]const u8 = for (permission.options) |option| {
+                if (option.kind == .allow_once) break option.id;
+            } else null;
+            try session.decide(io, permission.ask, .{ .option = option });
+        },
+        else => {},
+    };
+    // Its end: a reason, a refusal, or that the agent is not there any more.
+    const end = turn.end orelse return error.SessionClosed;
+    if (end.what.settled.how != .finished) return error.NotAnswered;
+    _ = try agent.close(io);
+    // --- README:acp ---
+    std.debug.assert(std.mem.eql(u8, said.items, "They pass."));
 }
 
 // --- README:server ---
