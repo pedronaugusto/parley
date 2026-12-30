@@ -34,6 +34,9 @@ pub const Answer = union(enum) {
     failure: jsonrpc.Failure,
     /// The answer came and was longer than a message may be.
     too_long,
+    /// It came and is none: both a result and an error, neither, no version,
+    /// or past a limit.
+    malformed,
     /// It came, or may have, and there was no memory for it.
     out_of_memory,
     /// The conversation ended first.

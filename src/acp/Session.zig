@@ -114,8 +114,8 @@ pub const Settled = struct {
         sign_in_needed: types.Failure,
         /// The agent answered with an error. One that was canceled may be.
         refused: types.Failure,
-        /// Its answer came, or may have, and was longer than is read, or there
-        /// was no memory for it.
+        /// Its answer came, or may have, and was longer than is read or no
+        /// answer at all, or there was no memory for it.
         unheard,
         /// The conversation ended first.
         unanswered: End,
@@ -319,7 +319,7 @@ const Opening = struct {
                 o.fault = err;
             },
             // The call says it.
-            .failure, .too_long, .out_of_memory, .closed => {},
+            .failure, .too_long, .malformed, .out_of_memory, .closed => {},
         }
     }
 
@@ -506,7 +506,7 @@ const Prompted = struct {
                 p.item.raw = data;
                 return .{ .refused = failure.code };
             },
-            .too_long, .out_of_memory => return .unheard,
+            .too_long, .malformed, .out_of_memory => return .unheard,
             .closed => return null,
         }
     }
@@ -768,7 +768,7 @@ const Agreed = struct {
                 agreed.fault = err;
             },
             // The call says it.
-            .failure, .too_long, .out_of_memory, .closed => {},
+            .failure, .too_long, .malformed, .out_of_memory, .closed => {},
         }
     }
 

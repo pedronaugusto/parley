@@ -533,6 +533,32 @@ test "an oversized answer to the server's own request is refused under no id, an
     in.close();
 }
 
+test "an answer that is none to the server's own request is a refusal of it" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "authorize" }, authorize);
+    var in_storage: [4096]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [4096]u8 = undefined;
+    var out_read: [4096]u8 = undefined;
+    var out_write: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_read, &out_write);
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{\"url\":{}}}}}\n");
+    _ = try readLine(&out);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"authorize\"}}\n");
+    for (0..2) |_| _ = try readLine(&out);
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"action\":\"accept\"},\"error\":null}\n");
+    const answer = try readLine(&out);
+    try expectContains(answer, "\"id\":11");
+    try expectContains(answer, "did not give the input");
+    in.close();
+}
+
 test "a request waiting for its client's input is answered at the end of what the client sends" {
     const io = testing.io;
     var server = try newServer(io);

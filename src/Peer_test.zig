@@ -61,6 +61,7 @@ const Noted = struct {
             .result => |result| result,
             .failure => |f| f.message,
             .too_long => "too-long",
+            .malformed => "malformed",
             .out_of_memory => "out-of-memory",
             .closed => "closed",
         });
@@ -278,6 +279,51 @@ test "a message longer than is read: an answer tells its request, a request is r
         try testing.expectEqualStrings("", lines.next().?);
         try testing.expect(lines.next() == null);
     }
+}
+
+test "an answer that is none settles the request it names, and a request with the same id is still one" {
+    const io = testing.io;
+    for ([_]Peer.Stray{ .refused, .passed_over }) |stray| {
+        var desk: Desk = .{};
+        desk.open(.{ .message = .fromRaw(200), .stray = stray });
+        defer desk.close(io);
+        var asks: [6]Noted = @splat(.{ .ear = &desk.ear });
+        for (&asks) |*a| try desk.peer.begin(io, &a.ask, "m", null);
+        desk.out.clearRetainingCapacity();
+        for ([_][]const u8{
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":null}",
+            "{\"id\":2,\"result\":{}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":1}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":4}",
+            // The id of one that gives a member twice is read all the same.
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":1,\"result\":2}",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"after\"}",
+            // The other side's own, with the id of one still waiting.
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":7}",
+        }) |message| try take(&desk.peer, io, &desk.ear, message);
+        try testing.expectEqualStrings("malformed malformed malformed malformed malformed after ", desk.ear.log.written());
+        try expect.equal(@as(usize, 1), desk.peer.asks.count(io));
+        try desk.expectWritten(io, "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32600,\"message\":\"the method is not a string\"}}\n");
+        try take(&desk.peer, io, &desk.ear, "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":6}");
+    }
+}
+
+fn askInVain(peer: *Peer, io: Io) Peer.AskError!void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try peer.ask(io, arena.allocator(), "m", null, .{});
+}
+
+test "a request waited for ends as malformed where its answer is none" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{ .stray = .passed_over });
+    defer desk.close(io);
+    var asking = try io.concurrent(askInVain, .{ &desk.peer, io });
+    defer if (asking.cancel(io)) |_| {} else |_| {};
+    while (desk.peer.asks.count(io) == 0) try io.sleep(.fromMilliseconds(1), .awake);
+    try take(&desk.peer, io, &desk.ear, "{\"id\":1,\"result\":{}}");
+    try expect.failure(error.Malformed, asking.await(io));
 }
 
 test "requests past the bound are refused as busy, in the order they came, and a settled one makes room" {

@@ -55,7 +55,8 @@ pub const What = union(enum) {
         finished,
         /// `text` is what was said, and `raw` what came with it.
         refused: strand.jsonrpc.Code,
-        /// The answer was longer than is read, or there was no memory for it.
+        /// The answer was longer than is read or none at all, or there was no
+        /// memory for it.
         unheard,
         unanswered: End,
     };

@@ -100,7 +100,8 @@ pub const Handler = struct {
     /// An answer to no request of the peer's own, for one asked elsewhere
     /// whose answer may come on this stream: whether it is such a one. True
     /// for `.too_long`: the message is refused under no id, as the id is not
-    /// one of the other side's requests.
+    /// one of the other side's requests. True for `.malformed`: nothing more
+    /// comes of the message.
     answerFn: ?*const fn (h: *Handler, io: Io, id: jsonrpc.Id, answer: Answer) bool = null,
     /// There was no memory for a message, and the requests it may have been
     /// the answer of are told; or a call above was `OutOfMemory`. Returning,
@@ -128,7 +129,7 @@ pub const SendError = error{ Closed, Canceled, OutOfMemory };
 /// A value that is not JSON: text in it is not UTF-8, or a raw value does not
 /// read.
 pub const ValueError = error{NotJson};
-pub const AskError = SendError || ValueError || error{ TimedOut, TooLong, ConcurrencyUnavailable };
+pub const AskError = SendError || ValueError || error{ TimedOut, TooLong, Malformed, ConcurrencyUnavailable };
 
 gpa: Allocator,
 options: Options,
@@ -370,27 +371,7 @@ fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void 
         .limits = limitsFor(p.options.message),
         .version = p.options.version.read,
         .diagnostics = &fault,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => {
-            arena.deinit();
-            line.free(p.gpa);
-            p.asks.settleAll(io, .out_of_memory);
-            return error.OutOfMemory;
-        },
-        error.Malformed, error.Invalid => {
-            // An id of one of this side's own requests names none of theirs.
-            const id = if (fault.id) |id| (if (p.asks.awaits(io, id)) null else id) else null;
-            if (id == null and p.options.stray == .passed_over) {
-                defer {
-                    arena.deinit();
-                    line.free(p.gpa);
-                }
-                const stray = handler.strayFn orelse return;
-                return stray(handler, io, line.text);
-            }
-            return p.refuseLater(io, try p.hold(arena, line, id), fault.code, fault.reason);
-        },
-    };
+    }) catch |err| return p.notRead(io, arena, line, handler, err, fault);
     if (message == .request) {
         const q = try p.hold(arena, line, message.request.id);
         q.method = message.request.method;
@@ -417,6 +398,67 @@ fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void 
         .result => |r| p.answered(io, handler, r.id, .{ .result = r.result }),
         .failure => |f| if (f.id) |id| p.answered(io, handler, id, .{ .failure = f }),
     }
+}
+
+/// `line` holds no message. An answer all the same to a request of this
+/// side's settles that request; anything else is refused, or passed over.
+/// `kept` is its own from here, as `line` is.
+fn notRead(p: *Peer, io: Io, kept: std.heap.ArenaAllocator, line: Line, handler: *Handler, why: jsonrpc.DecodeError, fault: jsonrpc.Diagnostics) Handler.Error!void {
+    var arena = kept;
+    const answers: Allocator.Error!?jsonrpc.Id = switch (why) {
+        error.OutOfMemory => error.OutOfMemory,
+        // What is not JSON names nothing.
+        error.Malformed => null,
+        error.Invalid => p.answersTo(arena.allocator(), line.text),
+    };
+    const id = answers catch |err| {
+        arena.deinit();
+        line.free(p.gpa);
+        p.asks.settleAll(io, .out_of_memory);
+        return err;
+    };
+    if (id) |ours| if (p.settledBadly(io, handler, ours)) {
+        arena.deinit();
+        line.free(p.gpa);
+        return;
+    };
+    if (fault.id == null and p.options.stray == .passed_over) {
+        defer {
+            arena.deinit();
+            line.free(p.gpa);
+        }
+        const stray = handler.strayFn orelse return;
+        return stray(handler, io, line.text);
+    }
+    return p.refuseLater(io, try p.hold(arena, line, fault.id), fault.code, fault.reason);
+}
+
+fn settledBadly(p: *Peer, io: Io, handler: *Handler, id: jsonrpc.Id) bool {
+    if (p.asks.settle(io, id, .malformed)) return true;
+    const answerFn = handler.answerFn orelse return false;
+    return answerFn(handler, io, id, .malformed);
+}
+
+/// The id in `text`, JSON that is no message, where it would be an answer's:
+/// one with a method is a request, whose ids are the other side's own.
+fn answersTo(p: *const Peer, arena: Allocator, text: []const u8) Allocator.Error!?jsonrpc.Id {
+    const limits = limitsFor(p.options.message);
+    var members: strand.json.Members = undefined;
+    // What is past a limit still says which request it answers.
+    members.init(text, .{ .limits = limits, .raw = .syntax, .gpa = arena });
+    var id: ?jsonrpc.Id = null;
+    while (members.next() catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return id,
+    }) |member| {
+        if (member.is("method")) return null;
+        if (id != null or !member.is("id")) continue;
+        id = jsonrpc.idFrom(arena, member.value, limits) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid => null,
+        };
+    }
+    return id;
 }
 
 /// An answer: to the ask it is of, or to who else may have asked. One nobody
@@ -1075,8 +1117,9 @@ pub const Reply = union(enum) {
 
 /// Sends the request and waits, the reply on `arena`. Canceled or out of
 /// time, it is given up first, and the other side told. `TooLong`: the answer
-/// was longer than `Options.message`. `ConcurrencyUnavailable`: the `Io` has
-/// no task to send it on, and nothing is sent.
+/// was longer than `Options.message`. `Malformed`: what came under its id is no
+/// answer. `ConcurrencyUnavailable`: the `Io` has no task to send it on, and
+/// nothing is sent.
 pub fn ask(p: *Peer, io: Io, arena: Allocator, method: []const u8, params: anytype, wait: Wait) AskError!Reply {
     const timeout: Io.Timeout = if (wait.timeout) |span| .{ .duration = .{ .raw = aegis.units.clampSpan(span), .clock = .awake } } else .none;
     const deadline = timeout.toDeadline(io);
@@ -1105,6 +1148,7 @@ pub fn ask(p: *Peer, io: Io, arena: Allocator, method: []const u8, params: anyty
         .result => |result| .{ .result = result },
         .failure => |failure| .{ .failure = failure },
         .too_long => error.TooLong,
+        .malformed => error.Malformed,
         .out_of_memory => error.OutOfMemory,
         .closed => error.Closed,
     };
@@ -1154,6 +1198,7 @@ fn copy(arena: Allocator, answer: Answer) Allocator.Error!Answer {
             .data = if (f.data) |data| try arena.dupe(u8, data) else null,
         } },
         .too_long => .too_long,
+        .malformed => .malformed,
         .out_of_memory => .out_of_memory,
         .closed => .closed,
     };

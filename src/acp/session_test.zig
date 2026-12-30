@@ -493,6 +493,11 @@ fn sayTooMuch(a: *Agent) !void {
     try a.answer(try a.expect("session/prompt"), "{}");
     try a.refuse(try a.expect("session/prompt"), -32800, "canceled");
     try a.refuse(try a.expect("session/prompt"), -32603, "overloaded");
+    // What some write beside a result, which makes an answer none.
+    const last = try a.expect("session/prompt");
+    try a.say(try a.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"stopReason\":\"end_turn\"}},\"error\":null}}", .{last.id.?.integer}));
+    const asked = try a.expect("vendor/do");
+    try a.say(try a.print("{{\"id\":{d},\"result\":{{}}}}", .{asked.id.?.integer}));
     try a.listen();
 }
 
@@ -516,6 +521,8 @@ fn hearWhatIsHeard(p: Person) !void {
     try testing.expect((try endOf(p, session)).finished == .unsaid);
     try testing.expect((try endOf(p, session)).finished == .cancelled);
     try testing.expectEqualStrings("overloaded", (try endOf(p, session)).refused.message);
+    try testing.expect(try endOf(p, session) == .unheard);
+    try expect.failure(error.Protocol, p.client.request(io, p.arena, "vendor/do", .{}, .{}));
 }
 
 fn namingEnds(io: Io) !void {

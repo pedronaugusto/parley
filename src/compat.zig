@@ -560,7 +560,7 @@ const Outgoing = struct {
         const o: *Outgoing = @alignCast(@fieldParentPtr("ask", a));
         const outcome: Outcome = switch (answer) {
             .result => |result| if (o.gpa.dupe(u8, result)) |copy| .{ .result = copy } else |_| .out_of_memory,
-            .failure, .too_long, .closed => .refused,
+            .failure, .too_long, .malformed, .closed => .refused,
             .out_of_memory => .out_of_memory,
         };
         aegis.assert.invariant(o.answer.set(io, outcome), "an ask is answered once");

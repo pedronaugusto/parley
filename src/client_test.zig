@@ -964,6 +964,25 @@ test "two first requests at once start one reader" {
     try expect.equal(1, readers.load(.monotonic));
 }
 
+test "a request whose answer is none ends as the protocol broken, long before its time is up" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
+    defer client.deinit();
+    defer channel.deinit(io);
+    var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    var asking = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"id\":1}", .fromSeconds(30) });
+    defer _ = asking.cancel(io) catch "";
+    _ = try nextLine(&wiring.to_server, arenas[1].allocator());
+    try wiring.from_server.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":null}\n");
+    try expect.failure(error.Protocol, asking.await(io));
+}
+
 test "a notification first starts none, and the request after it does" {
     var vtable = testing.io.vtable.*;
     vtable.groupConcurrent = countReader;

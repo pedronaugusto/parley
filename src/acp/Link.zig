@@ -1031,6 +1031,7 @@ pub fn callError(err: Peer.AskError, options: Call) CallError {
         error.OutOfMemory => error.OutOfMemory,
         error.TimedOut => error.TimedOut,
         error.TooLong => error.TooLong,
+        error.Malformed => wrong(options, error.Protocol, "what came under the call's id is no answer"),
         error.ConcurrencyUnavailable => error.ConcurrencyUnavailable,
     };
 }

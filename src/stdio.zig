@@ -260,7 +260,7 @@ pub const Connection = struct {
     fn answered(h: *Peer.Handler, io: Io, id: wire.Id, answer: Peer.Answer) bool {
         const session = Connection.from(h).session orelse return false;
         return switch (answer) {
-            .result, .failure => session.asks.settle(io, id, answer),
+            .result, .failure, .malformed => session.asks.settle(io, id, answer),
             .too_long => session.awaits(io, id),
             .out_of_memory, .closed => false,
         };
@@ -649,6 +649,8 @@ pub const Channel = struct {
             closed,
             /// It was longer than the client reads.
             too_long,
+            /// What came under the request's id is no answer.
+            malformed,
             /// It came, or may have, and could not be held for want of
             /// memory.
             out_of_memory,
@@ -665,6 +667,7 @@ pub const Channel = struct {
                 .result => |result| w.whole(.{ .result = .{ .id = w.exchange.id, .result = result } }),
                 .failure => |failure| w.whole(.{ .failure = failure }),
                 .too_long => .too_long,
+                .malformed => .malformed,
                 .out_of_memory => .out_of_memory,
                 .closed => .closed,
             });
@@ -694,7 +697,7 @@ pub const Channel = struct {
         fn free(w: *Waiter, how: Answered) void {
             switch (how) {
                 .bytes => |bytes| w.gpa.free(bytes),
-                .closed, .too_long, .out_of_memory => {},
+                .closed, .too_long, .malformed, .out_of_memory => {},
             }
         }
 
@@ -834,6 +837,10 @@ pub const Channel = struct {
             .closed => error.Closed,
             .too_long => {
                 log.warn("the server's answer to {s} is longer than the client reads ({d} bytes)", .{ exchange.method, exchange.client.options.limits.message.raw() });
+                return error.Protocol;
+            },
+            .malformed => {
+                log.warn("the server's answer to {s} is no JSON-RPC answer", .{exchange.method});
                 return error.Protocol;
             },
             .out_of_memory => error.OutOfMemory,
