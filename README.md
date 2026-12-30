@@ -327,7 +327,8 @@ _ = try agent.close(io);
 <!-- END GENERATED -->
 
 A session is opened again with `client.reopen`, by its id, after either side
-was started anew; `cancel` stops a turn, and answers what the agent still asks
+was started anew: `next` reads its past, up to `opened`, or `unopened` with why
+not, and it takes prompts after that; `cancel` stops a turn, and answers what the agent still asks
 for; `Agent.ended` says why one is not there any more, with the last of its
 standard error. An agent that wants to be signed in to is
 `error.SignInNeeded`: `client.signIn`, or `process.signInCommand` for a

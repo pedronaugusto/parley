@@ -14,6 +14,7 @@
 const Session = @This();
 
 const std = @import("std");
+const aegis = @import("aegis");
 const strand = @import("strand");
 const Peer = @import("../Peer.zig");
 const mcp = @import("../types.zig");
@@ -46,6 +47,8 @@ link: *Link,
 inbox: Link.Inbox = .{},
 /// Private: the prompts sent, each a `Prompted`, under the link's lock.
 prompts: std.DoublyLinkedList = .{},
+/// Private: what asks to open it again.
+reopening: Reopening = .{},
 
 /// Where a session works, and with what.
 pub const Place = struct {
@@ -78,8 +81,11 @@ pub const Event = struct {
     what: What,
 
     pub const What = union(enum) {
-        /// The session is open again: what came before was said before.
+        /// The session is open again: what came before was said before, and it
+        /// takes prompts now.
         opened,
+        /// It was not opened again. Nothing more comes, and it is freed.
+        unopened: Unopened,
         update: types.Update,
         /// All it is set to, and the commands it takes, as they are by now. Of
         /// a session it started, what was said alone.
@@ -100,6 +106,21 @@ pub const Event = struct {
         /// session's.
         missed,
     };
+};
+
+/// Why a session was not opened again.
+pub const Unopened = union(enum) {
+    /// The agent wants to be signed in to first (`Client.agent`'s `sign_ins`).
+    sign_in_needed: types.Failure,
+    /// It has no such session.
+    not_found: types.Failure,
+    /// It answered with another error.
+    refused: types.Failure,
+    /// Its answer was longer than is read or no answer at all, or there was no
+    /// memory for it. The agent may hold the session open.
+    unheard,
+    /// The conversation ended first.
+    unanswered: End,
 };
 
 /// The end of a prompt. The last under way in a session takes with it what the
@@ -158,8 +179,9 @@ pub const Prompt = struct {
 };
 
 pub const NextError = error{
-    /// The program was too far behind, and what was held is gone. Free the
-    /// session and open it again with its past.
+    /// The program was too far behind, and what was held is gone. `cancel` it
+    /// where its work is not to go on unread, free it, and open it again with
+    /// its past, which comes no faster than it is read.
     Behind,
     Canceled,
     OutOfMemory,
@@ -178,15 +200,22 @@ pub fn open(l: *Link, io: Io, place: Place, how: Call) CallError!*Session {
     // The agent may speak of the session before it gives its id.
     l.beginOpening(io);
     defer l.endOpening(io);
-    var opening: Opening = .{ .session = s, .is_new = true };
-    _ = try l.ask(io, arena.allocator(), v1.agent.new.name, v1.New{
+    const id = try l.seek(io, "");
+    var opening: Opening = .{ .session = s, .id = id };
+    const limit: Call = .{ .timeout = how.timeout orelse l.options.opening, .diagnostics = how.diagnostics };
+    _ = l.ask(io, arena.allocator(), v1.agent.new.name, v1.New{
         .cwd = place.cwd,
         .additional_directories = wire.directories,
         .mcp_servers = wire.servers,
         .system_prompt = place.system_prompt,
         .config_options = wire.settings,
         .meta = place.meta,
-    }, how, &opening.heard);
+    }, limit, .{ .heard = &opening.heard, .id = id }) catch |err| {
+        l.giveUp(io, id, err);
+        if (!opening.is_open) return err;
+        // It opened just as it was given up.
+        if (err == error.Canceled) io.recancel();
+    };
     if (opening.fault) |err| return Link.wrong(how, err, "the agent opened no session, or one that is open here already");
     s.id = s.inbox.id;
     return s;
@@ -207,35 +236,48 @@ pub fn reopen(l: *Link, io: Io, id: []const u8, place: Place, past: Past, how: C
     };
     s.is_past_told = loads and past == .told;
     s.inbox.is_quiet = loads and past == .untold;
+    s.inbox.is_opening = true;
+    // It is waited for as a prompt is: read on for whoever waits in `next`,
+    // and the agent held back by whoever does not.
+    s.inbox.in_flight = 1;
     l.enlist(io, &s.inbox, id) catch |err| return switch (err) {
         error.Taken => Link.wrong(how, error.Misconfigured, "the session is open here already"),
         error.Closed => error.Closed,
         error.OutOfMemory => error.OutOfMemory,
     };
     s.id = s.inbox.id;
-    var opening: Opening = .{ .session = s, .is_new = false };
-    if (loads) {
-        _ = try l.ask(io, arena.allocator(), v1.agent.load.name, v1.Load{
-            .session_id = id,
-            .cwd = place.cwd,
-            .additional_directories = wire.directories,
-            .mcp_servers = wire.servers,
-            .system_prompt = place.system_prompt,
-            .config_options = wire.settings,
-            .meta = place.meta,
-        }, how, &opening.heard);
-    } else {
-        _ = try l.ask(io, arena.allocator(), v1.agent.reopen.name, v1.Reopen{
-            .session_id = id,
-            .cwd = place.cwd,
-            .additional_directories = wire.directories,
-            .mcp_servers = wire.servers,
-            .system_prompt = place.system_prompt,
-            .config_options = wire.settings,
-            .meta = place.meta,
-        }, how, &opening.heard);
-    }
-    if (opening.fault) |err| return err;
+    const r = &s.reopening;
+    r.item = try Item.create(l.gpa, id, "", .opened);
+    const request = try l.seek(io, id);
+    r.ask.id = request;
+    l.beginCall(io);
+    defer l.endCall(io);
+    const sent = if (loads) l.peer.beginWithin(io, &r.ask, v1.agent.load.name, v1.Load{
+        .session_id = id,
+        .cwd = place.cwd,
+        .additional_directories = wire.directories,
+        .mcp_servers = wire.servers,
+        .system_prompt = place.system_prompt,
+        .config_options = wire.settings,
+        .meta = place.meta,
+    }, l.timeoutOf(how)) else l.peer.beginWithin(io, &r.ask, v1.agent.reopen.name, v1.Reopen{
+        .session_id = id,
+        .cwd = place.cwd,
+        .additional_directories = wire.directories,
+        .mcp_servers = wire.servers,
+        .system_prompt = place.system_prompt,
+        .config_options = wire.settings,
+        .meta = place.meta,
+    }, l.timeoutOf(how));
+    sent catch |err| {
+        if (r.item != null) {
+            const why = Link.callError(err, how);
+            l.giveUp(io, request, why);
+            return why;
+        }
+        // It was answered as it went out, which `next` tells.
+        if (err == error.Canceled) io.recancel();
+    };
     return s;
 }
 
@@ -247,7 +289,8 @@ fn create(l: *Link) Allocator.Error!*Session {
 
 /// Forgets the session here, which the agent is not told: `cancel` or `close`
 /// it first where its work is not to go on. Permission requests that wait are
-/// answered as canceled. Nobody is in `next`, and no call of the session's is
+/// answered as canceled. One not open again yet is closed once it is, where the
+/// agent can (`Can.close`), and goes on telling its past until then. Nobody is in `next`, and no call of the session's is
 /// under way.
 pub fn deinit(s: *Session, io: Io) void {
     const l = s.link;
@@ -256,6 +299,13 @@ pub fn deinit(s: *Session, io: Io) void {
         // One answered gave its item to the queue.
         if (l.peer.asks.remove(io, &p.ask)) p.item.destroy(l.gpa);
         p.destroy(l.gpa);
+    }
+    const r = &s.reopening;
+    // Whoever answers it is done with it once this returns.
+    _ = l.peer.asks.remove(io, &r.ask);
+    if (r.item) |item| {
+        item.destroy(l.gpa);
+        if (r.ask.id) |request| l.giveUp(io, request, error.Canceled);
     }
     l.dismiss(io, &s.inbox);
     l.gpa.destroy(s);
@@ -306,19 +356,31 @@ const Wire = struct {
     }
 };
 
-/// The answer to an opening, taken where it is read: what comes after it finds
-/// the session.
+/// The answer to a new session, taken where it is read: what comes after it
+/// finds the session.
 const Opening = struct {
     heard: Peer.Heard = .{ .heardFn = came },
     session: *Session,
-    is_new: bool,
+    /// The request's.
+    id: strand.jsonrpc.Id,
+    is_open: bool = false,
     fault: ?CallError = null,
 
     fn came(h: *Peer.Heard, io: Io, given: Peer.Answer) void {
         const o: *Opening = @alignCast(@fieldParentPtr("heard", h));
+        {
+            const l = o.session.link;
+            var guard = l.state.acquireUncancelable(io);
+            defer guard.deinit(io);
+            l.settled(guard.value(), o.id);
+        }
         switch (given) {
-            .result => |result| o.take(io, result) catch |err| {
-                o.fault = err;
+            .result => |result| {
+                o.take(io, result) catch |err| {
+                    o.fault = err;
+                    return;
+                };
+                o.is_open = true;
             },
             // The call says it.
             .failure, .too_long, .malformed, .out_of_memory, .closed => {},
@@ -328,29 +390,69 @@ const Opening = struct {
     fn take(o: *Opening, io: Io, result: []const u8) CallError!void {
         const s = o.session;
         const l = s.link;
-        if (o.is_new) {
-            const Named = struct {
-                session_id: []const u8,
-
-                pub const strand = .{ .rename_all = .camel_case };
-            };
-            var arena: std.heap.ArenaAllocator = .init(l.gpa);
-            defer arena.deinit();
-            const named = try l.readAnswer(Named, arena.allocator(), result, .{});
-            l.enlist(io, &s.inbox, named.session_id) catch |err| return switch (err) {
-                error.Taken => error.Protocol,
-                error.Closed => error.Closed,
-                error.OutOfMemory => error.OutOfMemory,
-            };
-        }
-        try s.keepOpened(io, result);
-        const item: ?*Item = if (o.is_new) null else try Item.create(l.gpa, s.inbox.id, result, .opened);
-        var guard = l.state.acquireUncancelable(io);
-        defer guard.deinit(io);
-        s.inbox.is_quiet = false;
-        if (item) |opened| l.give(guard.value(), io, &s.inbox, opened);
+        var arena: std.heap.ArenaAllocator = .init(l.gpa);
+        defer arena.deinit();
+        const named = try l.readAnswer(Link.Named, arena.allocator(), result, .{});
+        l.enlist(io, &s.inbox, named.session_id) catch |err| return switch (err) {
+            error.Taken => error.Protocol,
+            error.Closed => error.Closed,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+        return s.keepOpened(io, result);
     }
 };
+
+/// The request that opens a session again, until it is answered.
+const Reopening = struct {
+    /// Its id is null until it is sent.
+    ask: Peer.Ask = .{ .answeredFn = answered },
+    /// Where its answer is told: the queue's once it is.
+    item: ?*Item = null,
+
+    /// On the task that reads, under the asks' lock.
+    fn answered(a: *Peer.Ask, io: Io, given: Peer.Answer) void {
+        const r: *Reopening = @alignCast(@fieldParentPtr("ask", a));
+        const s: *Session = @alignCast(@fieldParentPtr("reopening", r));
+        const l = s.link;
+        const item = r.item orelse aegis.assert.never("an opening is answered once");
+        r.item = null;
+        item.what = s.openedAs(io, item, given) catch |err| switch (err) {
+            error.OutOfMemory => .{ .unopened = .unheard },
+        };
+        var asks: std.DoublyLinkedList = .{};
+        {
+            var guard = l.state.acquireUncancelable(io);
+            defer guard.deinit(io);
+            const state = guard.value();
+            l.settled(state, a.id orelse aegis.assert.never("a request sent has its id"));
+            s.inbox.in_flight -= 1;
+            s.inbox.is_quiet = false;
+            if (item.what == .unopened) {
+                if (given == .closed) item.what.unopened = .{ .unanswered = state.ended orelse .gone };
+                l.withdraw(state, io, .{ .in = &s.inbox }, &asks);
+                s.inbox.is_closed = true;
+            }
+            l.give(state, io, &s.inbox, item);
+        }
+        l.answerAll(io, &asks);
+    }
+};
+
+/// What came of an opening, its bytes into `item`.
+fn openedAs(s: *Session, io: Io, item: *Item, given: Peer.Answer) Allocator.Error!Queue.What {
+    switch (given) {
+        .result => |result| {
+            try s.keepOpened(io, result);
+            item.raw = try s.link.gpa.dupe(u8, result);
+            return .opened;
+        },
+        .failure => |failure| {
+            try item.fail(s.link.gpa, failure);
+            return .{ .unopened = .{ .refused = failure.code } };
+        },
+        .too_long, .malformed, .out_of_memory, .closed => return .{ .unopened = .unheard },
+    }
+}
 
 /// Keeps the answer to an opening, which has the last word on each thing it
 /// says: an update that came before it, of its past above all, no more counts.
@@ -403,6 +505,11 @@ pub fn next(s: *Session, io: Io, arena: Allocator) NextError!?Event {
 fn whatOf(s: *Session, io: Io, arena: Allocator, taken: Link.Next.Taken, skipped: *types.Skipped) Allocator.Error!Event.What {
     return switch (taken.what) {
         .opened => .opened,
+        .unopened => |why| .{ .unopened = switch (why) {
+            .refused => |code| unopenedAs(code, taken),
+            .unheard => .unheard,
+            .unanswered => |end| .{ .unanswered = end },
+        } },
         .settings => .{ .settings = (try s.known(io, arena)).all },
         .withdrawn => |id| .{ .withdrawn = id },
         .update => s.updateOf(io, arena, taken, skipped) catch |err| switch (err) {
@@ -454,12 +561,25 @@ fn stopOf(s: *const Session, arena: Allocator, raw: []const u8, skipped: *types.
     return stopped.stop_reason.plain();
 }
 
-fn refusedAs(code: strand.jsonrpc.Code, taken: Link.Next.Taken) Settled.How {
-    const failure: types.Failure = .{
+fn failureOf(code: strand.jsonrpc.Code, taken: Link.Next.Taken) types.Failure {
+    return .{
         .code = code,
         .message = taken.text,
         .data = if (taken.raw.len != 0) .{ .bytes = taken.raw } else null,
     };
+}
+
+fn unopenedAs(code: strand.jsonrpc.Code, taken: Link.Next.Taken) Unopened {
+    const failure = failureOf(code, taken);
+    return switch (@backingInt(code)) {
+        -32000 => .{ .sign_in_needed = failure },
+        -32002 => .{ .not_found = failure },
+        else => .{ .refused = failure },
+    };
+}
+
+fn refusedAs(code: strand.jsonrpc.Code, taken: Link.Next.Taken) Settled.How {
+    const failure = failureOf(code, taken);
     return switch (@backingInt(code)) {
         // A request canceled, which some agents answer a canceled turn with.
         -32800 => .{ .finished = .cancelled },
@@ -469,6 +589,8 @@ fn refusedAs(code: strand.jsonrpc.Code, taken: Link.Next.Taken) Settled.How {
 }
 
 // Prompting.
+
+const unopened_yet = "the session is not open yet: read it until Event.What.opened";
 
 /// A prompt sent, until its answer is read or the session freed.
 const Prompted = struct {
@@ -539,10 +661,7 @@ const Prompted = struct {
                 return .finished;
             },
             .failure => |failure| {
-                const data = try gpa.dupe(u8, failure.data orelse "");
-                errdefer gpa.free(data);
-                p.item.text = try gpa.dupe(u8, failure.message);
-                p.item.raw = data;
+                try p.item.fail(gpa, failure);
                 return .{ .refused = failure.code };
             },
             .too_long, .malformed, .out_of_memory => return .unheard,
@@ -554,7 +673,8 @@ const Prompted = struct {
 /// Sends a prompt, and returns once the agent took it: what comes of it is read
 /// with `next`, and its end with this ticket. Several may be under way, where
 /// the agent has a way with them. `NotOffered`: the agent does not take what is
-/// in it. `TimedOut`, `Canceled`: the agent may have had part of it. The rest
+/// in it. `Misconfigured`: the session is not open again yet. `TimedOut`,
+/// `Canceled`: the agent may have had part of it. The rest
 /// goes out before the next message then, and `session/cancel` right behind it.
 pub fn prompt(s: *Session, io: Io, content: []const types.Content, options: Prompt) CallError!Ticket {
     const l = s.link;
@@ -605,6 +725,7 @@ fn begin(s: *Session, io: Io, how: Call) CallError!*Prompted {
     if (state.ended != null) return error.Closed;
     if (s.inbox.is_behind) return Link.wrong(how, error.Closed, "the session was read too slowly and given up: open it again");
     if (s.inbox.is_closed) return Link.wrong(how, error.Closed, "the session is closed");
+    if (s.inbox.is_opening) return Link.wrong(how, error.Misconfigured, unopened_yet);
     p.* = .{
         .ask = .{ .answeredFn = Prompted.answered, .sentFn = Prompted.sent, .notice = notice },
         .session = s,
@@ -767,12 +888,14 @@ pub fn usage(s: *Session, io: Io, arena: Allocator) Allocator.Error!?types.Usage
 
 /// Sets the setting `id`, and returns once the agent agreed: what it has then
 /// comes as `Event.What.settings`. `NotOffered`: the session has no such
-/// setting. `Misconfigured`: the value is not of its kind.
+/// setting. `Misconfigured`: the value is not of its kind, or the session is
+/// not open again yet.
 pub fn set(s: *Session, io: Io, id: []const u8, value: types.Value, how: Call) CallError!void {
     const l = s.link;
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    if (s.isOpening(io)) return Link.wrong(how, error.Misconfigured, unopened_yet);
     const now = try s.known(io, a);
     const setting = for (now.all.settings) |one| {
         if (std.mem.eql(u8, one.id, id)) break one;
@@ -791,11 +914,17 @@ pub fn set(s: *Session, io: Io, id: []const u8, value: types.Value, how: Call) C
             else => Link.wrong(how, error.Misconfigured, "the value is not text in UTF-8"),
         };
         agreed.mode = kept.bytes;
-        _ = try l.ask(io, a, v1.agent.set_mode.name, v1.SetMode{ .session_id = s.id, .mode_id = mode }, how, &agreed.heard);
+        _ = try l.ask(io, a, v1.agent.set_mode.name, v1.SetMode{ .session_id = s.id, .mode_id = mode }, how, .{ .heard = &agreed.heard });
     } else {
-        _ = try l.ask(io, a, v1.agent.set_option.name, v1.SetOption.of(s.id, .{ .id = id, .value = value }), how, &agreed.heard);
+        _ = try l.ask(io, a, v1.agent.set_option.name, v1.SetOption.of(s.id, .{ .id = id, .value = value }), how, .{ .heard = &agreed.heard });
     }
     if (agreed.fault) |err| return Link.wrong(how, err, "the agent did not answer with its settings");
+}
+
+fn isOpening(s: *Session, io: Io) bool {
+    var guard = s.link.state.acquireUncancelable(io);
+    defer guard.deinit(io);
+    return s.inbox.is_opening;
 }
 
 /// A setting's answer, taken where it is read: what is set after it comes after

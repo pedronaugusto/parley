@@ -38,6 +38,8 @@ pub const What = union(enum) {
     settings,
     /// The session is open again, and its past is told.
     opened,
+    /// It was not opened, and nothing more comes.
+    unopened: Unopened,
     permission: AskId,
     withdrawn: AskId,
     settled: Settled,
@@ -48,6 +50,13 @@ pub const What = union(enum) {
     pub const Settled = struct {
         ticket: Ticket,
         how: How,
+    };
+    /// Why a session was not opened again.
+    pub const Unopened = union(enum) {
+        /// As `How.refused`.
+        refused: strand.jsonrpc.Code,
+        unheard,
+        unanswered: End,
     };
     /// How a prompt ended.
     pub const How = union(enum) {
@@ -85,6 +94,14 @@ pub const Item = struct {
         errdefer gpa.free(named);
         item.* = .{ .session = named, .raw = try gpa.dupe(u8, raw), .what = what };
         return item;
+    }
+
+    /// `text` and `raw` are what `failure` says, once: both were empty.
+    pub fn fail(item: *Item, gpa: Allocator, failure: strand.jsonrpc.Failure) Allocator.Error!void {
+        const data = try gpa.dupe(u8, failure.data orelse "");
+        errdefer gpa.free(data);
+        item.text = try gpa.dupe(u8, failure.message);
+        item.raw = data;
     }
 
     pub fn destroy(item: *Item, gpa: Allocator) void {

@@ -43,6 +43,9 @@ pub const Options = struct {
     /// the agent has to take a prompt, a cancel or a decision's notice. A
     /// prompt's answer has no limit.
     timeout: Io.Duration = .fromSeconds(60),
+    /// How long `open` waits that says nothing of its own: an agent may start
+    /// its MCP servers first, or fetch one.
+    opening: Io.Duration = .fromSeconds(300),
     /// How long the agent may say nothing while it has a prompt to answer and
     /// waits for no permission, twice this at most, before the conversation
     /// ends as `End.silent`. Null: as long as it likes. One that runs a long
@@ -100,6 +103,7 @@ pub fn init(gpa: Allocator, in: aegis.io.ReadEnd, out: aegis.io.WriteEnd, option
         .arena = .init(gpa),
         .link = .init(gpa, in, out, .{
             .timeout = options.timeout,
+            .opening = options.opening,
             .silence = options.silence,
             .limits = options.limits,
             .handlers = options.handlers,
@@ -140,7 +144,7 @@ pub fn ended(c: *Client, io: Io) ?End {
 pub fn connect(c: *Client, io: Io, how: Call) CallError!void {
     try c.link.start(io);
     const arena = c.arena.allocator();
-    const bytes = try c.link.ask(io, arena, v1.agent.initialize.name, c.greeting(), how, null);
+    const bytes = try c.link.ask(io, arena, v1.agent.initialize.name, c.greeting(), how, .{});
     const answer = try c.link.readAnswer(struct {
         protocol_version: u64,
 
@@ -252,7 +256,8 @@ pub fn standing(c: *Client, io: Io, arena: Allocator, how: Call) CallError!types
 /// A new session in `place`, the program's to free (`Session.deinit`). What the
 /// agent says of it from its first word waits in its queue. `SignInNeeded`: the
 /// agent wants `signIn` first. `NotOffered`: it does not take something in
-/// `place`, and nothing was sent.
+/// `place`, and nothing was sent. `TimedOut`, `Canceled`: one the agent opens
+/// all the same is closed as soon as it says so, where it can (`Can.close`).
 pub fn open(c: *Client, io: Io, place: Session.Place, how: Call) CallError!*Session {
     aegis.assert.invariant(c.known != null, "a client is connected before it opens a session");
     return Session.open(&c.link, io, place, how);
@@ -262,12 +267,13 @@ pub fn open(c: *Client, io: Io, place: Session.Place, how: Call) CallError!*Sess
 /// `place` it had. `told`: the agent says its past over, which waits in the
 /// queue ahead of `Event.What.opened`; one that has no way to (`Can.history`)
 /// opens it without (`Session.is_past_told`). `NotOffered`: it has no way to
-/// open one again. `NotFound`: it does not have this one. `Misconfigured`: it
-/// is open here.
+/// open one again. `Misconfigured`: it is open here.
 ///
-/// This returns once the past is told, and reads on while it waits: a past
-/// longer than `Limits.most` is `Behind` where no other task reads it, which
-/// none can yet; open it `untold` then, or with more room.
+/// This returns once the agent took the request, which `how` limits. Its past,
+/// however long, is read with `Session.next` as it comes, up to
+/// `Event.What.opened` or `Event.What.unopened`, which says why not; until then
+/// the session takes no prompt and no setting. An opening has no limit of its
+/// own: free the session to wait no more.
 pub fn reopen(c: *Client, io: Io, id: []const u8, place: Session.Place, past: Session.Past, how: Call) CallError!*Session {
     aegis.assert.invariant(c.known != null, "a client is connected before it opens a session");
     return Session.reopen(&c.link, io, id, place, past, how);
@@ -314,7 +320,7 @@ pub fn delete(c: *Client, io: Io, id: []const u8, how: Call) CallError!void {
 /// Any method by its name, for one parley does not know: its result, on
 /// `arena`. `params` is written as JSON.
 pub fn request(c: *Client, io: Io, arena: Allocator, method: []const u8, params: anytype, how: Call) CallError!Raw {
-    return .{ .bytes = try c.link.ask(io, arena, method, params, how, null) };
+    return .{ .bytes = try c.link.ask(io, arena, method, params, how, .{}) };
 }
 
 /// Any notification by its name. `TimedOut`: the agent did not take it.

@@ -34,7 +34,7 @@ gpa: Allocator,
 options: Options,
 in: aegis.io.ReadEnd,
 peer: Peer,
-handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed, .lostFn = lost, .endingFn = ending },
+handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed, .lostFn = lost, .endingFn = ending, .answerFn = answeredLate },
 /// What the agent offers, once it said so.
 can: Can = .{},
 state: aegis.BlockingGuarded(State) = .init(.{}),
@@ -42,9 +42,12 @@ state: aegis.BlockingGuarded(State) = .init(.{}),
 moved: aegis.Condition = .init(),
 reading: ?Io.Future(void) = null,
 watching: Io.Group = .init,
+/// Closes the sessions that were opened once nobody waited for them.
+closing: Io.Group = .init,
 
 pub const Options = struct {
     timeout: Io.Duration = .fromSeconds(60),
+    opening: Io.Duration = .fromSeconds(300),
     silence: ?Io.Duration = null,
     limits: Limits = .{},
     handlers: ?*Handlers = null,
@@ -167,6 +170,8 @@ pub const State = struct {
     /// Some of it was dropped, as there was too much.
     has_lost_early: bool = false,
     opening: u32 = 0,
+    /// The sessions asked for whose answers were not read, each a `Sought`.
+    sought: std.DoublyLinkedList = .{},
     /// The bytes of every queue.
     held: Queue.Size = .fromRaw(0),
     /// The calls under way.
@@ -250,6 +255,29 @@ pub const State = struct {
     }
 };
 
+/// A session asked for, by the request that asks. One whose answer comes when
+/// nobody waits for it any more is closed.
+const Sought = struct {
+    id: jsonrpc.Id,
+    /// The agent's name for it; empty for a new one, which the answer names.
+    session: []const u8,
+    is_given_up: bool = false,
+    node: std.DoublyLinkedList.Node = .{},
+
+    fn of(node: *std.DoublyLinkedList.Node) *Sought {
+        return @alignCast(@fieldParentPtr("node", node));
+    }
+
+    fn destroy(sought: *Sought, gpa: Allocator) void {
+        gpa.free(sought.session);
+        gpa.destroy(sought);
+    }
+};
+
+/// The sessions given up whose answers may come yet: one past it, the first is
+/// forgotten.
+const most_given_up = 64;
+
 /// What came for one session, under the link's lock.
 pub const Inbox = struct {
     /// The agent's name for the session; empty until it gave one.
@@ -260,7 +288,7 @@ pub const Inbox = struct {
     kept: Kept = .{},
     /// Something came, or nothing more will.
     came: aegis.Condition = .init(),
-    /// Prompts not answered yet.
+    /// Prompts not answered yet, and the opening of a session opened again.
     in_flight: u32 = 0,
     /// Those of them the program canceled: until they are answered the
     /// session's own asks are answered as canceled, not those of its children.
@@ -269,7 +297,9 @@ pub const Inbox = struct {
     is_quiet: bool = false,
     /// It was given up, and what it held is gone.
     is_behind: bool = false,
-    /// The agent closed it, asked to.
+    /// The program has not read yet that it is open again.
+    is_opening: bool = false,
+    /// The agent closed it, asked to, or did not open it.
     is_closed: bool = false,
     /// Something was said that could not be kept.
     has_missed: bool = false,
@@ -365,8 +395,10 @@ pub fn deinit(l: *Link, io: Io) void {
     l.finish(io, .closed);
     l.watching.cancel(io);
     if (l.reading) |*reading| reading.cancel(io);
+    l.closing.cancel(io);
     l.peer.deinit(io);
     const s = l.state.teardown();
+    while (s.sought.popFirst()) |node| Sought.of(node).destroy(l.gpa);
     aegis.assert.invariant(s.inboxes.first == null, "a session is freed before its client");
     while (s.early.pop()) |item| item.destroy(l.gpa);
 }
@@ -949,9 +981,12 @@ pub fn consume(l: *Link, io: Io, inbox: *Inbox, number: u64) bool {
         .permission => |id| {
             const held = s.heldAs(id) orelse aegis.assert.never("an ask leaves the queue when it is settled");
             held.is_shown = true;
+            return true;
         },
-        else => item.destroy(l.gpa),
+        .opened => inbox.is_opening = false,
+        else => {},
     }
+    item.destroy(l.gpa);
     return true;
 }
 
@@ -977,12 +1012,25 @@ pub fn refuse(l: *Link, io: Io, id: Queue.AskId) void {
 
 // Calls.
 
-/// Asks the agent and waits for its answer, JSON on `arena`. `heard` hears it
-/// where it is read.
-pub fn ask(l: *Link, io: Io, arena: Allocator, method: []const u8, params: anytype, options: Call, heard: ?*Peer.Heard) CallError![]const u8 {
-    l.beginCall(io);
-    defer l.endCall(io);
-    const reply = l.peer.ask(io, arena, method, params, .{ .timeout = options.timeout orelse l.options.timeout, .heard = heard }) catch |err| return callError(err, options);
+/// How a call is made, for the few that are not made alike.
+pub const Manner = struct {
+    /// Hears the answer where it is read.
+    heard: ?*Peer.Heard = null,
+    /// The request's id, from `seek`; null for the next.
+    id: ?jsonrpc.Id = null,
+    /// Whether the agent is read on until it answers, however much is unread.
+    reads_on: bool = true,
+};
+
+/// Asks the agent and waits for its answer, JSON on `arena`.
+pub fn ask(l: *Link, io: Io, arena: Allocator, method: []const u8, params: anytype, options: Call, manner: Manner) CallError![]const u8 {
+    if (manner.reads_on) l.beginCall(io);
+    defer if (manner.reads_on) l.endCall(io);
+    const reply = l.peer.ask(io, arena, method, params, .{
+        .id = manner.id,
+        .timeout = options.timeout orelse l.options.timeout,
+        .heard = manner.heard,
+    }) catch |err| return callError(err, options);
     switch (reply) {
         .result => |result| return result,
         .failure => |failure| return failed(failure, options),
@@ -991,7 +1039,7 @@ pub fn ask(l: *Link, io: Io, arena: Allocator, method: []const u8, params: anyty
 
 /// `ask` with what the protocol says of `method`.
 pub fn call(l: *Link, io: Io, arena: Allocator, comptime method: v1.Method, params: method.Params, options: Call) CallError!method.Result.? {
-    return l.readAnswer(method.Result.?, arena, try l.ask(io, arena, method.name, params, options, null), options);
+    return l.readAnswer(method.Result.?, arena, try l.ask(io, arena, method.name, params, options, .{}), options);
 }
 
 pub fn readAnswer(l: *const Link, comptime T: type, arena: Allocator, bytes: []const u8, options: Call) CallError!T {
@@ -1089,6 +1137,108 @@ pub fn endOpening(l: *Link, io: Io) void {
         l.moved.broadcast(io);
     }
     l.answerAll(io, &asks);
+}
+
+/// Notes that a session is asked for, `session` or a new one for an empty name,
+/// and gives the id of the request to ask with. `settled` or `giveUp` ends it, and
+/// so does its answer, come to nobody.
+pub fn seek(l: *Link, io: Io, session: []const u8) Allocator.Error!jsonrpc.Id {
+    const sought = try l.gpa.create(Sought);
+    errdefer l.gpa.destroy(sought);
+    sought.* = .{ .id = l.peer.asks.number(io), .session = try l.gpa.dupe(u8, session) };
+    var guard = l.state.acquireUncancelable(io);
+    defer guard.deinit(io);
+    guard.value().sought.append(&sought.node);
+    return sought.id;
+}
+
+/// The answer to the request `id` came to whoever waited for it, or none can.
+pub fn settled(l: *Link, s: *State, id: jsonrpc.Id) void {
+    const sought = soughtAs(s, id) orelse return;
+    s.sought.remove(&sought.node);
+    sought.destroy(l.gpa);
+}
+
+/// Nobody waits for the request `id` any more, which failed with `why`. The
+/// session it opens yet, where it still may, is closed.
+pub fn giveUp(l: *Link, io: Io, id: jsonrpc.Id, why: CallError) void {
+    var guard = l.state.acquireUncancelable(io);
+    defer guard.deinit(io);
+    const s = guard.value();
+    // An agent that closes none keeps it.
+    const may_open = l.can.close and (why == error.TimedOut or why == error.Canceled);
+    if (!may_open) return l.settled(s, id);
+    // Answered since: it is being closed already.
+    const given = soughtAs(s, id) orelse return;
+    given.is_given_up = true;
+    var count: usize = 0;
+    var oldest: ?*Sought = null;
+    var node = s.sought.first;
+    while (node) |n| : (node = n.next) {
+        const sought = Sought.of(n);
+        if (!sought.is_given_up) continue;
+        count += 1;
+        if (oldest == null) oldest = sought;
+    }
+    if (count > most_given_up) if (oldest) |forgotten| l.settled(s, forgotten.id);
+}
+
+fn soughtAs(s: *State, id: jsonrpc.Id) ?*Sought {
+    var node = s.sought.first;
+    while (node) |n| : (node = n.next) if (Sought.of(n).id.eql(id)) return Sought.of(n);
+    return null;
+}
+
+/// An answer nobody waits for: where it opened a session, that is closed.
+fn answeredLate(h: *Peer.Handler, io: Io, id: jsonrpc.Id, given: Peer.Answer) bool {
+    const l = of(h);
+    const sought = taken: {
+        var guard = l.state.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const s = guard.value();
+        const sought = soughtAs(s, id) orelse return false;
+        s.sought.remove(&sought.node);
+        break :taken sought;
+    };
+    defer sought.destroy(l.gpa);
+    // Nothing was opened, or nobody can say what.
+    if (given != .result) return true;
+    l.closeLate(io, sought.session, given.result) catch |err| log.warn("a session opened too late is not closed: {t}", .{err});
+    return true;
+}
+
+fn closeLate(l: *Link, io: Io, asked_for: []const u8, result: []const u8) (CallError || Io.ConcurrentError)!void {
+    var arena: std.heap.ArenaAllocator = .init(l.gpa);
+    defer arena.deinit();
+    const named = if (asked_for.len != 0) asked_for else (try l.readAnswer(Named, arena.allocator(), result, .{})).session_id;
+    const session = try l.gpa.dupe(u8, named);
+    errdefer l.gpa.free(session);
+    try l.closing.concurrent(io, closeSession, .{ l, io, session });
+}
+
+/// What the answer to a new session names it.
+pub const Named = struct {
+    session_id: []const u8,
+
+    pub const strand = camel;
+};
+
+/// `session` is freed here.
+fn closeSession(l: *Link, io: Io, session: []const u8) Io.Cancelable!void {
+    defer l.gpa.free(session);
+    {
+        var guard = l.state.acquireUncancelable(io);
+        defer guard.deinit(io);
+        // It is open here, asked for again.
+        if (guard.value().find(session) != null) return;
+    }
+    var arena: std.heap.ArenaAllocator = .init(l.gpa);
+    defer arena.deinit();
+    const params: v1.agent.close.Params = .{ .session_id = session };
+    _ = l.peer.ask(io, arena.allocator(), v1.agent.close.name, params, .{ .timeout = l.options.timeout }) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => |e| log.debug("a session opened too late is not closed: {t}", .{e}),
+    };
 }
 
 /// `inbox` takes what comes for the session `id`, and what came already.

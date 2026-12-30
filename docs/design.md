@@ -75,7 +75,7 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   the wire is the order of the queue and a long update holds nobody up. All the state is under one lock, never held
   while anything waits, and never while an ask is taken: an answer is told under the asks' lock, and takes the state's
   after it. Unread bytes past `Limits.held` stop the reading, which stops the agent, unless something is waited for that
-  only reading on brings: a call, or a session with a prompt under way whose reader waits. Past `Limits.most` the session
+  only reading on brings: a call, or a session whose reader waits for a prompt's answer or its opening. Past `Limits.most` the session
   holding the most is given up, by name. An answer that changes a session (its opening, a setting) is taken where it is
   read, so what the agent says after it finds the change made.
 - **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by the end of the
@@ -84,9 +84,13 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   the reader nor a person's click waits for a slow agent. Where the conversation is over (`closed`, `gone`, `nonsense`)
   nobody is left to answer: it is dropped. A prompt's own requests are withdrawn before it is settled, so a program that
   reads one turn sees each of them end.
-- **A cancel** takes the session's own permission requests, never those of a session it started, out and marks its prompts in one step under the lock, so that a
-  decision after it is `Gone`; then the agent is told, with `session/cancel`; then the requests are answered as canceled.
-  What becomes of a prompt turns on how far it is:
+- **A session opened again is one at once**, whose first events are its past: `Client.reopen` returns when the request
+  is sent, and the answer is an event, so a past of any length is read as it comes and nothing has to hold it whole. A
+  new session has no past, and `Client.open` returns when it is open. Each such request is noted until its answer is
+  read. Where the answer comes and nobody waits for it any more, the session it opened is closed, where the agent can.
+- **A cancel** takes the session's own permission requests out, never those of a session it started, and marks its
+  prompts, in one step under the lock, so that a decision after it is `Gone`; then the agent is told, with
+  `session/cancel`; then the requests are answered as canceled. What becomes of a prompt turns on how far it is:
 
   | The prompt is | What a cancel does |
   | --- | --- |

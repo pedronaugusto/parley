@@ -438,6 +438,9 @@ fn openAgain(p: Person) !void {
     const told = try p.client.reopen(io, "old", .{ .cwd = "/work" }, .told, .{});
     defer told.deinit(io);
     try testing.expect(told.is_past_told);
+    // It takes neither before the program read that it is open.
+    try expect.failure(error.Misconfigured, told.ask(io, "early"));
+    try expect.failure(error.Misconfigured, told.set(io, "mode", .{ .choice = "do" }, .{}));
     try testing.expectEqualStrings("before", try textOf(try told.next(io, a)));
     try testing.expect((try told.next(io, a)).?.what == .settings);
     try testing.expect((try told.next(io, a)).?.what == .opened);
@@ -451,7 +454,11 @@ fn openAgain(p: Person) !void {
     try testing.expect(!untold.is_past_told);
     try testing.expect((try untold.next(io, a)).?.what == .opened);
     try testing.expectEqualStrings("new", try textOf(try untold.next(io, a)));
-    try expect.failure(error.NotFound, p.client.reopen(io, "gone", .{ .cwd = "/work" }, .untold, .{}));
+    const gone = try p.client.reopen(io, "gone", .{ .cwd = "/work" }, .untold, .{});
+    defer gone.deinit(io);
+    try testing.expectEqualStrings("no such session", (try gone.next(io, a)).?.what.unopened.not_found.message);
+    try testing.expect(try gone.next(io, a) == null);
+    try expect.failure(error.Closed, gone.ask(io, "work"));
 }
 
 fn reopening(io: Io) !void {
@@ -460,6 +467,87 @@ fn reopening(io: Io) !void {
 
 test "a session is opened again with its past by load, and without it by resume" {
     try scripted.simulated(reopening);
+}
+
+fn tellLongPast(a: *Agent) !void {
+    try a.greet(offers_both);
+    const loading = try a.expect("session/load");
+    try say(a, "old");
+    try a.tell("vendor/said", "{}");
+    try a.answer(loading, "{}");
+    _ = try a.expect("session/load");
+    try a.speak("other", "0");
+    a.die();
+    try a.listen();
+}
+
+fn readLongPast(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const session = try p.client.reopen(io, "old", .{ .cwd = "/work" }, .told, .{});
+    defer session.deinit(io);
+    try io.sleep(.fromSeconds(3600), .awake);
+    // The agent waits for the program to read what it said.
+    try testing.expect(Hearing.of(p).said.get() == null);
+    try readMuch(session, io);
+    try testing.expect((try session.next(io, p.arena)).?.what == .opened);
+    // One that ends before its past does.
+    const cut = try p.client.reopen(io, "other", .{ .cwd = "/work" }, .told, .{});
+    defer cut.deinit(io);
+    try testing.expectEqualStrings("0", try textOf(try cut.next(io, p.arena)));
+    try expect.equal(Session.End.gone, (try cut.next(io, p.arena)).?.what.unopened.unanswered);
+    try testing.expect(try cut.next(io, p.arena) == null);
+}
+
+fn tellingLongPast(io: Io) !void {
+    var hearing: Hearing = .{};
+    try scripted.play(io, .{
+        .client = .{ .info = desk, .handlers = &hearing.handlers, .limits = .{ .held = .literal("4KiB"), .most = .literal("8KiB") } },
+        .from = 1024,
+    }, tellLongPast, readLongPast);
+}
+
+test "a past longer than is held is read as it comes, and one cut short says so" {
+    try scripted.simulated(tellingLongPast);
+}
+
+fn openLate(a: *Agent) !void {
+    try a.greet("{\"sessionCapabilities\":{\"resume\":{},\"close\":{}}}");
+    // Longer than any other call may take.
+    const slow = try a.expect("session/new");
+    try a.io.sleep(.fromSeconds(50), .awake);
+    try a.answer(slow, "{\"sessionId\":\"slow\"}");
+    const late = try a.expect("session/new");
+    _ = try a.expect("$/cancel_request");
+    try a.answer(late, "{\"sessionId\":\"late\"}");
+    const closing = try a.expect("session/close");
+    try closing.has("\"sessionId\":\"late\"");
+    try a.answer(closing, "{}");
+    const again = try a.expect("session/resume");
+    try a.io.sleep(.fromSeconds(1), .awake);
+    try a.answer(again, "{}");
+    try (try a.expect("session/close")).has("\"sessionId\":\"old\"");
+    try a.listen();
+}
+
+fn openInVain(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const slow = try p.open();
+    defer slow.deinit(io);
+    try expect.failure(error.TimedOut, p.open());
+    try io.sleep(.fromSeconds(5), .awake);
+    const again = try p.client.reopen(io, "old", .{ .cwd = "/work" }, .told, .{});
+    again.deinit(io);
+    try io.sleep(.fromSeconds(5), .awake);
+}
+
+fn openingLate(io: Io) !void {
+    try scripted.play(io, .{ .client = .{ .info = desk, .timeout = .fromSeconds(10), .opening = .fromSeconds(100) } }, openLate, openInVain);
+}
+
+test "a session opened once nobody waits for it is closed, and an opening has its own time" {
+    try scripted.simulated(openingLate);
 }
 
 const model_options =
