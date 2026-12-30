@@ -106,7 +106,8 @@ fn expectFragment(a: Allocator, kind: []const u8, bytes: Raw) !void {
         if (std.mem.eql(u8, known[0], kind)) {
             try expectRound(known[1], a, bytes);
             // A way to sign in goes by way of `types` in its list.
-            return if (known[1] == v1.AuthMethod) expectWays(a, &.{bytes});
+            if (known[1] == v1.AuthMethod) try expectWays(a, &.{bytes});
+            return;
         }
     }
     return error.NoSuchKind;
