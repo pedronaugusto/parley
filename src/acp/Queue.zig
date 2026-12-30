@@ -25,8 +25,6 @@ pub const End = enum {
     closed,
     /// The agent did: its output is at its end, as when its process is.
     gone,
-    /// It had a prompt to answer and said nothing for too long.
-    silent,
     /// Too many lines in a row were no messages.
     nonsense,
 };
@@ -42,6 +40,8 @@ pub const What = union(enum) {
     unopened: Unopened,
     permission: AskId,
     withdrawn: AskId,
+    /// Nothing was said for long.
+    silent,
     settled: Settled,
 
     /// What of an update is kept beside the queue, as the last of its kind.

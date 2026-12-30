@@ -5,10 +5,11 @@
 //! `reopen` give a `Session`, which is read with `Session.next`. Any task may
 //! make a call while others wait for theirs.
 //!
-//! A conversation ends in one of four ways, and `ended` says which
-//! (`Client.End`): the program closed it, the agent is gone, it was silent with
-//! a prompt to answer, or what it wrote was no longer messages. Calls under way
-//! are then `Closed`, and each session is read to its end.
+//! A conversation ends in one of three ways, and `ended` says which
+//! (`Client.End`): the program closed it, the agent is gone, or what it wrote
+//! was no longer messages. Calls under way are then `Closed`, and each session
+//! is read to its end. Silence ends nothing: a session is told of its own
+//! (`Options.silence`).
 //!
 //! Version 1 of the protocol is spoken. A client must not move once it is
 //! connected.
@@ -46,10 +47,11 @@ pub const Options = struct {
     /// How long `open` waits that says nothing of its own: an agent may start
     /// its MCP servers first, or fetch one.
     opening: Io.Duration = .fromSeconds(300),
-    /// How long the agent may say nothing while it has a prompt to answer and
-    /// waits for no permission, twice this at most, before the conversation
-    /// ends as `End.silent`. Null: as long as it likes. One that runs a long
-    /// build may well be silent for minutes.
+    /// How long the agent may say nothing in a session where it has a prompt
+    /// to answer and waits for no permission, twice this at most, before that
+    /// session is told (`Session.Event.What.silent`). What it says in another
+    /// does not count. Null: nobody is told. One that runs a long build may
+    /// well be silent for minutes.
     silence: ?Io.Duration = null,
     limits: Limits = .{},
     /// `_meta` of the capabilities, where extensions the protocol does not

@@ -84,6 +84,9 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   the reader nor a person's click waits for a slow agent. Where the conversation is over (`closed`, `gone`, `nonsense`)
   nobody is left to answer: it is dropped. A prompt's own requests are withdrawn before it is settled, so a program that
   reads one turn sees each of them end.
+- **Silence is a session's, and told to it**: an agent that hangs in one goes on talking in another, and a build may be
+  quiet for longer than any limit is right for. So each session counts what moves in it, the program hears once that
+  nothing did, and only the program ends anything.
 - **A session opened again is one at once**, whose first events are its past: `Client.reopen` returns when the request
   is sent, and the answer is an event, so a past of any length is read as it comes and nothing has to hold it whole. A
   new session has no past, and `Client.open` returns when it is open. Each such request is noted until its answer is

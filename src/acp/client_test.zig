@@ -309,10 +309,17 @@ test "an agent that dies at its work is gone: what it said is read, and its prom
 }
 
 fn fallSilent(a: *Agent) !void {
-    try workOn(a);
+    try a.greet("{}");
+    try a.openAs("s1");
+    const prompt = try a.expect("session/prompt");
+    try a.speak("s1", "one");
     // Waiting for a person is no silence.
     try a.askLeave("p", "s1");
     try a.expectAnswer("p", "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"yes\"}}");
+    try a.io.sleep(.fromSeconds(7200), .awake);
+    try a.speak("s1", "late");
+    try a.io.sleep(.fromSeconds(200), .awake);
+    try a.answer(prompt, "{\"stopReason\":\"end_turn\"}");
     try a.listen();
 }
 
@@ -330,19 +337,64 @@ fn hearSilence(p: Person) !void {
     try testing.expect(p.client.ended(io) == null);
     try session.decide(io, permission.ask, .{ .option = "yes" });
     const start = Io.Clock.awake.now(io);
-    try testing.expect(try turn.next(io, p.arena) == null);
+    try testing.expect((try turn.next(io, p.arena)).?.what == .silent);
     const took = @divFloor(Io.Clock.awake.now(io).nanoseconds - start.nanoseconds, std.time.ns_per_s);
-    try testing.expect(took >= 300 and took <= 900);
-    try expect.equal(Client.End.silent, turn.end.?.what.settled.how.unanswered);
-    try expect.equal(Client.End.silent, p.client.ended(io).?);
+    try testing.expect(took >= 300 and took <= 600);
+    try testing.expect(p.client.ended(io) == null);
+    // Once, until it says something, and nothing is over.
+    try testing.expectEqualStrings("late", (try turn.next(io, p.arena)).?.what.update.chunk.content.text.text);
+    try testing.expect(try turn.next(io, p.arena) == null);
+    try testing.expect(turn.end.?.what.settled.how.finished == .end_turn);
 }
 
 fn silent(io: Io) !void {
     try scripted.play(io, .{ .client = .{ .info = desk, .silence = .fromSeconds(300) } }, fallSilent, hearSilence);
 }
 
-test "an agent that says nothing with a prompt to answer is silent, and one that waits for a person is not" {
+test "an agent that says nothing with a prompt to answer is told as silent, and one that waits for a person is not" {
     try scripted.simulated(silent);
+}
+
+fn hangInOne(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("hung");
+    try a.openAs("busy");
+    const hung = try a.expect("session/prompt");
+    const busy = try a.expect("session/prompt");
+    for (0..10) |_| {
+        try a.io.sleep(.fromSeconds(100), .awake);
+        try a.speak("busy", "working");
+        try a.tell("vendor/alive", "{}");
+    }
+    try a.answer(busy, "{\"stopReason\":\"end_turn\"}");
+    try a.answer(hung, "{\"stopReason\":\"end_turn\"}");
+    try a.listen();
+}
+
+fn hearOneHang(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const hung = try p.open();
+    defer hung.deinit(io);
+    const busy = try p.open();
+    defer busy.deinit(io);
+    const start = Io.Clock.awake.now(io);
+    var of_hung = try hung.ask(io, "work");
+    var of_busy = try busy.ask(io, "work");
+    try testing.expect((try of_hung.next(io, p.arena)).?.what == .silent);
+    const took = @divFloor(Io.Clock.awake.now(io).nanoseconds - start.nanoseconds, std.time.ns_per_s);
+    try testing.expect(took >= 300 and took <= 600);
+    while (try of_busy.next(io, p.arena)) |event| try testing.expect(event.what == .update);
+    try testing.expect(try of_hung.next(io, p.arena) == null);
+    try testing.expect(of_hung.end.?.what.settled.how.finished == .end_turn);
+}
+
+fn hangingInOne(io: Io) !void {
+    try scripted.play(io, .{ .client = .{ .info = desk, .silence = .fromSeconds(300) } }, hangInOne, hearOneHang);
+}
+
+test "a session the agent hangs in is told so while it works in another, which is not" {
+    try scripted.simulated(hangingInOne);
 }
 
 fn talkNonsense(a: *Agent) !void {

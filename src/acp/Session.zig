@@ -98,6 +98,11 @@ pub const Event = struct {
         /// turn, a cancel or the conversation: `decide` is `Gone`. The
         /// session's own come before the prompt they went with is settled.
         withdrawn: AskId,
+        /// The agent said nothing here for `Client.Options.silence`, with a
+        /// prompt to answer or the session to open and nothing to wait for:
+        /// told once, until something moves here. Nothing is ended by it: go
+        /// on waiting, `cancel`, or end the agent.
+        silent,
         /// It did not read as what it says it is. A permission request that
         /// did not is refused.
         unread,
@@ -512,6 +517,7 @@ fn whatOf(s: *Session, io: Io, arena: Allocator, taken: Link.Next.Taken, skipped
         } },
         .settings => .{ .settings = (try s.known(io, arena)).all },
         .withdrawn => |id| .{ .withdrawn = id },
+        .silent => .silent,
         .update => s.updateOf(io, arena, taken, skipped) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Malformed => .unread,
@@ -642,7 +648,6 @@ const Prompted = struct {
                 .how = how orelse .{ .unanswered = state.ended orelse .gone },
             } };
             p.is_answered = true;
-            state.moves +%= 1;
             inbox.in_flight -= 1;
             if (p.is_canceled) inbox.canceling -= 1;
             // An agent that failed at its work may leave open what it asked.
@@ -734,7 +739,7 @@ fn begin(s: *Session, io: Io, how: Call) CallError!*Prompted {
     };
     s.prompts.append(&p.node);
     s.inbox.in_flight += 1;
-    state.moves +%= 1;
+    s.inbox.moves +%= 1;
     // One that waits in `next` waits for this now.
     l.moved.broadcast(io);
     return p;

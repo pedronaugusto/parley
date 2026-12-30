@@ -178,8 +178,6 @@ pub const State = struct {
     calls: u32 = 0,
     /// The last number given to an item, an ask or a ticket.
     last: u64 = 0,
-    /// Counts what an agent that works would cause: how silence is told.
-    moves: u32 = 0,
     /// Lines in a row that were no messages.
     strays: u32 = 0,
     /// The agent is not read: the program has as much as it holds.
@@ -212,16 +210,10 @@ pub const State = struct {
         return false;
     }
 
-    /// Whether it is the agent's turn in some session: it has a prompt there,
-    /// and waits for no permission.
-    fn isAwaited(s: *State) bool {
-        if (s.is_held) return false;
-        var node = s.inboxes.first;
-        while (node) |n| : (node = n.next) {
-            const inbox = Inbox.of(n);
-            if (inbox.in_flight != 0 and !s.asksIn(inbox)) return true;
-        }
-        return false;
+    /// Whether it is the agent's turn in the session: it has a prompt there,
+    /// or the opening, and waits for no permission.
+    fn isAwaited(s: *State, inbox: *const Inbox) bool {
+        return !s.is_held and inbox.in_flight != 0 and !s.asksIn(inbox);
     }
 
     fn asksIn(s: *State, inbox: *const Inbox) bool {
@@ -303,6 +295,12 @@ pub const Inbox = struct {
     is_closed: bool = false,
     /// Something was said that could not be kept.
     has_missed: bool = false,
+    /// Counts what came, and what the agent was given to go on with.
+    moves: u32 = 0,
+    /// `moves` at the last look for silence that found it the agent's turn.
+    seen: ?u32 = null,
+    /// `moves` when silence was last told.
+    silent_at: ?u32 = null,
     /// A task waits for something to come.
     is_blocked: bool = false,
     is_listed: bool = false,
@@ -405,7 +403,7 @@ pub fn deinit(l: *Link, io: Io) void {
 
 // Reading.
 
-/// Begins to read the agent, and to watch it where it may not be silent.
+/// Begins to read the agent, and to watch it where its silence is told.
 pub fn start(l: *Link, io: Io) Io.ConcurrentError!void {
     aegis.assert.invariant(l.reading == null, "a client connects once");
     l.reading = try io.concurrent(read, .{ l, io });
@@ -421,22 +419,38 @@ fn read(l: *Link, io: Io) void {
     };
 }
 
-/// Ends the conversation once the agent has a prompt to answer and nothing
-/// moved for `span`, twice that at most. `Canceled`: `deinit` came.
+/// Tells each session in which it is the agent's turn and nothing moved for
+/// `span`, twice that at most: once, until something does. `Canceled`: `deinit`
+/// came.
 fn watch(l: *Link, io: Io, span: Io.Duration) Io.Cancelable!void {
-    var seen: ?u32 = null;
     while (true) {
         try io.sleep(span, .awake);
-        const is_silent = look: {
-            var guard = l.state.acquireUncancelable(io);
-            defer guard.deinit(io);
-            const s = guard.value();
-            if (s.ended != null) return;
-            defer seen = s.moves;
-            break :look seen == s.moves and s.isAwaited();
-        };
-        if (is_silent) return l.finish(io, .silent);
+        var guard = l.state.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const s = guard.value();
+        if (s.ended != null) return;
+        var node = s.inboxes.first;
+        while (node) |n| : (node = n.next) l.look(s, io, Inbox.of(n));
     }
+}
+
+fn look(l: *Link, s: *State, io: Io, inbox: *Inbox) void {
+    if (!s.isAwaited(inbox)) {
+        inbox.seen = null;
+        return;
+    }
+    const moves = inbox.moves;
+    if (inbox.seen != moves) {
+        inbox.seen = moves;
+        return;
+    }
+    if (inbox.silent_at == moves) return;
+    const item = Item.create(l.gpa, inbox.id, "", .silent) catch |err|
+        return log.debug("silence is told at the next look: {t}", .{err});
+    l.give(s, io, inbox, item);
+    // Telling it is no move of the agent's.
+    inbox.seen = inbox.moves;
+    inbox.silent_at = inbox.moves;
 }
 
 fn of(h: *Peer.Handler) *Link {
@@ -448,7 +462,6 @@ fn hears(l: *Link, io: Io) bool {
     var guard = l.state.acquireUncancelable(io);
     defer guard.deinit(io);
     const s = guard.value();
-    s.moves +%= 1;
     s.strays = 0;
     return s.ended == null;
 }
@@ -494,7 +507,6 @@ fn strays(l: *Link, io: Io, text: []const u8) Peer.Handler.Error!void {
         defer guard.deinit(io);
         const s = guard.value();
         if (s.ended != null) return;
-        s.moves +%= 1;
         s.strays += 1;
         break :count s.strays > l.options.limits.strays;
     };
@@ -512,12 +524,12 @@ fn missed(l: *Link, io: Io) void {
     var guard = l.state.acquireUncancelable(io);
     defer guard.deinit(io);
     const s = guard.value();
-    s.moves +%= 1;
     s.strays = 0;
     var node = s.inboxes.first;
     while (node) |n| : (node = n.next) {
         const inbox = Inbox.of(n);
         inbox.has_missed = true;
+        inbox.moves +%= 1;
         inbox.came.broadcast(io);
     }
 }
@@ -615,7 +627,6 @@ fn updated(l: *Link, io: Io, arena: Allocator, n: jsonrpc.Notification) Peer.Han
         var guard = l.state.acquireUncancelable(io);
         defer guard.deinit(io);
         const s = guard.value();
-        s.moves +%= 1;
         s.strays = 0;
         if (s.ended != null) {
             item.destroy(l.gpa);
@@ -652,6 +663,7 @@ fn takeOut(_: *Link, s: *State, queue: *Queue, item: *Item) void {
 /// `item` at the end of what `inbox` holds, or freed where it holds nothing
 /// any more.
 pub fn give(l: *Link, s: *State, io: Io, inbox: *Inbox, item: *Item) void {
+    inbox.moves +%= 1;
     if (inbox.is_behind) return item.destroy(l.gpa);
     l.put(s, &inbox.queue, item);
     inbox.came.broadcast(io);
@@ -665,7 +677,10 @@ fn deliver(l: *Link, s: *State, io: Io, inbox: *Inbox, item: *Item) void {
     if (std.mem.eql(u8, item.session, inbox.id)) l.keep(inbox, item) catch {
         inbox.has_missed = true;
     };
-    if (inbox.is_quiet) return item.destroy(l.gpa);
+    if (inbox.is_quiet) {
+        inbox.moves +%= 1;
+        return item.destroy(l.gpa);
+    }
     l.give(s, io, inbox, item);
 }
 
@@ -728,7 +743,9 @@ fn hold(l: *Link, io: Io) Io.Cancelable!void {
         s.is_held = true;
         defer {
             s.is_held = false;
-            s.moves +%= 1;
+            // It could say nothing meanwhile.
+            var node = s.inboxes.first;
+            while (node) |n| : (node = n.next) Inbox.of(n).seen = null;
         }
         guard.wait(&l.moved, io, .none) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
@@ -779,6 +796,7 @@ fn placeOf(l: *Link, io: Io, q: *Peer.Incoming) Allocator.Error!Place {
         (if (known.is_behind or (known.canceling != 0 and std.mem.eql(u8, head.session_id, known.id))) .canceled else .kept)
     else if (s.opening != 0) .kept else .unknown;
     if (place != .kept) {
+        if (inbox) |known| known.moves +%= 1;
         item.destroy(l.gpa);
         return place;
     }
@@ -823,8 +841,8 @@ pub fn withdraw(l: *Link, s: *State, io: Io, which: Which, into: *std.DoublyLink
         if (!which.has(held)) continue;
         s.asks.remove(n);
         into.append(n);
-        s.moves +%= 1;
         const inbox = held.inbox;
+        if (inbox) |known| known.moves +%= 1;
         if (!held.is_shown) {
             l.takeOut(s, if (inbox) |known| &known.queue else &s.early, held.item);
             held.item.destroy(l.gpa);
@@ -893,7 +911,7 @@ pub fn decide(l: *Link, io: Io, inbox: *Inbox, id: Queue.AskId, option: ?[]const
             } else return error.NotOffered;
         }
         s.asks.remove(&held.node);
-        s.moves +%= 1;
+        inbox.moves +%= 1;
         if (!held.is_shown) l.takeOut(s, &inbox.queue, held.item);
         held.item.destroy(l.gpa);
         break :found held.request;
@@ -998,7 +1016,7 @@ pub fn refuse(l: *Link, io: Io, id: Queue.AskId) void {
         const s = guard.value();
         const held = s.heldAs(id) orelse return;
         s.asks.remove(&held.node);
-        s.moves +%= 1;
+        if (held.inbox) |known| known.moves +%= 1;
         held.item.destroy(l.gpa);
         break :found held.request;
     };
