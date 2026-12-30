@@ -397,6 +397,43 @@ test "a session the agent hangs in is told so while it works in another, which i
     try scripted.simulated(hangingInOne);
 }
 
+fn exitTalking(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("s1");
+    _ = try a.expect("session/prompt");
+    for (0..100) |n| try a.speak("s1", try a.print("{d}", .{n}));
+    // Its output stays open, as where something it started has it.
+    try a.listen();
+}
+
+fn readAfterExit(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var turn = try session.ask(io, "work");
+    var exiting = try io.concurrent(Client.exited, .{ p.client, io, .fromSeconds(5) });
+    defer if (exiting.cancel(io)) |_| {} else |_| {};
+    // Most of what it said waits for the program, which takes its time.
+    try io.sleep(.fromSeconds(3600), .awake);
+    try testing.expect(p.client.ended(io) == null);
+    const start = Io.Clock.awake.now(io);
+    for (0..100) |n| try testing.expectEqualStrings(try std.mem.print(try p.arena.alloc(u8, 8), "{d}", .{n}), (try turn.next(io, p.arena)).?.what.update.chunk.content.text.text);
+    try testing.expect(try turn.next(io, p.arena) == null);
+    try expect.equal(Client.End.gone, turn.end.?.what.settled.how.unanswered);
+    try exiting.await(io);
+    const took = @divFloor(Io.Clock.awake.now(io).nanoseconds - start.nanoseconds, std.time.ns_per_s);
+    try testing.expect(took <= 10);
+}
+
+fn exitingTalking(io: Io) !void {
+    try scripted.play(io, .{ .client = .{ .info = desk, .limits = .{ .held = .literal("4KiB") } }, .from = 1024 }, exitTalking, readAfterExit);
+}
+
+test "an agent whose process exited is read to what it said last, and then gone, its output open or not" {
+    try scripted.simulated(exitingTalking);
+}
+
 fn talkNonsense(a: *Agent) !void {
     try workOn(a);
     for (0..11) |_| try a.say("Segmentation fault");

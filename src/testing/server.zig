@@ -11,8 +11,10 @@
 //! and does nothing else (`--hold <ms>`); with `--say <text>...`, its last
 //! argument, it writes each text there too, over stdio. With `--acp <how>` it
 //! is no server but an agent that speaks ACP: `work` answers its one prompt,
-//! `die` ends at it with a word on its standard error, and `deaf` reads nothing
-//! once it has opened a session.
+//! `die` ends at it with a word on its standard error, `leave` ends at it and
+//! leaves a process that holds its output for ten seconds, and `deaf` reads
+//! nothing once it has opened a session. With `--abandon` it does as `leave`
+//! at its first request, a server that answers nothing.
 //!
 //! The benchmarks' rivals implement the same arguments and tools, so the one
 //! driver measures each the same way.
@@ -52,9 +54,22 @@ fn wideSchema(gpa: std.mem.Allocator, fields: usize) ![]u8 {
     return out.toOwnedSlice();
 }
 
+/// Starts a process that holds this one's output for ten seconds, and is not
+/// waited for.
+fn leaveOutput(io: Io, program: []const u8) !void {
+    _ = try std.process.spawn(io, .{ .argv = &.{ program, "--hold", "10000" }, .stdin = .ignore, .stdout = .inherit, .stderr = .ignore });
+}
+
+fn abandon(io: Io, program: []const u8) !void {
+    var buffer: [16 * 1024]u8 = undefined;
+    var stdin = Io.File.stdin().readerStreaming(io, &buffer);
+    _ = try stdin.interface.takeDelimiterInclusive('\n');
+    return leaveOutput(io, program);
+}
+
 /// An agent for one session and one prompt, to a client whose requests are
 /// numbered from one.
-fn actAgent(io: Io, how: []const u8) !void {
+fn actAgent(io: Io, program: []const u8, how: []const u8) !void {
     var buffer: [16 * 1024]u8 = undefined;
     var stdin = Io.File.stdin().readerStreaming(io, &buffer);
     const stdout = Io.File.stdout();
@@ -65,6 +80,7 @@ fn actAgent(io: Io, how: []const u8) !void {
     if (std.mem.eql(u8, how, "deaf")) return io.sleep(.fromSeconds(3600), .awake);
     _ = try stdin.interface.takeDelimiterInclusive('\n');
     if (std.mem.eql(u8, how, "die")) return Io.File.stderr().writeStreamingAll(io, "out of credit\n");
+    if (std.mem.eql(u8, how, "leave")) return leaveOutput(io, program);
     try stdout.writeStreamingAll(io,
         \\{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}
         \\{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
@@ -90,12 +106,13 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, args[i], "--linger")) arguments.linger = true;
         if (std.mem.eql(u8, args[i], "--deaf")) arguments.deaf = true;
         if (std.mem.eql(u8, args[i], "--exit")) return;
+        if (std.mem.eql(u8, args[i], "--abandon")) return abandon(init.io, args[0]);
         if (std.mem.eql(u8, args[i], "--say")) {
             arguments.say = args[i + 1 ..];
             break;
         }
         if (i + 1 == args.len) continue;
-        if (std.mem.eql(u8, args[i], "--acp")) return actAgent(init.io, args[i + 1]);
+        if (std.mem.eql(u8, args[i], "--acp")) return actAgent(init.io, args[0], args[i + 1]);
         if (std.mem.eql(u8, args[i], "--hold")) return init.io.sleep(.fromMilliseconds(try std.fmt.parseInt(u32, args[i + 1], 10)), .awake);
         if (std.mem.eql(u8, args[i], "--leave")) {
             i += 1;

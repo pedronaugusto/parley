@@ -127,6 +127,14 @@ pub fn close(c: *Client, io: Io) void {
     c.link.finish(io, .closed);
 }
 
+/// The agent's process has exited, and its output is not at its end: something
+/// it started may hold it. What it wrote is read for `grace`, not counting the
+/// time the program holds the reading back, and then the conversation ends
+/// (`End.gone`), if it has not by itself.
+pub fn exited(c: *Client, io: Io, grace: Io.Duration) Io.Cancelable!void {
+    return c.link.exited(io, aegis.units.clampSpan(grace));
+}
+
 /// Begins no message any more, before what it writes to is closed: it waits for
 /// the one being written, `timeout` at most. False: it still is, to an agent
 /// that does not read it. Not a cancelation point.

@@ -174,6 +174,23 @@ test "a request to a server that has gone fails Closed" {
     try expect.failure(error.Closed, child.client.connect(io));
 }
 
+test "a server that exits with its output held by what it started fails its requests within its grace" {
+    const io = testing.io;
+    const server = try fixtureServer();
+    defer testing.allocator.free(server);
+    const child = try process.Child.spawn(testing.allocator, io, .{
+        .argv = &.{ server, "--abandon" },
+        .client = client_options,
+        .stderr = .ignore,
+        .grace = .fromMilliseconds(500),
+        .descendants = .survive,
+    });
+    defer child.deinit(io);
+    const start = std.Io.Timestamp.now(io, .awake);
+    try expect.failure(error.Closed, child.client.connect(io));
+    try testing.expect(start.untilNow(io, .awake).toMilliseconds() < 5000);
+}
+
 test "a program that is not there is not spawned" {
     try expect.failure(error.FileNotFound, process.Child.spawn(testing.allocator, testing.io, .{
         .argv = &.{"parley-no-such-program-anywhere"},
@@ -274,6 +291,8 @@ const Working = struct {
             .argv = &.{ server, "--acp", how },
             .client = .{ .info = .{ .name = "c", .version = "1" } },
             .grace = .fromMilliseconds(500),
+            // What that one leaves running is not ended for it.
+            .descendants = if (std.mem.eql(u8, how, "leave")) .survive else .contain,
         });
         errdefer agent.deinit(io);
         try agent.client.connect(io, .{});
@@ -317,6 +336,18 @@ test "an agent process that ends at its work is gone, and its last words say why
     const ended = (try working.agent.ended(io, &buffer)).?;
     try expect.equal(parley.acp.Client.End.gone, ended.how);
     try testing.expectEqualStrings("out of credit\n", ended.stderr);
+}
+
+test "an agent process that exits with its output held by what it started is gone within its grace" {
+    const io = testing.io;
+    var working: Working = try .start(io, "leave");
+    defer working.deinit(io);
+    const start = std.Io.Timestamp.now(io, .awake);
+    var turn = try working.session.ask(io, "work");
+    try testing.expect(try turn.next(io, working.arena.allocator()) == null);
+    try testing.expect(start.untilNow(io, .awake).toMilliseconds() < 5000);
+    try expect.equal(parley.acp.Client.End.gone, turn.end.?.what.settled.how.unanswered);
+    try testing.expect(working.agent.processId() == null);
 }
 
 test "an agent process that reads nothing is ended within its grace, a prompt still being written to it" {

@@ -186,6 +186,8 @@ pub const State = struct {
     strays: u32 = 0,
     /// The agent is not read: the program has as much as it holds.
     is_held: bool = false,
+    /// How often it was, and is not any more.
+    holds: u32 = 0,
     ended: ?End = null,
 
     /// The inbox of the session `id`, or, where none is open here under that
@@ -598,6 +600,24 @@ pub fn finish(l: *Link, io: Io, how: End) void {
     l.peer.asks.close(io);
 }
 
+/// Ends the conversation once the agent was read for `grace` with no pause.
+pub fn exited(l: *Link, io: Io, grace: Io.Duration) Io.Cancelable!void {
+    while (true) {
+        const before = l.pauses(io);
+        try io.sleep(grace, .awake);
+        const after = l.pauses(io) orelse continue;
+        if (after == before) return l.finish(io, .gone);
+    }
+}
+
+/// How often the reading was held back so far; null while it is.
+fn pauses(l: *Link, io: Io) ?u32 {
+    var guard = l.state.acquireUncancelable(io);
+    defer guard.deinit(io);
+    const s = guard.value();
+    return if (s.is_held) null else s.holds;
+}
+
 /// How the conversation ended; null while it goes on.
 pub fn over(l: *Link, io: Io) ?End {
     var guard = l.state.acquireUncancelable(io);
@@ -784,6 +804,7 @@ fn hold(l: *Link, io: Io) Io.Cancelable!void {
         s.is_held = true;
         defer {
             s.is_held = false;
+            s.holds +%= 1;
             // It could say nothing meanwhile.
             var node = s.inboxes.first;
             while (node) |n| : (node = n.next) Inbox.of(n).seen = null;

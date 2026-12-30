@@ -801,6 +801,22 @@ pub const Channel = struct {
         return ch.peer.stopSending(io, timeout);
     }
 
+    /// The server's process has exited, and its output is not at its end:
+    /// something it started may hold it. What it wrote is read for `grace`,
+    /// and then the channel is over: requests waiting fail `Closed`, and the
+    /// client is told, as at the output's end.
+    pub fn exited(ch: *Channel, io: Io, grace: Io.Duration) Io.Cancelable!void {
+        try io.sleep(aegis.units.clampSpan(grace), .awake);
+        {
+            var held = try ch.output.acquire(io);
+            defer held.deinit(io);
+            // No first request starts a reading from here on.
+            held.value().* = .over;
+        }
+        // The reading tells the rest as it ends; one that has is at rest.
+        ch.reading.cancel(io);
+    }
+
     /// The channel as a client's transport, for as long as the channel
     /// stays where it is.
     pub fn transport(ch: *Channel) *Client.Transport {

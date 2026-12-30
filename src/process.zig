@@ -7,9 +7,11 @@
 //! `Child.spawn` starts the program on pipes and a `parley.Client` on them,
 //! one message a line; `Child.close` (or `deinit`) ends it as stdio's
 //! shutdown says: its input closed, a grace to exit, then asked to stop,
-//! then killed, and what it started ended with it. Its standard error is the caller's to choose:
-//! this process's own, the null device, a file, or the latest bytes kept
-//! for a diagnosis.
+//! then killed, and what it started ended with it. One that exits by itself
+//! ends the conversation, a grace later at most, though something it started
+//! still holds its output. Its standard error is the caller's to choose: this
+//! process's own, the null device, a file, or the latest bytes kept for a
+//! diagnosis.
 const std = @import("std");
 const aegis = @import("aegis");
 const conduit = @import("conduit");
@@ -57,7 +59,9 @@ pub const Options = struct {
     /// The client on the server's streams.
     client: parley.Client.Options,
     /// How long the server has to exit once its input is closed, and again
-    /// once it is asked to stop, before it is killed.
+    /// once it is asked to stop, before it is killed. Also how long what it
+    /// wrote is still read once it has exited by itself, where something it
+    /// started holds its output open: requests under way then fail `Closed`.
     grace: Io.Duration = .fromSeconds(2),
     /// `.contain`: what the server started ends with it (a server run by a
     /// launcher, `npx` or `uvx`, is the launcher's child).
@@ -92,6 +96,12 @@ pub const Child = struct {
         });
         c.channel = .init(gpa, .fromFile(&c.program.reader), .fromFile(&c.program.writer));
         c.client = .init(gpa, c.channel.transport(), options.client);
+        errdefer {
+            c.channel.deinit(io);
+            c.program.abandon(io);
+            c.client.deinit();
+        }
+        try c.program.watch(io, &c.channel, parley.stdio.Channel.exited);
         return c;
     }
 
@@ -129,7 +139,7 @@ pub const Child = struct {
         return c.program.tail(io, buffer);
     }
 
-    /// The server's process id while it runs.
+    /// The server's process id while it runs; null once it has exited.
     pub fn processId(c: *const Child) ?conduit.Child.Id {
         return c.program.process.processId();
     }
@@ -158,7 +168,9 @@ pub const Agent = struct {
         stderr: Stderr = .{ .kept = .literal("64KiB") },
         /// The client on the agent's streams.
         client: parley.acp.Client.Options,
-        /// As a server's (`parley.process.Options.grace`).
+        /// As a server's (`parley.process.Options.grace`): an agent that
+        /// exits by itself is `gone` so long after at most, not counting the
+        /// time the program holds it back, whatever it started.
         grace: Io.Duration = .fromSeconds(2),
         /// `.contain`: what the agent started ends with it, the commands it
         /// runs among it.
@@ -182,6 +194,11 @@ pub const Agent = struct {
             .descendants = options.descendants,
         });
         a.client = .init(gpa, .fromFile(&a.program.reader), .fromFile(&a.program.writer), options.client);
+        errdefer {
+            a.client.deinit(io);
+            a.program.abandon(io);
+        }
+        try a.program.watch(io, &a.client, parley.acp.Client.exited);
         return a;
     }
 
@@ -226,7 +243,7 @@ pub const Agent = struct {
         return a.program.tail(io, buffer);
     }
 
-    /// The agent's process id while it runs.
+    /// The agent's process id while it runs; null once it has exited.
     pub fn processId(a: *const Agent) ?conduit.Child.Id {
         return a.program.process.processId();
     }
@@ -292,6 +309,8 @@ pub const Program = struct {
     closed: bool,
     /// The program's standard error, when kept.
     kept: ?Kept,
+    /// The task that waits for the program to exit by itself.
+    watching: Io.Group,
 
     pub const Start = struct {
         argv: []const []const u8,
@@ -322,20 +341,14 @@ pub const Program = struct {
             } },
         });
         errdefer {
-            // A cancel waits until the child is reaped (it is never left
-            // running), and lands at the caller's next cancelation point;
-            // the error that ended the spawn is the one returned.
-            const protection = io.swapCancelProtection(.blocked);
-            defer _ = io.swapCancelProtection(protection);
-            // The spawn's own error is the one returned: one ending the
-            // child is told here, where nothing else would say it.
-            if (p.process.killWait(io, .zero)) |_| {} else |err| log.warn("a program that could not be given its client was not ended: {t}", .{err});
+            kill(&p.process, io);
             p.process.deinit(io);
         }
         p.gpa = gpa;
         p.grace = aegis.units.clampSpan(options.grace);
         p.descendants = options.descendants;
         p.closed = false;
+        p.watching = .init;
         // unreachable: both pipes were asked for, and spawn made them
         p.reader = p.process.stdoutReader(io, &p.read_buffer) orelse unreachable;
         p.writer = p.process.stdinWriter(io, &p.write_buffer) orelse unreachable;
@@ -347,6 +360,41 @@ pub const Program = struct {
         if (p.kept) |*k| k.task = try io.concurrent(drain, .{ p, io });
     }
 
+    /// Ends a program whose spawn failed.
+    fn kill(process: *conduit.Child, io: Io) void {
+        // A cancel waits until the child is reaped (it is never left
+        // running), and lands at the caller's next cancelation point; the
+        // error that ended the spawn is the one returned.
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
+        // One ending the child is told here, where nothing else would say it.
+        if (process.killWait(io, .zero)) |_| {} else |err| log.warn("a program that could not be given its client was not ended: {t}", .{err});
+    }
+
+    /// Ends and frees a program that was started, where its spawn failed after
+    /// that.
+    fn abandon(p: *Program, io: Io) void {
+        p.closed = true;
+        kill(&p.process, io);
+        p.deinit(io);
+    }
+
+    /// Has `exited(listener, io, grace)` called once the program has exited by
+    /// itself. Its output may not be at its end then: whatever it started and
+    /// gave it to may hold it for as long as it runs.
+    fn watch(p: *Program, io: Io, listener: anytype, comptime exited: fn (@TypeOf(listener), Io, Io.Duration) Io.Cancelable!void) Io.ConcurrentError!void {
+        const Watching = struct {
+            fn run(program: *Program, on: Io, hears: @TypeOf(listener)) Io.Cancelable!void {
+                _ = program.process.wait(on) catch |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    error.Unexpected => return log.warn("whether a program exited is not known: its conversation ends with its output", .{}),
+                };
+                return exited(hears, on, program.grace);
+            }
+        };
+        return p.watching.concurrent(io, Watching.run, .{ p, io, listener });
+    }
+
     /// Ends the program, as `Child.close` says. `stop(sender, io, timeout)`
     /// begins no message any more, and says whether the one being written was
     /// taken in time.
@@ -355,6 +403,7 @@ pub const Program = struct {
         p.closed = true;
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
+        p.watching.cancel(io);
         const grace: Io.Timeout = .{ .duration = .{ .raw = p.grace, .clock = .awake } };
         const deadline = grace.toDeadline(io);
         const read = stop(sender, io, deadline);
