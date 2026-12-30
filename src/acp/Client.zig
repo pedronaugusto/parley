@@ -233,24 +233,26 @@ pub fn agent(c: *const Client) *const Agent {
 /// itself: it may open a browser, and answers once the person is done, so
 /// `Call.timeout` is null for no limit here. `Misconfigured`: that way is a
 /// terminal's; the agent's program is run in one (`parley.process.signInCommand`)
-/// and the agent started again after it.
+/// and the agent started again after it. A program that does not read its
+/// sessions meanwhile still holds the agent back, and hears the answer once it
+/// does.
 pub fn signIn(c: *Client, io: Io, id: []const u8, how: Call) CallError!void {
     const way = for (c.agent().sign_ins) |way| {
         if (std.mem.eql(u8, way.id, id)) break way;
     } else return Link.wrong(how, error.NotOffered, "the agent has no such way to sign in");
     if (way.how == .terminal) return Link.wrong(how, error.Misconfigured, "this way to sign in is a program to run in a terminal");
-    try c.did(io, v1.agent.authenticate, .{ .method_id = id }, .{ .timeout = how.timeout orelse .max, .diagnostics = how.diagnostics });
+    try c.did(io, v1.agent.authenticate, .{ .method_id = id }, .{ .timeout = how.timeout orelse .max, .diagnostics = how.diagnostics }, .{ .reads_on = false });
 }
 
 pub fn signOut(c: *Client, io: Io, how: Call) CallError!void {
     try c.needs(.sign_out, how);
-    try c.did(io, v1.agent.logout, .{}, how);
+    try c.did(io, v1.agent.logout, .{}, how, .{});
 }
 
 /// Whether the agent is signed in, and as whom, on `arena`.
 pub fn standing(c: *Client, io: Io, arena: Allocator, how: Call) CallError!types.Standing {
     try c.needs(.standing, how);
-    return c.link.call(io, arena, v1.agent.auth_status, .{}, how);
+    return c.link.call(io, arena, v1.agent.auth_status, .{}, how, .{});
 }
 
 // Sessions.
@@ -286,7 +288,7 @@ pub fn reopen(c: *Client, io: Io, id: []const u8, place: Session.Place, past: Se
 pub fn preview(c: *Client, io: Io, arena: Allocator, cwd: []const u8, how: Call) CallError![]const types.Setting {
     try c.needs(.settings, how);
     if (!std.Io.Dir.path.isAbsolute(cwd)) return Link.wrong(how, error.Misconfigured, "the working directory is not absolute");
-    const said = try c.link.call(io, arena, v1.agent.options, .{ .cwd = cwd }, how);
+    const said = try c.link.call(io, arena, v1.agent.options, .{ .cwd = cwd }, how, .{});
     var skipped: types.Skipped = .{};
     return v1.settings(arena, said.modes, said.config_options, c.link.readLimits(), &skipped, "configOptions");
 }
@@ -301,7 +303,7 @@ pub fn list(c: *Client, io: Io, arena: Allocator, cwd: ?[]const u8, how: Call) C
     // Each page is asked for by the one before: more of them than sessions
     // allowed is an agent that goes round.
     for (0..c.options.limits.listed) |_| {
-        const page = try c.link.call(io, arena, v1.agent.list, .{ .cwd = cwd, .cursor = cursor }, how);
+        const page = try c.link.call(io, arena, v1.agent.list, .{ .cwd = cwd, .cursor = cursor }, how, .{});
         if (page.sessions.len > c.options.limits.listed - all.items.len) return Link.wrong(how, error.Protocol, "the agent lists more sessions than are taken");
         try all.appendSlice(arena, page.sessions);
         const next = page.next_cursor orelse return all.items;
@@ -314,7 +316,7 @@ pub fn list(c: *Client, io: Io, arena: Allocator, cwd: ?[]const u8, how: Call) C
 /// Takes a session, open or not, out of the agent's list.
 pub fn delete(c: *Client, io: Io, id: []const u8, how: Call) CallError!void {
     try c.needs(.delete, how);
-    try c.did(io, v1.agent.delete, .{ .session_id = id }, how);
+    try c.did(io, v1.agent.delete, .{ .session_id = id }, how, .{});
 }
 
 // Anything else.
@@ -331,10 +333,10 @@ pub fn notify(c: *Client, io: Io, method: []const u8, params: anytype, how: Call
 }
 
 /// A call whose answer says nothing.
-fn did(c: *Client, io: Io, comptime method: v1.Method, params: method.Params, how: Call) CallError!void {
+fn did(c: *Client, io: Io, comptime method: v1.Method, params: method.Params, how: Call, manner: Link.Manner) CallError!void {
     var arena: std.heap.ArenaAllocator = .init(c.link.gpa);
     defer arena.deinit();
-    _ = try c.link.call(io, arena.allocator(), method, params, how);
+    _ = try c.link.call(io, arena.allocator(), method, params, how, manner);
 }
 
 fn needs(c: *const Client, comptime what: std.meta.FieldEnum(Can), how: Call) CallError!void {

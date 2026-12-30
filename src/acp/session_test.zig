@@ -777,6 +777,134 @@ test "a session further behind than is held is given up by name, and the other g
     try scripted.simulated(fallingBehind);
 }
 
+fn startMany(a: *Agent) !void {
+    try a.greet("{\"sessionCapabilities\":{\"resume\":{}}}");
+    try a.openAs("s1");
+    try a.openAs("s2");
+    const prompt = try a.expect("session/prompt");
+    // One that is open here is its own, whoever says to have started it.
+    for ([_][]const u8{ "s2", "c1", "c2", "c3" }) |id| try a.update("s1", try a.print("{{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"{s}\"}}", .{id}));
+    try a.speak("s2", "mine");
+    for ([_][]const u8{ "c1", "c2", "c3" }) |id| try a.speak(id, id);
+    try a.answer(try a.expect("session/resume"), "{}");
+    try a.speak("c3", "alone");
+    try a.stop(prompt, "end_turn");
+    try a.listen();
+}
+
+fn hearMany(p: Person) !void {
+    const io = p.io;
+    const a = p.arena;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    const other = try p.open();
+    defer other.deinit(io);
+    var turn = try session.ask(io, "work");
+    for (0..4) |_| try testing.expect((try turn.next(io, a)).?.what.update == .subagent);
+    try testing.expectEqualStrings("mine", try textOf(try other.next(io, a)));
+    // The first of more than are followed is forgotten.
+    for ([_][]const u8{ "c2", "c3" }) |id| {
+        const event = try turn.next(io, a);
+        try testing.expectEqualStrings(id, event.?.session);
+        try testing.expectEqualStrings(id, try textOf(event));
+    }
+    const child = try p.client.reopen(io, "c3", .{ .cwd = "/work" }, .untold, .{});
+    defer child.deinit(io);
+    try testing.expect((try child.next(io, a)).?.what == .opened);
+    try testing.expectEqualStrings("alone", try textOf(try child.next(io, a)));
+    try testing.expect(try turn.next(io, a) == null);
+}
+
+fn startingMany(io: Io) !void {
+    try scripted.play(io, .{ .client = .{ .info = desk, .limits = .{ .children = 2 } } }, startMany, hearMany);
+}
+
+test "a session open here hears its own, and one follows so many of those it started" {
+    try scripted.simulated(startingMany);
+}
+
+const long_title: [3000]u8 = @splat('t');
+
+fn askTooMuch(a: *Agent) !void {
+    try a.greet("{\"sessionCapabilities\":{\"close\":{}}}");
+    try a.openAs("s1");
+    const prompt = try a.expect("session/prompt");
+    for ([_][]const u8{ "p", "q", "r" }) |id| try a.ask(id, "session/request_permission", try a.print(
+        \\{{"sessionId":"s1","toolCall":{{"toolCallId":"t1","title":"{s}"}},"options":[{{"optionId":"yes","name":"Yes","kind":"allow_once"}}]}}
+    , .{&long_title}));
+    try a.expectAnswer("r", "-32603");
+    try a.speak("s1", "refused");
+    try a.expectAnswer("p", allowed);
+    try a.expectAnswer("q", allowed);
+    try a.stop(prompt, "end_turn");
+    // It forgot the session by itself.
+    try a.refuse(try a.expect("session/close"), -32002, "no such session");
+    try a.listen();
+}
+
+fn answerSome(p: Person) !void {
+    const io = p.io;
+    const a = p.arena;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var turn = try session.ask(io, "work");
+    const first = (try turn.next(io, a)).?.what.permission;
+    const second = (try turn.next(io, a)).?.what.permission;
+    try testing.expectEqualStrings("refused", try textOf(try turn.next(io, a)));
+    try session.decide(io, first.ask, .{ .option = "yes" });
+    try session.decide(io, second.ask, .{ .option = "yes" });
+    try testing.expect(try turn.next(io, a) == null);
+    try session.close(io, .{});
+    try testing.expect(try session.next(io, a) == null);
+}
+
+fn askingTooMuch(io: Io) !void {
+    try scripted.play(io, .{ .client = .{ .info = desk, .limits = .{ .held = .literal("4KiB") } } }, askTooMuch, answerSome);
+}
+
+test "what waits for a person is bounded in bytes, and a session the agent has no more is closed" {
+    try scripted.simulated(askingTooMuch);
+}
+
+fn talkWhileSigningIn(a: *Agent) !void {
+    try a.answer(try a.expect("initialize"),
+        \\{"protocolVersion":1,"authMethods":[{"id":"web","name":"Browser"}]}
+    );
+    try a.openAs("s1");
+    const signing = try a.expect("authenticate");
+    try say(a, "s1");
+    try a.tell("vendor/said", "{}");
+    try a.answer(signing, "{}");
+    try a.listen();
+}
+
+fn signInSlowly(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var signing = try io.concurrent(Client.signIn, .{ p.client, io, "web", .{} });
+    defer if (signing.cancel(io)) |_| {} else |_| {};
+    try io.sleep(.fromSeconds(3600), .awake);
+    try testing.expect(Hearing.of(p).said.get() == null);
+    try readMuch(session, io);
+    try signing.await(io);
+}
+
+fn signingInSlowly(io: Io) !void {
+    var hearing: Hearing = .{};
+    try scripted.play(io, .{
+        .client = .{ .info = desk, .handlers = &hearing.handlers, .limits = .{ .held = .literal("4KiB") } },
+        .from = 1024,
+    }, talkWhileSigningIn, signInSlowly);
+}
+
+test "an agent is held back while a person signs in, however long that takes" {
+    try scripted.simulated(signingInSlowly);
+}
+
 fn changeSettings(a: *Agent) !void {
     try a.greet("{\"sessionCapabilities\":{\"title\":{},\"close\":{}}}");
     try a.answer(try a.expect("session/new"),
@@ -840,6 +968,7 @@ fn sayTooMuch(a: *Agent) !void {
     try a.greet("{}");
     try a.openAs("s1");
     const long: [8192]u8 = @splat('a');
+    try a.speak("s1", "first");
     try a.speak("s1", &long);
     try a.speak("s1", "short");
     const first = try a.expect("session/prompt");
@@ -869,6 +998,9 @@ fn hearWhatIsHeard(p: Person) !void {
     defer session.deinit(io);
     // With no memory for it, an event stays to be read again.
     var none: testing.FailingAllocator = .init(p.arena, .{ .fail_index = 0, .resize_fail_index = 0 });
+    // All of it is there before any is read.
+    try io.sleep(.fromSeconds(1), .awake);
+    try testing.expectEqualStrings("first", try textOf(try session.next(io, p.arena)));
     try testing.expect((try session.next(io, p.arena)).?.what == .missed);
     try expect.failure(error.OutOfMemory, session.next(io, none.allocator()));
     try testing.expectEqualStrings("short", try textOf(try session.next(io, p.arena)));

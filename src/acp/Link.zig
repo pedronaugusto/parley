@@ -64,8 +64,12 @@ pub const Limits = struct {
     /// where the agent has to be read on for another.
     most: Queue.Size = .literal("256MiB"),
     /// The agent's requests waiting for an answer at once; one past it is
-    /// refused.
+    /// refused. So is a permission request where those that wait hold `held`
+    /// bytes already, read or not.
     asks: u32 = 64,
+    /// The sessions one session started whose events it is told: one past it,
+    /// the first is forgotten, and what that still says is passed over.
+    children: u32 = 1024,
     /// The most sessions a list takes.
     listed: u32 = 10_000,
     /// The lines in a row that may be no messages, as a program prints when it
@@ -184,14 +188,28 @@ pub const State = struct {
     is_held: bool = false,
     ended: ?End = null,
 
-    /// The inbox of the session `id`, or of the one it is a child of.
+    /// The inbox of the session `id`, or, where none is open here under that
+    /// name, of the one it is a child of.
     pub fn find(s: *State, id: []const u8) ?*Inbox {
+        if (s.open(id)) |inbox| return inbox;
         var node = s.inboxes.first;
-        while (node) |n| : (node = n.next) {
-            const inbox = Inbox.of(n);
-            if (inbox.has(id)) return inbox;
-        }
+        while (node) |n| : (node = n.next) if (Inbox.of(n).hasChild(id)) return Inbox.of(n);
         return null;
+    }
+
+    /// The inbox of the session `id`, opened here.
+    fn open(s: *State, id: []const u8) ?*Inbox {
+        var node = s.inboxes.first;
+        while (node) |n| : (node = n.next) if (std.mem.eql(u8, Inbox.of(n).id, id)) return Inbox.of(n);
+        return null;
+    }
+
+    /// The bytes of the requests that wait.
+    fn asking(s: *State) Queue.Size {
+        var bytes: Queue.Size = .fromRaw(0);
+        var node = s.asks.first;
+        while (node) |n| : (node = n.next) bytes = Queue.plus(bytes, Held.of(n).item.size());
+        return bytes;
     }
 
     pub fn number(s: *State) u64 {
@@ -293,8 +311,8 @@ pub const Inbox = struct {
     is_opening: bool = false,
     /// The agent closed it, asked to, or did not open it.
     is_closed: bool = false,
-    /// Something was said that could not be kept.
-    has_missed: bool = false,
+    /// What was said and could not be kept.
+    missed: ?Missed = null,
     /// Counts what came, and what the agent was given to go on with.
     moves: u32 = 0,
     /// `moves` at the last look for silence that found it the agent's turn.
@@ -306,12 +324,29 @@ pub const Inbox = struct {
     is_listed: bool = false,
     node: std.DoublyLinkedList.Node = .{},
 
+    /// Where the first and the last of it would be, as items are numbered.
+    /// What was missed between the two is told with the last.
+    const Missed = struct { first: u64, last: u64 };
+
+    /// Something was missed, which would have been `number`.
+    fn miss(inbox: *Inbox, number: u64) void {
+        inbox.missed = .{ .first = if (inbox.missed) |before| before.first else number, .last = number };
+    }
+
+    /// Whether something was missed before the next in the queue: it is told
+    /// then, and no more.
+    fn tellMissed(inbox: *Inbox) bool {
+        const lost_at = inbox.missed orelse return false;
+        if (inbox.queue.first()) |item| if (item.number < lost_at.first) return false;
+        inbox.missed = if (lost_at.last == lost_at.first) null else .{ .first = lost_at.last, .last = lost_at.last };
+        return true;
+    }
+
     fn of(node: *std.DoublyLinkedList.Node) *Inbox {
         return @alignCast(@fieldParentPtr("node", node));
     }
 
-    fn has(inbox: *const Inbox, id: []const u8) bool {
-        if (std.mem.eql(u8, inbox.id, id)) return true;
+    fn hasChild(inbox: *const Inbox, id: []const u8) bool {
         for (inbox.children.items) |child| if (std.mem.eql(u8, child, id)) return true;
         return false;
     }
@@ -325,7 +360,9 @@ pub const Inbox = struct {
     }
 };
 
-/// The last the agent said of what a session is set to, as JSON.
+/// The last the agent said of what a session is set to, as JSON: five messages
+/// at most, however many come. They are no part of `Limits.held`, which holds
+/// what the program can read away.
 pub const Kept = struct {
     /// Its answer when the session was opened.
     opened: One = .{},
@@ -525,10 +562,11 @@ fn missed(l: *Link, io: Io) void {
     defer guard.deinit(io);
     const s = guard.value();
     s.strays = 0;
+    const number = s.number();
     var node = s.inboxes.first;
     while (node) |n| : (node = n.next) {
         const inbox = Inbox.of(n);
-        inbox.has_missed = true;
+        inbox.miss(number);
         inbox.moves +%= 1;
         inbox.came.broadcast(io);
     }
@@ -671,12 +709,9 @@ pub fn give(l: *Link, s: *State, io: Io, inbox: *Inbox, item: *Item) void {
 
 /// An update of the session's, or of a child of it.
 fn deliver(l: *Link, s: *State, io: Io, inbox: *Inbox, item: *Item) void {
-    if (item.child.len != 0 and !inbox.has(item.child)) l.adoptChild(inbox, item.child) catch {
-        inbox.has_missed = true;
-    };
-    if (std.mem.eql(u8, item.session, inbox.id)) l.keep(inbox, item) catch {
-        inbox.has_missed = true;
-    };
+    // What it says is told all the same, after word that something is not.
+    if (item.child.len != 0) l.adoptChild(s, inbox, item.child) catch inbox.miss(s.number());
+    if (std.mem.eql(u8, item.session, inbox.id)) l.keep(inbox, item) catch inbox.miss(s.number());
     if (inbox.is_quiet) {
         inbox.moves +%= 1;
         return item.destroy(l.gpa);
@@ -684,9 +719,15 @@ fn deliver(l: *Link, s: *State, io: Io, inbox: *Inbox, item: *Item) void {
     l.give(s, io, inbox, item);
 }
 
-fn adoptChild(l: *Link, inbox: *Inbox, id: []const u8) Allocator.Error!void {
-    try inbox.children.ensureUnusedCapacity(l.gpa, 1);
-    inbox.children.appendAssumeCapacity(try l.gpa.dupe(u8, id));
+/// What the session `id` says is told in `inbox` from here, unless it is open
+/// here itself or another's child already.
+fn adoptChild(l: *Link, s: *State, inbox: *Inbox, id: []const u8) Allocator.Error!void {
+    if (s.find(id) != null) return;
+    const children = &inbox.children;
+    const own = try l.gpa.dupe(u8, id);
+    errdefer l.gpa.free(own);
+    try children.append(l.gpa, own);
+    if (children.items.len > l.options.limits.children) l.gpa.free(children.orderedRemove(0));
 }
 
 fn keep(l: *Link, inbox: *Inbox, item: *const Item) Allocator.Error!void {
@@ -757,7 +798,7 @@ fn hold(l: *Link, io: Io) Io.Cancelable!void {
 
 // Permission requests.
 
-const Place = enum { kept, malformed, unknown, canceled, over };
+const Place = enum { kept, malformed, unknown, canceled, too_much, over };
 
 fn permission(l: *Link, io: Io, q: *Peer.Incoming) Peer.Handler.Error!void {
     const place = l.placeOf(io, q) catch |err| {
@@ -769,6 +810,7 @@ fn permission(l: *Link, io: Io, q: *Peer.Incoming) Peer.Handler.Error!void {
         .malformed => return q.refuse(io, .invalid_params, "the params are not a permission request's", null),
         .unknown => return q.refuse(io, not_found, "no such session", null),
         .canceled => return answerCanceled(io, q),
+        .too_much => return q.refuse(io, .internal_error, "too much waits for an answer already", null),
         .over => return q.drop(io),
     }
     l.relieve(io);
@@ -792,9 +834,7 @@ fn placeOf(l: *Link, io: Io, q: *Peer.Incoming) Allocator.Error!Place {
     defer guard.deinit(io);
     const s = guard.value();
     const inbox = s.find(head.session_id);
-    const place: Place = if (s.ended != null) .over else if (inbox) |known|
-        (if (known.is_behind or (known.canceling != 0 and std.mem.eql(u8, head.session_id, known.id))) .canceled else .kept)
-    else if (s.opening != 0) .kept else .unknown;
+    const place = l.placeIn(s, inbox, head.session_id);
     if (place != .kept) {
         if (inbox) |known| known.moves +%= 1;
         item.destroy(l.gpa);
@@ -806,6 +846,14 @@ fn placeOf(l: *Link, io: Io, q: *Peer.Incoming) Allocator.Error!Place {
     s.asks.append(&held.node);
     if (inbox) |known| l.give(s, io, known, item) else l.put(s, &s.early, item);
     return .kept;
+}
+
+fn placeIn(l: *const Link, s: *State, inbox: ?*const Inbox, session: []const u8) Place {
+    if (s.ended != null) return .over;
+    if (inbox) |known| {
+        if (known.is_behind or (known.canceling != 0 and std.mem.eql(u8, session, known.id))) return .canceled;
+    } else if (s.opening == 0) return .unknown;
+    return if (s.asking().compare(l.options.limits.held) == .gt) .too_much else .kept;
 }
 
 /// Which of the asks that wait.
@@ -932,7 +980,7 @@ pub fn decide(l: *Link, io: Io, inbox: *Inbox, id: Queue.AskId, option: ?[]const
 
 /// The next thing in a session's queue, copied to the reader's arena.
 pub const Next = union(enum) {
-    /// Something could not be kept, somewhere before what comes now.
+    /// Something could not be kept, right before what comes now.
     missed,
     item: Taken,
 
@@ -954,10 +1002,7 @@ pub fn next(l: *Link, io: Io, inbox: *Inbox, arena: Allocator) error{ Behind, Ca
     aegis.assert.invariant(!inbox.is_blocked, "one task reads a session at a time");
     while (true) {
         if (inbox.is_behind) return error.Behind;
-        if (inbox.has_missed) {
-            inbox.has_missed = false;
-            return .missed;
-        }
+        if (inbox.tellMissed()) return .missed;
         if (inbox.queue.first()) |item| return .{ .item = .{
             .number = item.number,
             .session = try arena.dupe(u8, item.session),
@@ -1036,7 +1081,8 @@ pub const Manner = struct {
     heard: ?*Peer.Heard = null,
     /// The request's id, from `seek`; null for the next.
     id: ?jsonrpc.Id = null,
-    /// Whether the agent is read on until it answers, however much is unread.
+    /// Whether the agent is read on until it answers, however much is unread:
+    /// not for one that waits for a person, who may take an hour.
     reads_on: bool = true,
 };
 
@@ -1056,8 +1102,8 @@ pub fn ask(l: *Link, io: Io, arena: Allocator, method: []const u8, params: anyty
 }
 
 /// `ask` with what the protocol says of `method`.
-pub fn call(l: *Link, io: Io, arena: Allocator, comptime method: v1.Method, params: method.Params, options: Call) CallError!method.Result.? {
-    return l.readAnswer(method.Result.?, arena, try l.ask(io, arena, method.name, params, options, .{}), options);
+pub fn call(l: *Link, io: Io, arena: Allocator, comptime method: v1.Method, params: method.Params, options: Call, manner: Manner) CallError!method.Result.? {
+    return l.readAnswer(method.Result.?, arena, try l.ask(io, arena, method.name, params, options, manner), options);
 }
 
 pub fn readAnswer(l: *const Link, comptime T: type, arena: Allocator, bytes: []const u8, options: Call) CallError!T {
@@ -1248,7 +1294,7 @@ fn closeSession(l: *Link, io: Io, session: []const u8) Io.Cancelable!void {
         var guard = l.state.acquireUncancelable(io);
         defer guard.deinit(io);
         // It is open here, asked for again.
-        if (guard.value().find(session) != null) return;
+        if (guard.value().open(session) != null) return;
     }
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
@@ -1268,17 +1314,17 @@ pub fn enlist(l: *Link, io: Io, inbox: *Inbox, id: []const u8) error{ Taken, Clo
     defer guard.deinit(io);
     const s = guard.value();
     if (s.ended != null) return error.Closed;
-    if (s.find(id) != null) return error.Taken;
+    if (s.open(id) != null) return error.Taken;
     inbox.id = own;
     inbox.is_listed = true;
-    if (s.has_lost_early) inbox.has_missed = true;
+    if (s.has_lost_early) inbox.miss(s.number());
     s.inboxes.append(&inbox.node);
     // One that names a child comes before what the child says.
     var node = s.early.list.first;
     while (node) |n| {
         node = n.next;
         const item = Item.of(n);
-        if (!inbox.has(item.session)) continue;
+        if (!std.mem.eql(u8, item.session, id) and !inbox.hasChild(item.session)) continue;
         l.takeOut(s, &s.early, item);
         switch (item.what) {
             .permission => |asked_id| {

@@ -106,9 +106,9 @@ pub const Event = struct {
         /// It did not read as what it says it is. A permission request that
         /// did not is refused.
         unread,
-        /// Something was said before this that could not be kept: longer than
-        /// is read, or there was no memory for it. It may have been another
-        /// session's.
+        /// Something was said right before this that could not be kept: longer
+        /// than is read, or there was no memory for it. It may have been
+        /// another session's.
         missed,
     };
 };
@@ -143,7 +143,9 @@ pub const Settled = struct {
         /// The agent answered with an error. One that was canceled may be.
         refused: types.Failure,
         /// Its answer came, or may have, and was longer than is read or no
-        /// answer at all, or there was no memory for it.
+        /// answer at all, or there was no memory for it. Where it may not
+        /// have, the agent may be at work yet: `cancel` before the next
+        /// prompt.
         unheard,
         /// The conversation ended first.
         unanswered: End,
@@ -1060,14 +1062,14 @@ pub fn rename(s: *Session, io: Io, title: []const u8, how: Call) CallError!void 
     if (!s.link.can.rename) return Link.wrong(how, error.NotOffered, "the agent takes no titles");
     var arena: std.heap.ArenaAllocator = .init(s.link.gpa);
     defer arena.deinit();
-    _ = try s.link.call(io, arena.allocator(), v1.agent.set_title, .{ .session_id = s.id, .title = title }, how);
+    _ = try s.link.call(io, arena.allocator(), v1.agent.set_title, .{ .session_id = s.id, .title = title }, how, .{});
 }
 
 /// Has the agent cancel the session's work and forget what it holds of it,
 /// where it can (`Can.close`); the program still frees the session. Permission
 /// requests that wait, those of the sessions it started too, are answered as
-/// canceled first. What was said before is
-/// read, and then `next` is null.
+/// canceled first. What was said before is read, and then `next` is null. One
+/// the agent does not have any more is closed.
 pub fn close(s: *Session, io: Io, how: Call) CallError!void {
     const l = s.link;
     if (!l.can.close) return Link.wrong(how, error.NotOffered, "the agent closes no sessions: `cancel` it, and free it here");
@@ -1075,7 +1077,10 @@ pub fn close(s: *Session, io: Io, how: Call) CallError!void {
     l.answerAll(io, &asks);
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
-    _ = try l.call(io, arena.allocator(), v1.agent.close, .{ .session_id = s.id }, how);
+    _ = l.call(io, arena.allocator(), v1.agent.close, .{ .session_id = s.id }, how, .{}) catch |err| switch (err) {
+        error.NotFound => {},
+        else => |e| return e,
+    };
     var guard = l.state.acquireUncancelable(io);
     defer guard.deinit(io);
     s.inbox.is_closed = true;
