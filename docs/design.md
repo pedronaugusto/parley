@@ -70,7 +70,19 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   mark against the protocol's schema, both ways (`testdata/acp`). What an agent wrote is spelled out for a screen by
   `acp.show`, and what may hold a
   credential prints as its name.
-- **Not built:** HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
+- **An ACP client is one reading task and a queue for each session** (`acp/Link.zig`). The reader gives a message
+  its place by reading whose it is, and `Session.next` reads the rest on the caller's task and arena, so the order of
+  the wire is the order of the queue and a long update holds nobody up. All the state is under one lock, never held
+  while anything waits, and never while an ask is taken: an answer is told under the asks' lock, and takes the state's
+  after it. Unread bytes past `Limits.held` stop the reading, which stops the agent, unless something is waited for that
+  only reading on brings: a call, or a session with a prompt under way whose reader waits. Past `Limits.most` the session
+  holding the most is given up, by name. An answer that changes a session (its opening, a setting) is taken where it is
+  read, so what the agent says after it finds the change made.
+- **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by a session given
+  up or freed, or by the end. Each leaves the list of those that wait under the lock, once, and whoever took it out
+  answers it, on the task that writes refusals, so that neither the reader nor a person's click waits for a slow agent.
+- **Not built:** ACP version 2, its agent side, files, terminals and elicitation for an agent, `session/fork` (all but
+  the agent side reachable by `Client.request` and `Client.Handlers`); HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).
 
 ## How it behaves
