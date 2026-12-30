@@ -75,8 +75,10 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   the wire is the order of the queue and a long update holds nobody up. All the state is under one lock, never held
   while anything waits, and never while an ask is taken: an answer is told under the asks' lock, and takes the state's
   after it. Unread bytes past `Limits.held` stop the reading, which stops the agent, unless something is waited for that
-  only reading on brings: a call, or a session whose reader waits for a prompt's answer or its opening. Past `Limits.most` the session
-  holding the most is given up, by name. A sign-in is no such call: a person in a browser may take an hour. An answer that changes a session (its opening, a setting) is taken where it is
+  only reading on brings: a call, or a session whose reader waits for a prompt's answer or its opening. A reader
+  with something to read waits for that, not for more. Where the agent has to be read on past `Limits.most`, the session
+  holding the most is given up, by name, once every task had time to say that it waits no more: one that reads as it
+  comes never is, however long its past. A sign-in is no such call: a person in a browser may take an hour. An answer that changes a session (its opening, a setting) is taken where it is
   read, so what the agent says after it finds the change made.
 - **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by the end of the
   session's last prompt, by a session given up or freed, or by the end of the conversation. Each leaves the list of those

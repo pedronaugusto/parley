@@ -9,8 +9,8 @@
 //!
 //! What came and was not read is bounded. Past `Limits.held` nothing more is
 //! read from the agent, which its writing then waits for, unless something is
-//! waited for that is behind the unread bytes. Past `Limits.most` the session
-//! that holds the most is given up.
+//! waited for that is behind the unread bytes. Where it has to be read on past
+//! `Limits.most`, the session that holds the most is given up.
 const Link = @This();
 
 const std = @import("std");
@@ -220,15 +220,24 @@ pub const State = struct {
         return s.last;
     }
 
-    /// Whether something is waited for that only reading on brings.
+    /// Whether something is waited for that only reading on brings. A session
+    /// whose reader has something to read waits for that alone, though its task
+    /// may not have run since it came.
     fn isDue(s: *State) bool {
         if (s.calls != 0) return true;
         var node = s.inboxes.first;
         while (node) |n| : (node = n.next) {
             const inbox = Inbox.of(n);
-            if (inbox.is_blocked and inbox.in_flight != 0) return true;
+            const has_none = inbox.queue.first() == null and inbox.missed == null;
+            if (inbox.is_blocked and inbox.in_flight != 0 and has_none) return true;
         }
         return false;
+    }
+
+    /// Whether more than `most` is unread, and more has to be read all the
+    /// same.
+    fn isPressed(s: *State, most: Queue.Size) bool {
+        return s.held.compare(most) == .gt and s.ended == null and s.isDue();
     }
 
     /// Whether it is the agent's turn in the session: it has a prompt there,
@@ -700,7 +709,7 @@ fn updated(l: *Link, io: Io, arena: Allocator, n: jsonrpc.Notification) Peer.Han
             item.destroy(l.gpa);
         }
     }
-    l.relieve(io);
+    try l.relieve(io);
     return l.hold(io);
 }
 
@@ -765,15 +774,31 @@ fn keep(l: *Link, inbox: *Inbox, item: *const Item) Allocator.Error!void {
     return Kept.put(l.gpa, one, item.raw, .update);
 }
 
+/// How long a session is not given up yet: enough for a task that is done
+/// waiting to run and say so, as one whose request the agent has.
+const settling = aegis.units.Duration(.millisecond, u32).literal("100ms").toIoDuration();
+
 /// Gives up the sessions that hold the most, until all hold no more than
-/// `Limits.most`.
-fn relieve(l: *Link, io: Io) void {
+/// `Limits.most`, where the agent has to be read on. Where it has not, `hold`
+/// holds it back, and nobody is given up.
+fn relieve(l: *Link, io: Io) Io.Cancelable!void {
+    const most = l.options.limits.most;
     var asks: std.DoublyLinkedList = .{};
     {
-        var guard = l.state.acquireUncancelable(io);
+        var guard = try l.state.acquire(io);
         defer guard.deinit(io);
         const s = guard.value();
-        while (s.held.compare(l.options.limits.most) == .gt) {
+        if (!s.isPressed(most)) return;
+        const pause: Io.Timeout = .{ .duration = .{ .raw = settling, .clock = .awake } };
+        const deadline = pause.toDeadline(io);
+        while (guard.wait(&l.moved, io, deadline)) |_| {
+            if (!s.isPressed(most)) return;
+        } else |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Timeout => if (!s.isPressed(most)) return,
+            error.WaiterLimit => aegis.assert.never("one task reads the agent"),
+        }
+        while (s.held.compare(most) == .gt) {
             const inbox = s.longest() orelse {
                 l.withdraw(s, io, .early, &asks);
                 l.clear(s, &s.early);
@@ -837,7 +862,7 @@ fn permission(l: *Link, io: Io, q: *Peer.Incoming) Peer.Handler.Error!void {
         .too_much => return q.refuse(io, .internal_error, "too much waits for an answer already", null),
         .over => return q.drop(io),
     }
-    l.relieve(io);
+    try l.relieve(io);
     return l.hold(io);
 }
 
@@ -1162,6 +1187,7 @@ pub fn endCall(l: *Link, io: Io) void {
     var guard = l.state.acquireUncancelable(io);
     defer guard.deinit(io);
     guard.value().calls -= 1;
+    l.moved.broadcast(io);
 }
 
 /// `err`, with what parley says of it in `options`.
