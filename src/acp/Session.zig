@@ -341,14 +341,29 @@ const Opening = struct {
                 error.OutOfMemory => error.OutOfMemory,
             };
         }
+        try s.keepOpened(io, result);
         const item: ?*Item = if (o.is_new) null else try Item.create(l.gpa, s.inbox.id, result, .opened);
         var guard = l.state.acquireUncancelable(io);
         defer guard.deinit(io);
         s.inbox.is_quiet = false;
         if (item) |opened| l.give(guard.value(), io, &s.inbox, opened);
-        try Link.Kept.put(l.gpa, &s.inbox.kept.opened, result, .answer);
     }
 };
+
+/// Keeps the answer to an opening, which has the last word on each thing it
+/// says: an update that came before it, of its past above all, no more counts.
+fn keepOpened(s: *Session, io: Io, result: []const u8) Allocator.Error!void {
+    const gpa = s.link.gpa;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const said = try s.readKept(v1.Reopened, arena.allocator(), result) orelse v1.Reopened{};
+    var guard = s.link.state.acquireUncancelable(io);
+    defer guard.deinit(io);
+    const kept = &s.inbox.kept;
+    try Link.Kept.put(gpa, &kept.opened, result, .answer);
+    if (said.config_options != null) Link.Kept.drop(gpa, &kept.options);
+    if (said.modes != null) Link.Kept.drop(gpa, &kept.mode);
+}
 
 /// What the agent answered when the session was opened, on `arena`: members of
 /// its own, and `_meta`.

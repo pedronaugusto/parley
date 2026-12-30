@@ -320,6 +320,12 @@ pub const Kept = struct {
         one.* = .{ .bytes = new, .from = source };
     }
 
+    /// As if it had not been said.
+    pub fn drop(gpa: Allocator, one: *One) void {
+        gpa.free(one.bytes);
+        one.* = .{};
+    }
+
     fn deinit(kept: *Kept, gpa: Allocator) void {
         for ([_]One{ kept.opened, kept.options, kept.mode, kept.commands, kept.usage }) |one| gpa.free(one.bytes);
     }

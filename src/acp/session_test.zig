@@ -340,6 +340,8 @@ fn openAgain(p: Person) !void {
     try testing.expectEqualStrings("before", try textOf(try told.next(io, a)));
     try testing.expect((try told.next(io, a)).?.what == .settings);
     try testing.expect((try told.next(io, a)).?.what == .opened);
+    // The mode in its past is not the one it is in.
+    try testing.expectEqualStrings("plan", (try told.settings(io, a)).settings[0].value.choice.current);
     try testing.expectEqualStrings("after", try textOf(try told.next(io, a)));
     // One that is open here is not opened twice.
     try expect.failure(error.Misconfigured, p.client.reopen(io, "old", .{ .cwd = "/work" }, .told, .{}));
@@ -357,6 +359,37 @@ fn reopening(io: Io) !void {
 
 test "a session is opened again with its past by load, and without it by resume" {
     try scripted.simulated(reopening);
+}
+
+const model_options =
+    \\"configOptions":[{{"type":"select","id":"model","name":"Model","currentValue":"{s}","options":[{{"value":"a","name":"A"}},{{"value":"b","name":"B"}}]}}]
+;
+
+fn openWithLastWord(a: *Agent) !void {
+    try a.greet("{}");
+    // It speaks of both before it answers with one: that one is as it answers.
+    const opening = try a.expect("session/new");
+    try a.update("s1", try a.print("{{\"sessionUpdate\":\"config_option_update\"," ++ model_options ++ "}}", .{"a"}));
+    try a.update("s1", "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"plan\",\"description\":\"Plans\"}]}");
+    try a.answer(opening, try a.print("{{\"sessionId\":\"s1\"," ++ model_options ++ "}}", .{"b"}));
+    try a.listen();
+}
+
+fn hearLastWord(p: Person) !void {
+    try p.client.connect(p.io, .{});
+    const session = try p.open();
+    defer session.deinit(p.io);
+    const now = try session.settings(p.io, p.arena);
+    try testing.expectEqualStrings("b", now.settings[0].value.choice.current);
+    try testing.expectEqualStrings("plan", now.commands[0].name);
+}
+
+fn hearingLastWord(io: Io) !void {
+    try scripted.play(io, .{}, openWithLastWord, hearLastWord);
+}
+
+test "the answer that opens a session has the last word on what it is set to" {
+    try scripted.simulated(hearingLastWord);
 }
 
 fn loadOnly(a: *Agent) !void {
