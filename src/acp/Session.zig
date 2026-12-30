@@ -262,10 +262,10 @@ pub fn deinit(s: *Session, io: Io) void {
 /// Whether the agent takes a session in `place`.
 fn check(l: *const Link, place: Place, how: Call) CallError!void {
     const can = l.can;
-    if (!std.fs.path.isAbsolute(place.cwd)) return Link.wrong(how, error.Misconfigured, "the working directory is not absolute");
+    if (!std.Io.Dir.path.isAbsolute(place.cwd)) return Link.wrong(how, error.Misconfigured, "the working directory is not absolute");
     for (place.additional_directories) |directory| {
         if (!can.directories) return Link.wrong(how, error.NotOffered, "the agent takes no more than one directory");
-        if (!std.fs.path.isAbsolute(directory)) return Link.wrong(how, error.Misconfigured, "an additional directory is not absolute");
+        if (!std.Io.Dir.path.isAbsolute(directory)) return Link.wrong(how, error.Misconfigured, "an additional directory is not absolute");
     }
     for (place.mcp_servers) |server| {
         const is_taken = switch (server) {

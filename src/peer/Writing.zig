@@ -82,6 +82,12 @@ torn: bool = false,
 /// It wraps: only whether it moved between two looks is asked.
 pub const Turns = aegis.units.Count(enum { turns }, u32);
 
+/// Whether a task had the turn where `turns` was read.
+pub fn isHeld(at: Turns) bool {
+    const odd = at.rem(2) catch aegis.assert.never("two is not zero");
+    return !odd.eql(.fromRaw(0));
+}
+
 pub fn deinit(w: *Writing, gpa: Allocator) void {
     w.rest.deinit(gpa);
     w.after.deinit(gpa);

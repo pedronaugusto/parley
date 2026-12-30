@@ -189,8 +189,11 @@ const notice_bytes = 256;
 /// The bytes of a refusal in the peer's own words.
 const refusal_bytes = 512;
 
+/// std's durations, compared.
+const Nanoseconds = aegis.units.Duration(.nanosecond, i96);
+
 /// The least time between two looks at whether the last messages are taken.
-const least_look = aegis.units.Duration(.millisecond, u32).literal("1ms").toIoDuration();
+const least_look: Nanoseconds = .literal("1ms");
 
 /// The answer to a request that was canceled, where one is due.
 const request_canceled: jsonrpc.Code = @fromBackingInt(-32800);
@@ -245,18 +248,20 @@ pub fn run(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!v
 pub fn finish(p: *Peer, io: Io, answering: *Io.Group) Io.Cancelable!void {
     if (p.broke.get()) |why| if (why.* == .not_taken) return answering.cancel(io);
     var over: aegis.Signal(void) = .{};
-    var last = io.concurrent(finishAndTell, .{ p, io, answering, &over }) catch return p.writeLast(io, answering);
+    var last: Io.Group = .init;
+    last.concurrent(io, finishAndTell, .{ p, io, answering, &over }) catch return p.writeLast(io, answering);
     // A cancel of it is one of `answering`'s tasks too.
     defer last.cancel(io);
-    const span = aegis.units.clampSpan(p.options.last_writes);
-    const look: Io.Timeout = .{ .duration = .{ .raw = if (span.nanoseconds < least_look.nanoseconds) least_look else span, .clock = .awake } };
-    var seen = p.writing.turns.load(.monotonic).raw();
+    const span: Nanoseconds = .fromIoDuration(aegis.units.clampSpan(p.options.last_writes), .exact);
+    const between = if (span.compare(least_look) == .lt) least_look else span;
+    const look: Io.Timeout = .{ .duration = .{ .raw = between.toIoDuration(), .clock = .awake } };
+    var seen = p.writing.turns.load(.monotonic);
     while (true) {
         _ = over.waitTimeout(io, look) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.Timeout => {
-                const turns = p.writing.turns.load(.monotonic).raw();
-                if (turns != seen or turns % 2 == 0) {
+                const turns = p.writing.turns.load(.monotonic);
+                if (!turns.eql(seen) or !Writing.isHeld(turns)) {
                     seen = turns;
                     continue;
                 }
@@ -267,11 +272,9 @@ pub fn finish(p: *Peer, io: Io, answering: *Io.Group) Io.Cancelable!void {
     }
 }
 
-fn finishAndTell(p: *Peer, io: Io, answering: *Io.Group, over: *aegis.Signal(void)) void {
-    p.writeLast(io, answering) catch |err| switch (err) {
-        // Only `finish` cancels it, which hears of it no more.
-        error.Canceled => return,
-    };
+/// `Canceled`: `finish` stopped it, which hears of it no more.
+fn finishAndTell(p: *Peer, io: Io, answering: *Io.Group, over: *aegis.Signal(void)) Io.Cancelable!void {
+    try p.writeLast(io, answering);
     aegis.assert.invariant(over.set(io, {}), "one task finishes");
 }
 

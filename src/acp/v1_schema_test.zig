@@ -323,7 +323,12 @@ fn find(members: []Member, name: []const u8) ?*Member {
 }
 
 fn isWord(comptime T: type, word: []const u8) bool {
-    inline for (comptime std.meta.fieldNames(T)) |name| {
+    const names = comptime switch (@typeInfo(T)) {
+        .@"enum" => |of| of.field_names,
+        .@"union" => |of| of.field_names,
+        else => @compileError("words are an enum's or a union's, not " ++ @typeName(T) ++ "'s"),
+    };
+    inline for (names) |name| {
         if (std.mem.eql(u8, name, word)) return true;
     }
     return false;

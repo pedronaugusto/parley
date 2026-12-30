@@ -277,7 +277,7 @@ pub fn reopen(c: *Client, io: Io, id: []const u8, place: Session.Place, past: Se
 /// `Session.Place.settings`.
 pub fn preview(c: *Client, io: Io, arena: Allocator, cwd: []const u8, how: Call) CallError![]const types.Setting {
     try c.needs(.settings, how);
-    if (!std.fs.path.isAbsolute(cwd)) return Link.wrong(how, error.Misconfigured, "the working directory is not absolute");
+    if (!std.Io.Dir.path.isAbsolute(cwd)) return Link.wrong(how, error.Misconfigured, "the working directory is not absolute");
     const said = try c.link.call(io, arena, v1.agent.options, .{ .cwd = cwd }, how);
     var skipped: types.Skipped = .{};
     return v1.settings(arena, said.modes, said.config_options, c.link.readLimits(), &skipped, "configOptions");

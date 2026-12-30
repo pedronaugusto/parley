@@ -41,7 +41,7 @@ state: aegis.BlockingGuarded(State) = .init(.{}),
 /// Something the reading may wait for came about.
 moved: aegis.Condition = .init(),
 reading: ?Io.Future(void) = null,
-watching: ?Io.Future(void) = null,
+watching: Io.Group = .init,
 
 pub const Options = struct {
     timeout: Io.Duration = .fromSeconds(60),
@@ -363,7 +363,7 @@ pub fn init(gpa: Allocator, in: aegis.io.ReadEnd, out: aegis.io.WriteEnd, option
 /// Every session is freed, and every call has returned.
 pub fn deinit(l: *Link, io: Io) void {
     l.finish(io, .closed);
-    if (l.watching) |*watching| watching.cancel(io);
+    l.watching.cancel(io);
     if (l.reading) |*reading| reading.cancel(io);
     l.peer.deinit(io);
     const s = l.state.teardown();
@@ -378,7 +378,7 @@ pub fn start(l: *Link, io: Io) Io.ConcurrentError!void {
     aegis.assert.invariant(l.reading == null, "a client connects once");
     l.reading = try io.concurrent(read, .{ l, io });
     const silence = l.options.silence orelse return;
-    l.watching = try io.concurrent(watch, .{ l, io, aegis.units.clampSpan(silence) });
+    try l.watching.concurrent(io, watch, .{ l, io, aegis.units.clampSpan(silence) });
 }
 
 fn read(l: *Link, io: Io) void {
@@ -390,13 +390,11 @@ fn read(l: *Link, io: Io) void {
 }
 
 /// Ends the conversation once the agent has a prompt to answer and nothing
-/// moved for `span`, twice that at most.
-fn watch(l: *Link, io: Io, span: Io.Duration) void {
+/// moved for `span`, twice that at most. `Canceled`: `deinit` came.
+fn watch(l: *Link, io: Io, span: Io.Duration) Io.Cancelable!void {
     var seen: ?u32 = null;
     while (true) {
-        io.sleep(span, .awake) catch |err| switch (err) {
-            error.Canceled => return,
-        };
+        try io.sleep(span, .awake);
         const is_silent = look: {
             var guard = l.state.acquireUncancelable(io);
             defer guard.deinit(io);
