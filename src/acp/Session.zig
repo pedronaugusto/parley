@@ -210,19 +210,19 @@ pub fn open(l: *Link, io: Io, place: Place, how: Call) CallError!*Session {
     const id = try l.seek(io, "");
     var opening: Opening = .{ .session = s, .id = id };
     const limit: Call = .{ .timeout = how.timeout orelse l.options.opening, .diagnostics = how.diagnostics };
-    _ = l.ask(io, arena.allocator(), v1.agent.new.name, v1.New{
+    if (l.ask(io, arena.allocator(), v1.agent.new.name, v1.New{
         .cwd = place.cwd,
         .additional_directories = wire.directories,
         .mcp_servers = wire.servers,
         .system_prompt = place.system_prompt,
         .config_options = wire.settings,
         .meta = place.meta,
-    }, limit, .{ .heard = &opening.heard, .id = id }) catch |err| {
+    }, limit, .{ .heard = &opening.heard, .id = id })) |_| {} else |err| {
         l.giveUp(io, id, err);
         if (!opening.is_open) return err;
         // It opened just as it was given up.
         if (err == error.Canceled) io.recancel();
-    };
+    }
     if (opening.fault) |err| return Link.wrong(how, err, "the agent opened no session, or one that is open here already");
     s.id = s.inbox.id;
     return s;
@@ -1077,10 +1077,10 @@ pub fn close(s: *Session, io: Io, how: Call) CallError!void {
     l.answerAll(io, &asks);
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
-    _ = l.call(io, arena.allocator(), v1.agent.close, .{ .session_id = s.id }, how, .{}) catch |err| switch (err) {
+    if (l.call(io, arena.allocator(), v1.agent.close, .{ .session_id = s.id }, how, .{})) |_| {} else |err| switch (err) {
         error.NotFound => {},
         else => |e| return e,
-    };
+    }
     var guard = l.state.acquireUncancelable(io);
     defer guard.deinit(io);
     s.inbox.is_closed = true;

@@ -383,8 +383,9 @@ pub const Program = struct {
     /// itself. Its output may not be at its end then: whatever it started and
     /// gave it to may hold it for as long as it runs.
     fn watch(p: *Program, io: Io, listener: anytype, comptime exited: fn (@TypeOf(listener), Io, Io.Duration) Io.Cancelable!void) Io.ConcurrentError!void {
+        const Listener = @TypeOf(listener);
         const Watching = struct {
-            fn run(program: *Program, on: Io, hears: @TypeOf(listener)) Io.Cancelable!void {
+            fn run(program: *Program, on: Io, hears: Listener) Io.Cancelable!void {
                 _ = program.process.wait(on) catch |err| switch (err) {
                     error.Canceled => return error.Canceled,
                     error.Unexpected => return log.warn("whether a program exited is not known: its conversation ends with its output", .{}),

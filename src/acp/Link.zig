@@ -1321,10 +1321,10 @@ fn closeSession(l: *Link, io: Io, session: []const u8) Io.Cancelable!void {
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
     const params: v1.agent.close.Params = .{ .session_id = session };
-    _ = l.peer.ask(io, arena.allocator(), v1.agent.close.name, params, .{ .timeout = l.options.timeout }) catch |err| switch (err) {
+    if (l.peer.ask(io, arena.allocator(), v1.agent.close.name, params, .{ .timeout = l.options.timeout })) |_| {} else |err| switch (err) {
         error.Canceled => return error.Canceled,
         else => |e| log.debug("a session opened too late is not closed: {t}", .{e}),
-    };
+    }
 }
 
 /// `inbox` takes what comes for the session `id`, and what came already.
