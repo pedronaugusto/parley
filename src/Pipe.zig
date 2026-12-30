@@ -46,7 +46,12 @@ pub fn readEnd(p: *Pipe) aegis.io.ReadEnd {
 
 /// The end to write to, which says a cancel as one.
 pub fn writeEnd(p: *Pipe) aegis.io.WriteEnd {
-    return .init(&p.writer, p, writeCause);
+    return p.writeEndOf(&p.writer);
+}
+
+/// The same of a writer of someone else's that drains here by `fill`.
+pub fn writeEndOf(p: *Pipe, w: *Io.Writer) aegis.io.WriteEnd {
+    return .init(w, p, writeCause);
 }
 
 fn readCause(context: *const anyopaque) ?anyerror {

@@ -303,7 +303,17 @@ test "a known kind with a body that does not read is an error" {
         "[]",
         "",
     };
-    for (bad) |bytes| try testing.expectError(error.Malformed, said(a, bytes));
+    for (bad) |bytes| {
+        errdefer std.debug.print("{s}\n", .{bytes});
+        try testing.expectError(error.Malformed, plainOf(a, bytes));
+    }
+}
+
+/// What an update says, whatever of it had to be passed over.
+fn plainOf(a: Allocator, bytes: []const u8) !v1.Said {
+    var skipped: types.Skipped = .{};
+    const update = try v1.read(v1.Update, a, bytes, limits, &skipped);
+    return update.plain(a, limits, &skipped);
 }
 
 test "params left out are read as an empty object" {

@@ -567,7 +567,7 @@ fn nextLine(pipe: *Pipe, arena: std.mem.Allocator) ![]const u8 {
 
 fn serveOver(io: std.Io, server: *parley.Server, in: *Pipe, out: *Pipe) stdio.ServeError!void {
     defer out.close();
-    return serveOn(io, server, &in.reader, &out.writer);
+    return stdio.serve(testing.allocator, io, server, in.readEnd(), out.writeEnd(), .{});
 }
 
 test "a request canceled partway through its message: the client reads the message whole, and the next answer after it" {

@@ -648,7 +648,7 @@ test "a request canceled partway out: the server reads it whole, then its cancel
     wiring.to_server = .init(io, wiring.storage[0][0..64], wiring.storage[1][0..64], &.{});
     var writer_buffer: [64]u8 = undefined;
     var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
-    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var channel: stdio.Channel = .init(testing.allocator, wiring.from_server.readEnd(), wiring.to_server.writeEndOf(&out.writer));
     var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null });
     defer client.deinit();
     defer channel.deinit(io);
