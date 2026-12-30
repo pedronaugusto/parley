@@ -501,6 +501,90 @@ test "a side whose refusals are not read goes on reading, and writes them once t
     running.await(io);
 }
 
+/// Runs `body` in the simulation, over as many orders as there are seeds.
+fn simulated(comptime body: anytype) !void {
+    for (0..64) |seed| {
+        const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null, .seed = seed });
+        defer sim.deinit();
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        const outcome = sim.run(body, .{sim.io()});
+        if (outcome == .failed) return outcome.failed;
+        try testing.expect(outcome == .finished);
+    }
+}
+
+/// Seconds since `start`.
+fn since(io: Io, start: Io.Timestamp) i96 {
+    return @divFloor(Io.Clock.awake.now(io).nanoseconds - start.nanoseconds, std.time.ns_per_s);
+}
+
+/// Refuses more than the stream back holds, which nobody reads.
+fn refuseUnread(io: Io) !void {
+    const unread: [8][14]u8 = @splat("not a message\n".*);
+    var storage: [64]u8 = undefined;
+    var out: Pipe = .init(io, &storage, &.{}, &.{});
+    var in: Io.Reader = .fixed(std.mem.asBytes(&unread));
+    var ear: Ear = .{};
+    defer ear.deinit();
+    var peer: Peer = .initLines(testing.allocator, out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
+    defer peer.deinit(io);
+    const start = Io.Clock.awake.now(io);
+    try peer.run(io, .causeless(&in), &ear.handler);
+    const took = since(io, start);
+    try testing.expect(took >= 10 and took <= 20);
+    // Nothing is written to it any more, and nothing waits for it.
+    try expect.failure(error.Closed, peer.send(io, "{}"));
+    try expect.failure(error.Closed, peer.flush(io));
+}
+
+test "a side that reads nothing does not hold a reading whose input has ended" {
+    try simulated(refuseUnread);
+}
+
+/// Answers a while after nothing more is read, to a side that reads slowly:
+/// neither is cut off.
+fn answerSlowly(io: Io) !void {
+    var storage: [16]u8 = undefined;
+    var out: Pipe = .init(io, &storage, &.{}, &.{});
+    var in: Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\"}\n");
+    var ear: Ear = .{};
+    defer ear.deinit();
+    var peer: Peer = .initLines(testing.allocator, out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
+    defer peer.deinit(io);
+    try peer.run(io, .causeless(&in), &ear.handler);
+    var answering: Io.Group = .init;
+    defer answering.cancel(io);
+    try answering.concurrent(io, answerAfter, .{ io, ear.requests.items[0], Io.Duration.fromSeconds(600) });
+    var read: [64]u8 = undefined;
+    var reading = try io.concurrent(readSlowly, .{ &out, io, &read });
+    defer _ = reading.cancel(io);
+    try peer.finish(io, &answering);
+    out.close();
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"done\":true}}\n", read[0..reading.await(io)]);
+}
+
+fn answerAfter(io: Io, q: *Peer.Incoming, wait: Io.Duration) Io.Cancelable!void {
+    io.sleep(wait, .awake) catch |err| {
+        q.drop(io);
+        return err;
+    };
+    answerLate(q, io) catch |err| std.debug.panic("not answered: {t}", .{err});
+}
+
+/// Reads to the end, a second between two reads; how much it was.
+fn readSlowly(pipe: *Pipe, io: Io, into: []u8) usize {
+    var n: usize = 0;
+    while (n < into.len) {
+        n += pipe.queue.get(io, into[n..][0..@min(16, into.len - n)], 1) catch return n;
+        io.sleep(.fromSeconds(1), .awake) catch return n;
+    }
+    return n;
+}
+
+test "answers still worked out when the input ends are waited for, and a slow reader is" {
+    try simulated(answerSlowly);
+}
+
 /// Answers requests two by two, the later first, each after a word of its own.
 const Crossing = struct {
     handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
@@ -597,14 +681,7 @@ fn cross(io: Io) !void {
 
 test "both sides ask at once over streams smaller than a message, and each is answered with its own" {
     try cross(testing.io);
-    for (0..64) |seed| {
-        const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null, .seed = seed });
-        defer sim.deinit();
-        errdefer std.debug.print("seed {d}\n", .{seed});
-        const outcome = sim.run(cross, .{sim.io()});
-        if (outcome == .failed) return outcome.failed;
-        try testing.expect(outcome == .finished);
-    }
+    try simulated(cross);
 }
 
 /// An `Io` with no task to spare.

@@ -48,6 +48,10 @@ pub const Options = struct {
     /// What becomes of a line that is no message and names no id of a request.
     stray: Stray = .refused,
     says: Says = .{},
+    /// Once nothing more is read: how long the other side has to take a
+    /// message, twice this at most, before it is taken for gone and what is
+    /// not written is dropped (`finish`).
+    last_writes: Io.Duration = .fromSeconds(30),
 };
 
 /// What `Options.version` holds.
@@ -136,8 +140,12 @@ requests: aegis.BlockingGuarded(Requests) = .init(.{}),
 refusals: aegis.BlockingGuarded(Refusals) = .init(.{}),
 refusing: Io.Group = .init,
 room: aegis.Condition = .init(),
-/// Private: set where a write said that what is written to broke.
-broke: aegis.Signal(void) = .{},
+/// Private: set once nothing can be written any more, and why.
+broke: aegis.Signal(Broke) = .{},
+
+/// `failed`: a write said so. `not_taken`: the other side did not take a
+/// message in time, once nothing more was read (`Options.last_writes`).
+const Broke = enum { failed, not_taken };
 
 const Taking = enum { open, ended };
 
@@ -156,6 +164,8 @@ const Refusals = struct {
     partway: bool = false,
     /// Whether a task writes them.
     written: bool = false,
+    /// None is written any more: one made is dropped, and no task is started.
+    over: bool = false,
 };
 
 /// The refusals unwritten at which whoever refuses waits: only a side that
@@ -171,6 +181,9 @@ const notice_bytes = 256;
 
 /// The bytes of a refusal in the peer's own words.
 const refusal_bytes = 512;
+
+/// The least time between two looks at whether the last messages are taken.
+const least_look = aegis.units.Duration(.millisecond, u32).literal("1ms").toIoDuration();
 
 /// The answer to a request that was canceled, where one is due.
 const request_canceled: jsonrpc.Code = @fromBackingInt(-32800);
@@ -200,8 +213,9 @@ pub fn deinit(p: *Peer, io: Io) void {
 /// Reads messages, a line each, until `in` ends or `stopTaking`. However it
 /// ends, what was read is handed on first; then every ask still waiting is
 /// told `.closed`, none can be added, and `handler` hears the end. What the
-/// peer refused is written before it returns, where that end is the input's.
-/// Requests in flight are still answered after it. `Canceled`: the task
+/// peer refused is written before it returns, where that end is the input's
+/// and the other side takes it (`Options.last_writes`). Requests in flight are
+/// still answered after it: `finish` waits for them. `Canceled`: the task
 /// reading was.
 pub fn run(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!void {
     const read = p.readAll(io, in, handler);
@@ -209,9 +223,69 @@ pub fn run(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!v
     p.asks.close(io);
     if (handler.endedFn) |ended| ended(handler, io);
     try read;
+    if (!p.refusalsLeft(io)) return;
+    var none: Io.Group = .init;
+    return p.finish(io, &none);
+}
+
+/// Waits, once nothing more is read, for `answering`, the tasks that answer
+/// the other side's requests, and for the refusals. The tasks may work as long
+/// as they do; but where the other side does not take a message in time
+/// (`Options.last_writes`) nothing is written any more, and they are canceled.
+/// What broke before is no error either: nobody is left to answer. `Canceled`:
+/// this task was, and `answering` with it. Where the `Io` has no task to spare
+/// it waits for as long as the other side takes.
+pub fn finish(p: *Peer, io: Io, answering: *Io.Group) Io.Cancelable!void {
+    if (p.broke.get()) |why| if (why.* == .not_taken) return answering.cancel(io);
+    var over: aegis.Signal(void) = .{};
+    var last = io.concurrent(finishAndTell, .{ p, io, answering, &over }) catch return p.writeLast(io, answering);
+    // A cancel of it is one of `answering`'s tasks too.
+    defer last.cancel(io);
+    const span = aegis.units.clampSpan(p.options.last_writes);
+    const look: Io.Timeout = .{ .duration = .{ .raw = if (span.nanoseconds < least_look.nanoseconds) least_look else span, .clock = .awake } };
+    var seen = p.writing.turns.load(.monotonic).raw();
+    while (true) {
+        _ = over.waitTimeout(io, look) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Timeout => {
+                const turns = p.writing.turns.load(.monotonic).raw();
+                if (turns != seen or turns % 2 == 0) {
+                    seen = turns;
+                    continue;
+                }
+                return p.giveUpWriting(io);
+            },
+        };
+        return;
+    }
+}
+
+fn finishAndTell(p: *Peer, io: Io, answering: *Io.Group, over: *aegis.Signal(void)) void {
+    p.writeLast(io, answering) catch |err| switch (err) {
+        // Only `finish` cancels it, which hears of it no more.
+        error.Canceled => return,
+    };
+    aegis.assert.invariant(over.set(io, {}), "one task finishes");
+}
+
+/// The other side is taken for gone: nothing is written any more, and the
+/// task that writes refusals is stopped.
+fn giveUpWriting(p: *Peer, io: Io) void {
+    // One that broke meanwhile said so itself.
+    _ = p.broke.set(io, .not_taken);
+    {
+        var held = p.refusals.acquireUncancelable(io);
+        defer held.deinit(io);
+        held.value().over = true;
+    }
+    p.refusing.cancel(io);
+    p.dropRefusals(io);
+}
+
+fn writeLast(p: *Peer, io: Io, answering: *Io.Group) Io.Cancelable!void {
+    try answering.await(io);
     p.flush(io) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
-        // Nobody is left to refuse: what broke ends whoever writes to it.
         error.Closed => {},
     };
 }
@@ -636,6 +710,7 @@ fn queue(p: *Peer, io: Io, q: *Incoming) void {
     var held = p.refusals.acquireUncancelable(io);
     defer held.deinit(io);
     const refusals = held.value();
+    if (refusals.over) return q.free();
     refusals.list.append(&q.node);
     refusals.count += 1;
     if (refusals.written) return;
@@ -786,7 +861,7 @@ fn gone(p: *Peer, io: Io, err: Out.Error) error{ Closed, Canceled } {
     switch (err) {
         error.WriteFailed => {
             // One that broke before said so then.
-            _ = p.broke.set(io, {});
+            _ = p.broke.set(io, .failed);
             return error.Closed;
         },
         error.Canceled => return error.Canceled,

@@ -63,6 +63,10 @@ pub const To = union(enum) { out: *Out, lines: Out.Lines };
 to: To,
 /// The turn to write: one task at a time.
 turn: Io.Semaphore = .{ .permits = 1 },
+/// How often the turn was taken or given back: odd while a task has it. A
+/// message written counts twice, so where it stands still on an odd number the
+/// one being written is not taken.
+turns: aegis.Atomic(Turns) = .init(.fromRaw(0)),
 /// Set by `stop`: no message is begun after.
 ended: aegis.Signal(void) = .{},
 /// Where the message stopped partway goes on.
@@ -75,6 +79,9 @@ after: std.ArrayList(u8) = .empty,
 /// The rest could not be kept: nothing can be written after it.
 torn: bool = false,
 
+/// It wraps: only whether it moved between two looks is asked.
+pub const Turns = aegis.units.Count(enum { turns }, u32);
+
 pub fn deinit(w: *Writing, gpa: Allocator) void {
     w.rest.deinit(gpa);
     w.after.deinit(gpa);
@@ -83,13 +90,21 @@ pub fn deinit(w: *Writing, gpa: Allocator) void {
 /// Waits for the turn to write. `Closed`: `stop` came first.
 pub fn take(w: *Writing, io: Io) error{ Closed, Canceled }!void {
     try w.turn.wait(io);
-    if (w.ended.get() == null) return;
+    if (w.ended.get() == null) {
+        w.moved(1);
+        return;
+    }
     w.turn.post(io);
     return error.Closed;
 }
 
 pub fn give(w: *Writing, io: Io) void {
+    w.moved(1);
     w.turn.post(io);
+}
+
+fn moved(w: *Writing, by: u32) void {
+    _ = w.turns.fetchAddWrapping(.fromRaw(by), .monotonic);
 }
 
 /// Begins no message any more, and waits for the one being written,
@@ -152,6 +167,7 @@ pub fn write(w: *Writing, gpa: Allocator, message: []const u8, after: []const u8
         w.keep(gpa, end, "", after);
         return err;
     };
+    w.moved(2);
 }
 
 /// Writes the message `what.write(w, id)` writes, straight to the stream: no

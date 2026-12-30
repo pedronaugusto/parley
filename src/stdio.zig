@@ -37,6 +37,10 @@ pub const Options = struct {
     session: compat.Options = .{},
     /// Requests answered at once; one past it is refused as busy.
     max_in_flight: u32 = 64,
+    /// Once the client is done sending: how long it has to take a message,
+    /// twice this at most, before it is taken for gone and what is not
+    /// written is dropped. The requests themselves take as long as they do.
+    last_writes: Io.Duration = .fromSeconds(30),
 };
 
 /// `ReadFailed`, `WriteFailed`: the stream broke. `Canceled`: the task
@@ -46,8 +50,10 @@ pub const Options = struct {
 pub const ServeError = error{ ReadFailed, WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable };
 
 /// Serves `server` over `in` and `out` until `in` ends (the client closed
-/// it: the server's cue to exit) or the task is canceled. Requests still
-/// running then are canceled. A read or write on either end that failed
+/// it: the server's cue to exit) or the task is canceled. At its end the
+/// requests read are answered, to a client that takes the answers
+/// (`Options.last_writes`). Canceled, the requests still
+/// running are canceled. A read or write on either end that failed
 /// because the task was canceled is `Canceled`, as the end says.
 pub fn serve(gpa: Allocator, io: Io, server: *Server, in: ReadEnd, out: WriteEnd, options: Options) ServeError!void {
     var written: Peer.Out.Lines = .{ .end = out };
@@ -92,6 +98,7 @@ pub const Connection = struct {
         return .{ .gpa = gpa, .server = server, .resumes = out.resumes, .options = options, .peer = .init(gpa, out, .{
             .message = server.options.limits.message,
             .max_in_flight = options.max_in_flight,
+            .last_writes = options.last_writes,
             .cancel = .{ .method = wire.notifications.canceled, .answered = false },
             .says = .{ .busy = busy, .too_long = "the message is longer than the server reads" },
         }) };
@@ -110,15 +117,11 @@ pub const Connection = struct {
     }
 
     /// The client is done sending: the requests taken are answered, and the
-    /// streams that would never end are ended.
+    /// streams that would never end are ended. A client that does not take
+    /// what is written for it is waited for `Options.last_writes`.
     pub fn finish(c: *Connection, io: Io) ServeError!void {
         c.close(io);
-        try c.group.await(io);
-        c.peer.flush(io) catch |err| switch (err) {
-            error.Canceled => return error.Canceled,
-            // The client is gone: nobody is left to refuse.
-            error.Closed => {},
-        };
+        return c.peer.finish(io, &c.group);
     }
 
     /// Takes no message more, and ends what would never end: the streams, and

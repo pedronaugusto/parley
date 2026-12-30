@@ -147,7 +147,9 @@ whoever sends it, whole, one message at a time; the rest of one whose task is ca
 message, and the notice that its request is given up right after it. A request of the other side's is its own memory
 (`Peer.Incoming`), settled once from any task. What is too long to read is still told to the request it answers, or
 refused under its own id. At the end of the input what was read is handed on first, then every request still waiting
-is told, then the handler hears the end.
+is told, then the handler hears the end. `Peer.finish` waits for the answers still worked out, as long as they take;
+a side that does not take a message being written for it within `Options.last_writes` (30 s, twice that at most) is
+taken for gone, and nothing more is written.
 
 **stdio.** One message a line. Each request is a task of its own: a long tool
 holds up nothing behind it, and `notifications/cancelled` cancels its task,
@@ -161,7 +163,7 @@ first request starts the one task that reads the server. Each end (`stdio.Connec
 past the message limit is refused under its request's id, where that is short enough to keep, and the next one read;
 at the client, one that is an answer ends its request with `error.Protocol`. At the end of input the requests read are
 answered (one that waits for its client's input as refused it) and the streams
-ended.
+ended; a client that reads none of it ends the serving within `Options.last_writes`, twice at most.
 
 **Streamable HTTP.** One endpoint, POST. A request's `Host` must be this
 machine's, or one `Options.hosts` names (any host is served only where `.any`

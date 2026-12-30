@@ -43,6 +43,18 @@ fn newServer(io: std.Io) !parley.Server {
     return s;
 }
 
+/// Runs `body` in the simulation, over as many orders as there are seeds.
+fn simulated(comptime body: anytype) !void {
+    for (0..32) |seed| {
+        const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null, .seed = seed });
+        defer sim.deinit();
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        const outcome = sim.run(body, .{sim.io()});
+        if (outcome == .failed) return outcome.failed;
+        try testing.expect(outcome == .finished);
+    }
+}
+
 /// The answer to the request with id `id` among `lines`.
 fn answerTo(lines: []const u8, id: []const u8) ?[]const u8 {
     var it = std.mem.splitScalar(u8, lines, '\n');
@@ -616,4 +628,40 @@ test "a handler with nothing to answer, its stream gone, does not end serve" {
     // took it for its own task's cancel and returned at the first request.
     try stdio.serve(testing.allocator, serial.io(), &server, .causeless(&in), .causeless(&out), .{});
     try testing.expect(Ran.ran.load(.acquire));
+}
+
+/// Asks for more than the stream back holds, beside a request that takes a
+/// minute, and reads nothing.
+fn serveUnread(io: std.Io) !void {
+    var server = try newServer(io);
+    defer server.deinit(io);
+    var in: std.Io.Reader = .fixed(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"large\"," ++ meta ++ "}}\n" ++
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"slow\"," ++ meta ++ "}}\n",
+    );
+    var storage: [64]u8 = undefined;
+    var out: Pipe = .init(io, &storage, &.{}, &.{});
+    const start = std.Io.Clock.awake.now(io);
+    try stdio.serve(testing.allocator, io, &server, .causeless(&in), out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
+    const took = @divFloor(std.Io.Clock.awake.now(io).nanoseconds - start.nanoseconds, std.time.ns_per_s);
+    try testing.expect(took >= 10 and took <= 20);
+}
+
+test "a client that ends its input and reads nothing does not hold serve" {
+    try simulated(serveUnread);
+}
+
+/// Asks for what takes a minute, ends its input, and reads what comes.
+fn serveLast(io: std.Io) !void {
+    var server = try newServer(io);
+    defer server.deinit(io);
+    var in: std.Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"slow\"," ++ meta ++ "}}\n");
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try stdio.serve(testing.allocator, io, &server, .causeless(&in), .causeless(&out.writer), .{ .last_writes = .fromSeconds(1) });
+    try testing.expect(std.mem.find(u8, answerTo(out.written(), "\"id\":1,").?, "woke") != null);
+}
+
+test "a request still answered when the input ends takes as long as it does" {
+    try simulated(serveLast);
 }
