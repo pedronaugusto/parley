@@ -333,7 +333,9 @@ pub const Inbox = struct {
 
     /// Something was missed, which would have been `number`.
     fn miss(inbox: *Inbox, number: u64) void {
-        inbox.missed = .{ .first = if (inbox.missed) |before| before.first else number, .last = number };
+        // Read before it is written: the one is made in the other's place.
+        const first = if (inbox.missed) |before| before.first else number;
+        inbox.missed = .{ .first = first, .last = number };
     }
 
     /// Whether something was missed before the next in the queue: it is told
