@@ -843,7 +843,9 @@ pub const Channel = struct {
     /// Has the server's output read, for the first request; `Closed` where it
     /// ended.
     fn start(ch: *Channel, io: Io, client: *Client) (Io.Cancelable || Io.ConcurrentError || error{Closed})!void {
-        // Under the lock, so two first requests start one reader.
+        // Under the lock, so two first requests start one reader. std's
+        // `concurrent` runs it beside the caller or fails, never in the call:
+        // where it takes this lock itself it waits for its release here.
         var held = try ch.output.acquire(io);
         defer held.deinit(io);
         switch (held.value().*) {

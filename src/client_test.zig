@@ -889,6 +889,37 @@ test "a server that asks more at once than the client answers is told so for wha
     for (0..64) |_| try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{"));
 }
 
+test "a batch of a server's that asks more at once than the client answers: its answers are heard, its requests refused each by itself" {
+    const io = testing.io;
+    var wiring: Wiring = .{ .to_server = undefined, .from_server = undefined };
+    wiring.init(io);
+    var writer_buffer: [4096]u8 = undefined;
+    var out = PipeWriter.init(&wiring.to_server, &writer_buffer);
+    var channel: stdio.Channel = .init(testing.allocator, .causeless(&wiring.from_server.reader), .causeless(&out.writer));
+    var user: Patient = .{};
+    var client: Client = .init(testing.allocator, channel.transport(), .{ .info = .{ .name = "c", .version = "1" }, .validator = null, .handlers = &user.handlers });
+    // One that has batches.
+    client.revision = .@"2025-03-26";
+    defer client.deinit();
+    defer channel.deinit(io);
+    var arenas: [2]std.heap.ArenaAllocator = @splat(.init(testing.allocator));
+    defer for (&arenas) |*arena| arena.deinit();
+    const a = arenas[1].allocator();
+    var calling = try io.concurrent(exchangeOver, .{ &channel, &client, io, arenas[0].allocator(), 1, "{\"id\":1}", .fromSeconds(20) });
+    defer _ = calling.cancel(io) catch "";
+    try testing.expectEqualStrings("{\"id\":1}", try nextLine(&wiring.to_server, a));
+    for (0..64) |_| try wiring.from_server.write(elicitation("7"));
+    try wiring.from_server.write("[{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}," ++
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}," ++
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}]\n");
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}", try calling.await(io));
+    inline for (.{ "8", "9" }) |id| {
+        try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":" ++ id ++ ",\"error\":{\"code\":-32603"));
+    }
+    user.let.set(io);
+    for (0..64) |_| try testing.expect(std.mem.startsWith(u8, try nextLine(&wiring.to_server, a), "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{"));
+}
+
 /// Tasks started in a group: on a channel nothing asks the client of, its
 /// reader alone.
 var readers: std.atomic.Value(u32) = .init(0);

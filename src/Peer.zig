@@ -714,6 +714,8 @@ fn queue(p: *Peer, io: Io, q: *Incoming) void {
     refusals.list.append(&q.node);
     refusals.count += 1;
     if (refusals.written) return;
+    // Under the lock, which the task takes too: std's `concurrent` runs it
+    // beside the caller or fails, never in the call.
     refusals.written = if (p.refusing.concurrent(io, writeRefusals, .{ p, io })) |_| true else |_| false;
 }
 

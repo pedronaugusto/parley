@@ -665,3 +665,27 @@ fn serveLast(io: std.Io) !void {
 test "a request still answered when the input ends takes as long as it does" {
     try simulated(serveLast);
 }
+
+test "a client that does not read what the server refuses does not hold up its reading" {
+    const io = testing.io;
+    var server = try newServer(io);
+    defer server.deinit(io);
+    try server.addTool(io, .{ .name = "ran" }, Ran.handle);
+    Ran.ran.store(false, .release);
+    var in_storage: [256]u8 = undefined;
+    var in_buffer: [4096]u8 = undefined;
+    var in: Pipe = .init(io, &in_storage, &in_buffer, &.{});
+    var out_storage: [64]u8 = undefined;
+    var out_buffer: [4096]u8 = undefined;
+    var out: Pipe = .init(io, &out_storage, &out_buffer, &.{});
+    var task = try io.concurrent(serveTask, .{ io, &server, &in, &out });
+    defer task.cancel(io);
+    // Many times what the stream back holds.
+    for (0..40) |_| try in.write("not json\n");
+    try in.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ran\"," ++ meta ++ "}}\n");
+    try until(&Ran.ran);
+    // Each is there once it is read, before the answer written after them.
+    for (0..40) |_| try testing.expect(std.mem.find(u8, try readLine(&out), "-32700") != null);
+    try testing.expect(std.mem.find(u8, try readLine(&out), "\"id\":1,") != null);
+    in.close();
+}
