@@ -689,14 +689,16 @@ pub const Turn = struct {
     }
 };
 
-/// Stops the work under way. Every permission request that waits, or comes
-/// before the prompts under way are answered, is answered as canceled, told or
-/// not: from the moment this is called `decide` is `Gone`. The agent is told,
-/// and again behind a prompt that was not sent whole by then. The events go on
+/// Stops the work under way. Every permission request of this session's that
+/// waits, or comes before the prompts under way are answered, is answered as
+/// canceled, told or not: from the moment this is called `decide` is `Gone`.
+/// Those of a session it started wait on: that one works on unless the agent
+/// stops it, or `cancelChild` does. The agent is told, and again behind a
+/// prompt that was not sent whole by then. The events go on
 /// until each prompt is settled, as `finished: cancelled` by an agent that does
 /// as the protocol says. `TimedOut`: the agent does not take what it is sent.
 pub fn cancel(s: *Session, io: Io, how: Call) CallError!void {
-    var asks = s.halt(io, .{ .in = &s.inbox }, .marked);
+    var asks = s.halt(io, .{ .of = s.id }, .marked);
     const told = s.link.tell(io, v1.agent.cancel.name, v1.InSession{ .session_id = s.id }, how);
     s.link.answerAll(io, &asks);
     return told;
@@ -921,7 +923,8 @@ pub fn rename(s: *Session, io: Io, title: []const u8, how: Call) CallError!void 
 
 /// Has the agent cancel the session's work and forget what it holds of it,
 /// where it can (`Can.close`); the program still frees the session. Permission
-/// requests that wait are answered as canceled first. What was said before is
+/// requests that wait, those of the sessions it started too, are answered as
+/// canceled first. What was said before is
 /// read, and then `next` is null.
 pub fn close(s: *Session, io: Io, how: Call) CallError!void {
     const l = s.link;

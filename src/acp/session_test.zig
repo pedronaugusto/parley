@@ -138,6 +138,66 @@ test "a cancel answers each permission request, those that come after it too, an
     try scripted.simulated(canceling);
 }
 
+const allowed = "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"yes\"}}";
+const refused = "{\"outcome\":{\"outcome\":\"cancelled\"}}";
+
+fn workWithChild(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("s1");
+    const prompt = try a.expect("session/prompt");
+    try a.update("s1", "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"c1\",\"title\":\"Tests\",\"capabilities\":{\"cancel\":{}}}");
+    try a.speak("c1", "testing");
+    try a.askLeave("own", "s1");
+    try a.askLeave("child", "c1");
+    // The turn is canceled, the session it started is not.
+    try (try a.expect("session/cancel")).has("\"sessionId\":\"s1\"");
+    try a.expectAnswer("own", refused);
+    try a.askLeave("later", "c1");
+    try a.expectAnswer("child", allowed);
+    try a.expectAnswer("later", allowed);
+    try a.askLeave("last", "c1");
+    try (try a.expect("session/cancel")).has("\"sessionId\":\"c1\"");
+    try a.expectAnswer("last", refused);
+    try a.stop(prompt, "cancelled");
+    try a.listen();
+}
+
+fn cancelParent(p: Person) !void {
+    const io = p.io;
+    const a = p.arena;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var turn = try session.ask(io, "work");
+    try testing.expect((try turn.next(io, a)).?.what.update == .subagent);
+    const said = (try turn.next(io, a)).?;
+    try testing.expectEqualStrings("c1", said.session);
+    try testing.expectEqualStrings("testing", try textOf(said));
+    const own = (try turn.next(io, a)).?.what.permission;
+    const child = (try turn.next(io, a)).?;
+    try testing.expectEqualStrings("c1", child.session);
+    try session.cancel(io, .{});
+    try expect.equal(own.ask, (try turn.next(io, a)).?.what.withdrawn);
+    const later = (try turn.next(io, a)).?;
+    try testing.expectEqualStrings("c1", later.session);
+    try session.decide(io, child.what.permission.ask, .{ .option = "yes" });
+    try session.decide(io, later.what.permission.ask, .{ .option = "yes" });
+    const last = (try turn.next(io, a)).?.what.permission;
+    try session.cancelChild(io, "c1", .{});
+    try expect.failure(error.Gone, session.decide(io, last.ask, .{ .option = "yes" }));
+    try expect.equal(last.ask, (try turn.next(io, a)).?.what.withdrawn);
+    try testing.expect(try turn.next(io, a) == null);
+    try testing.expect(try finished(&turn) == .cancelled);
+}
+
+fn cancelingParent(io: Io) !void {
+    try scripted.play(io, .{}, workWithChild, cancelParent);
+}
+
+test "a cancel is the session's own: one it started is asked about on, until it is canceled itself" {
+    try scripted.simulated(cancelingParent);
+}
+
 /// Longer than what goes to an agent that takes little at a time.
 const long_text: [2048]u8 = @splat('w');
 const narrow: scripted.Setup = .{ .client = .{ .info = desk, .timeout = .fromSeconds(10) }, .to = 512 };

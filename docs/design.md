@@ -81,7 +81,7 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
 - **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by a session given
   up or freed, or by the end. Each leaves the list of those that wait under the lock, once, and whoever took it out
   answers it, on the task that writes refusals, so that neither the reader nor a person's click waits for a slow agent.
-- **A cancel** takes the session's permission requests out and marks its prompts in one step under the lock, so that a
+- **A cancel** takes the session's own permission requests, never those of a session it started, out and marks its prompts in one step under the lock, so that a
   decision after it is `Gone`; then the agent is told, with `session/cancel`; then the requests are answered as canceled.
   What becomes of a prompt turns on how far it is:
 

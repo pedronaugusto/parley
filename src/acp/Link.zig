@@ -262,7 +262,8 @@ pub const Inbox = struct {
     came: aegis.Condition = .init(),
     /// Prompts not answered yet.
     in_flight: u32 = 0,
-    /// Those of them the program canceled.
+    /// Those of them the program canceled: until they are answered the
+    /// session's own asks are answered as canceled, not those of its children.
     canceling: u32 = 0,
     /// Its past is being told to a program that asked for none of it.
     is_quiet: bool = false,
@@ -743,7 +744,7 @@ fn placeOf(l: *Link, io: Io, q: *Peer.Incoming) Allocator.Error!Place {
     const s = guard.value();
     const inbox = s.find(head.session_id);
     const place: Place = if (s.ended != null) .over else if (inbox) |known|
-        (if (known.canceling != 0 or known.is_behind) .canceled else .kept)
+        (if (known.is_behind or (known.canceling != 0 and std.mem.eql(u8, head.session_id, known.id))) .canceled else .kept)
     else if (s.opening != 0) .kept else .unknown;
     if (place != .kept) {
         item.destroy(l.gpa);
@@ -764,7 +765,7 @@ pub const Which = union(enum) {
     early,
     /// Those of a session and its children.
     in: *const Inbox,
-    /// Those of one session alone, by its id.
+    /// Those of one session alone, by its id: not of its children.
     of: []const u8,
     /// Those the agent takes back.
     canceled,
