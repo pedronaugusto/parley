@@ -85,7 +85,8 @@ pub const Handlers = struct {
     standing: ?*const fn (h: *Handlers, io: Io, now: types.Standing) void = null,
     /// A request of a method parley does not answer itself: answered, refused
     /// or dropped once, now or later, from any task, before the client is
-    /// freed. Null: refused as no such method.
+    /// freed; from here with `Peer.Incoming.answerLater`, which does not wait
+    /// for the agent to read. Null: refused as no such method.
     method: ?*const fn (h: *Handlers, io: Io, request: *Peer.Incoming) Peer.Handler.Error!void = null,
     /// A notification of a method parley does not know, valid during the call.
     other: ?*const fn (h: *Handlers, io: Io, arena: Allocator, notification: jsonrpc.Notification) Peer.Handler.Error!void = null,

@@ -86,7 +86,9 @@ pub const Says = struct {
 /// owner embeds it and finds itself from it by `@fieldParentPtr`. Each returns
 /// quickly: while one runs nothing more is read, which is how a program holds
 /// the other side back. None of them asks and waits: the answer could not be
-/// read. An error ends the reading.
+/// read. Nor does one answer with `Incoming.answer`, which waits until the
+/// other side has read: `Incoming.answerLater` does not, and a task may use
+/// either. An error ends the reading.
 pub const Handler = struct {
     /// The request is the handler's: answered, refused or dropped once, from
     /// any task, now or in an hour; before this returns, where it fails.

@@ -273,7 +273,9 @@ const Side = struct {
     /// when it is done.
     fn asked(_: *parley.Peer.Handler, io: Io, request: *parley.Peer.Incoming) parley.Peer.Handler.Error!void {
         if (!std.mem.eql(u8, request.method, "version")) return request.refuse(io, .method_not_found, "no such method", null);
-        request.answer(io, .{ .version = "1.0.0" }) catch |err| switch (err) {
+        // It does not wait for a side that is slow to read: this is the task
+        // that reads that side, and two that wait for each other wait forever.
+        request.answerLater(io, .{ .version = "1.0.0" }) catch |err| switch (err) {
             error.NotJson => {}, // it was refused, as an internal error
             else => |e| return e,
         };
