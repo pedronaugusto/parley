@@ -5,6 +5,7 @@ const strand = @import("strand");
 const shakedown = @import("shakedown");
 const Peer = @import("../Peer.zig");
 const Client = @import("Client.zig");
+const Session = @import("Session.zig");
 const types = @import("types.zig");
 const scripted = @import("agent_test.zig");
 
@@ -223,14 +224,14 @@ const Ear = struct {
 fn speakVendor(a: *Agent) !void {
     try a.say("banner");
     try a.greet("{}");
+    const asked = try a.expect("vendor/do");
+    try asked.has("\"n\":3");
     try a.ask("p", "vendor/pick", "{\"of\":[1,2]}");
     try a.expectAnswer("p", "{\"picked\":2}");
     try a.ask("q", "fs/read_text_file", "{\"sessionId\":\"s\",\"path\":\"/etc/passwd\"}");
     try a.expectAnswer("q", "-32601");
     try a.tell("vendor/news", "{}");
     try a.tell("auth/status_update", "{\"state\":\"unauthenticated\"}");
-    const asked = try a.expect("vendor/do");
-    try asked.has("\"n\":3");
     try a.answer(asked, "{\"done\":[true],\"_meta\":{}}");
     try (try a.expect("vendor/tell")).has("\"x\":\"y\"");
     try a.listen();
@@ -280,16 +281,16 @@ fn hearDeath(p: Person) !void {
     try testing.expectEqualStrings("one", (try session.next(io, p.arena)).?.what.update.chunk.content.text.text);
     // Whether the request was seen before the end came or not, none waits.
     var waiting: usize = 0;
-    const settled = while (try session.next(io, p.arena)) |event| switch (event.what) {
+    var settled: ?Session.Settled = null;
+    while (try session.next(io, p.arena)) |event| switch (event.what) {
         .permission => waiting += 1,
         .withdrawn => waiting -= 1,
-        .settled => |settled| break settled,
+        .settled => |end| settled = end,
         else => return error.TestUnexpectedResult,
-    } else return error.TestUnexpectedResult;
+    };
     try expect.equal(@as(usize, 0), waiting);
-    try expect.equal(ticket, settled.ticket);
-    try expect.equal(Client.End.gone, settled.how.unanswered);
-    try testing.expect(try session.next(io, p.arena) == null);
+    try expect.equal(ticket, settled.?.ticket);
+    try expect.equal(Client.End.gone, settled.?.how.unanswered);
     try expect.equal(Client.End.gone, p.client.ended(io).?);
     try expect.failure(error.Closed, session.ask(io, "more"));
     try expect.failure(error.Closed, p.open());

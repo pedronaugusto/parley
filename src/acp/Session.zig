@@ -89,7 +89,8 @@ pub const Event = struct {
         /// The agent waits for `Session.decide`.
         permission: Permission,
         /// The agent took back the permission request, or it went with its
-        /// turn or the conversation: `decide` is `Gone`.
+        /// turn or the conversation: `decide` is `Gone`. Of an agent that is
+        /// gone it comes after its prompts are settled.
         withdrawn: AskId,
         /// It did not read as what it says it is. A permission request that
         /// did not is refused.
