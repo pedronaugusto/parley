@@ -386,14 +386,32 @@ pub const Program = struct {
         const Listener = @TypeOf(listener);
         const Watching = struct {
             fn run(program: *Program, on: Io, hears: Listener) Io.Cancelable!void {
-                _ = program.process.wait(on) catch |err| switch (err) {
+                if (program.process.wait(on)) |_| {} else |err| switch (err) {
                     error.Canceled => return error.Canceled,
-                    error.Unexpected => return log.warn("whether a program exited is not known: its conversation ends with its output", .{}),
-                };
+                    // It has exited: this process has its children reaped by
+                    // the system or a handler of its own, and only how it
+                    // ended is lost.
+                    error.ReapedElsewhere => {},
+                    // The wait says this of a program that runs, and of one
+                    // whose end it could not follow to the last descendant.
+                    // conduit has the first from std's own set and never gives
+                    // it.
+                    error.AccessDenied, error.Unexpected => if (!hasExited(&program.process))
+                        return log.warn("whether a program exited is not known: its conversation ends with its output", .{}),
+                }
                 return exited(hears, on, program.grace);
             }
         };
         return p.watching.concurrent(io, Watching.run, .{ p, io, listener });
+    }
+
+    /// Whether the program was seen to end, however much is known of it.
+    fn hasExited(process: *const conduit.Child) bool {
+        const term = process.result() catch |err| return switch (err) {
+            error.ReapedElsewhere => true,
+            error.Unexpected => false,
+        };
+        return term != null;
     }
 
     /// Ends the program, as `Child.close` says. `stop(sender, io, timeout)`
