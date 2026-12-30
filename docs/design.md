@@ -60,11 +60,15 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   requests, state size and lifetime, legacy sessions, timeouts, tasks.
 - **ACP's types are one shape over its versions** (`parley.acp.types`), and share nothing with MCP's by force: its
   content has members MCP's has not, and its sets are open. Where two versions name one thing twice, the later name
-  is used; where they mean different things, the type has both. A word or a kind nobody named yet is kept, a known
-  kind with a body that does not read is an error, and a field of an update says whether it was left out, null or
-  given (`types.Patch`). A version's own names and shapes are in one file (`acp/v1.zig`), which makes `types` of
-  them and them of `types`; its tests read every example of the protocol's pages and hold each method and kind of
-  update against the protocol's schema (`testdata/acp`). What an agent wrote is spelled out for a screen by `acp.show`, and what may hold a
+  is used; where they mean different things, the type has both. A word or a kind nobody named yet is kept, and a
+  field of an update says whether it was left out, null or given (`types.Patch`). A known kind with a body that does
+  not read is an error, but for the members the protocol's schema marks as ones to do without: those are read as if
+  they had been left out, and a marked list without the items that do not read, so that one bad capability does not
+  cost a connection. `types.Skipped` has the names of what was passed over, and the bytes that were read have the
+  rest. A version's own names and shapes are in one file (`acp/v1.zig`), which makes `types` of them and them of
+  `types`. Its tests read every example of the protocol's pages, and hold each method, each record in it and each
+  mark against the protocol's schema, both ways (`testdata/acp`). What an agent wrote is spelled out for a screen by
+  `acp.show`, and what may hold a
   credential prints as its name.
 - **Not built:** HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).

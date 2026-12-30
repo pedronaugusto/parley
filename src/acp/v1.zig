@@ -5,16 +5,18 @@
 //! A struct here has the schema's members under the schema's names, and no
 //! more: what reads as one has every member the schema requires. A member it
 //! does not know is passed over, and one it may leave out is null where it
-//! was. `plain` makes the version-neutral type of a struct and `of` the
-//! struct of one; where `types` has the wire's shape already, it is used as
-//! it is.
+//! was. So is one that does not read, where the schema says to do without it
+//! (`marks`), and `types.Skipped` has its name; anywhere else a member that
+//! does not read is `Malformed`.
+//!
+//! `plain` makes the version-neutral type of a struct and `of` the struct of
+//! one; where `types` has the wire's shape already, it is used as it is.
 const std = @import("std");
 const strand = @import("strand");
 const mcp = @import("../types.zig");
 const types = @import("types.zig");
 const fields = @import("fields.zig");
 
-const json = strand.json;
 const jsonrpc = strand.jsonrpc;
 const Pairs = strand.core.Pairs([]const u8, []const u8);
 const Allocator = std.mem.Allocator;
@@ -22,20 +24,19 @@ const Limits = strand.core.Limits;
 const Raw = types.Raw;
 const Patch = types.Patch;
 
-/// `Malformed`: the bytes are not what the schema says of the type, or are
-/// past the limits.
-pub const ReadError = error{ Malformed, OutOfMemory };
+pub const ReadError = fields.ReadError;
 
 /// `Unsayable`: version 1 has no words for it.
 pub const SayError = error{ Unsayable, OutOfMemory };
 
 /// A message's params, or a result, as a `T` on `arena`, which with `bytes`
-/// outlives it. Null, for params left out, is read as `{}`.
-pub fn read(comptime T: type, arena: Allocator, bytes: ?[]const u8, limits: Limits) ReadError!T {
-    return json.parseLeaky(T, arena, bytes orelse "{}", mcp.readOptions(limits)) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.Malformed,
-    };
+/// outlives it and `skipped`. Null, for params left out, is read as `{}`.
+///
+/// `skipped` gets the names of what the schema says to do without and this
+/// did not read. What a struct here keeps as `Raw` is read by its `plain` or
+/// `signIns`, which add to it theirs.
+pub fn read(comptime T: type, arena: Allocator, bytes: ?[]const u8, limits: Limits, skipped: *types.Skipped) ReadError!T {
+    return fields.read(T, arena, bytes orelse "{}", limits, skipped, "");
 }
 
 /// A method: its name, and what its params and its result read as.
@@ -88,15 +89,11 @@ pub const either = struct {
 };
 
 /// How the records are spelled: camelCase, and `_meta`.
-const plain_names = .{ .rename_all = .camel_case, .fields = .{ .meta = .{ .name = "_meta" } } };
+const plain_names = .{ .rename_all = .camel_case, .fields = .{ .meta = fields.meta } };
 
 /// Nothing but `_meta`: the params or the result of a method that has none,
 /// and a capability that is there.
-pub const Done = struct {
-    meta: ?Raw = null,
-
-    pub const strand = plain_names;
-};
+pub const Done = types.Capability;
 
 // The beginning.
 
@@ -106,6 +103,7 @@ pub const Initialize = struct {
     client_info: ?types.Implementation = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .client_capabilities = .left_out, .client_info = .left_out };
     pub const strand = plain_names;
 };
 
@@ -125,6 +123,7 @@ pub const ClientCan = struct {
         write_text_file: ?bool = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .read_text_file = .left_out, .write_text_file = .left_out };
         pub const strand = plain_names;
     };
     pub const Session = struct {
@@ -133,18 +132,21 @@ pub const ClientCan = struct {
         notices: ?Done = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .compaction = .left_out, .config_options = .left_out, .notices = .left_out };
         pub const strand = plain_names;
     };
     pub const ConfigOptions = struct {
         boolean: ?Done = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .boolean = .left_out };
         pub const strand = plain_names;
     };
     pub const Auth = struct {
         terminal: ?bool = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .terminal = .left_out };
         pub const strand = plain_names;
     };
     pub const Elicitation = struct {
@@ -152,8 +154,10 @@ pub const ClientCan = struct {
         url: ?Done = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .form = .left_out, .url = .left_out };
         pub const strand = plain_names;
     };
+    pub const marks = .{ .fs = .left_out, .terminal = .left_out, .session = .left_out, .subagents = .left_out, .plan = .left_out, .auth = .left_out, .elicitation = .left_out };
     pub const strand = plain_names;
 };
 
@@ -165,13 +169,22 @@ pub const Initialized = struct {
     agent_info: ?types.Implementation = null,
     meta: ?Raw = null,
 
-    /// The ways to sign in, on `arena`.
-    pub fn signIns(answer: Initialized, arena: Allocator, limits: Limits) ReadError![]const types.SignIn {
+    /// The ways to sign in, on `arena`, without those that do not read, which
+    /// `skipped` has as `authMethods[]`.
+    pub fn signIns(answer: Initialized, arena: Allocator, limits: Limits, skipped: *types.Skipped) Allocator.Error![]const types.SignIn {
         const written = answer.auth_methods orelse return &.{};
-        const out = try arena.alloc(types.SignIn, written.len);
-        for (out, written) |*to, from| to.* = try signIn(arena, from, limits);
-        return out;
+        var out: std.ArrayList(types.SignIn) = try .initCapacity(arena, written.len);
+        for (written) |from| {
+            if (signIn(arena, from, limits, skipped)) |way| {
+                out.appendAssumeCapacity(way);
+            } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Malformed => try skipped.add(arena, one_method),
+            }
+        }
+        return out.items;
     }
+    pub const marks = .{ .agent_capabilities = .left_out, .auth_methods = .items, .agent_info = .left_out };
     pub const strand = plain_names;
 };
 
@@ -191,6 +204,7 @@ pub const AgentCan = struct {
         embedded_context: ?bool = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .image = .left_out, .audio = .left_out, .embedded_context = .left_out };
         pub const strand = plain_names;
     };
     pub const Servers = struct {
@@ -198,6 +212,7 @@ pub const AgentCan = struct {
         sse: ?bool = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .http = .left_out, .sse = .left_out };
         pub const strand = plain_names;
     };
     pub const Sessions = struct {
@@ -212,21 +227,24 @@ pub const AgentCan = struct {
         close: ?Done = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .list = .left_out, .delete = .left_out, .additional_directories = .left_out, .system_prompt = .left_out, .options = .left_out, .title = .left_out, .reopen = .left_out, .close = .left_out };
         pub const strand = .{ .rename_all = .camel_case, .fields = .{
             .reopen = .{ .name = "resume" },
-            .meta = .{ .name = "_meta" },
+            .meta = fields.meta,
         } };
     };
     pub const SystemPrompts = struct {
         mode: ?PromptModes = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .mode = .left_out };
         pub const strand = plain_names;
     };
     pub const PromptModes = struct {
         override: ?Done = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .override = .left_out };
         pub const strand = plain_names;
     };
     pub const Auth = struct {
@@ -234,8 +252,10 @@ pub const AgentCan = struct {
         logout: ?Done = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .status = .left_out, .logout = .left_out };
         pub const strand = plain_names;
     };
+    pub const marks = .{ .load_session = .left_out, .prompt_capabilities = .left_out, .mcp_capabilities = .left_out, .session_capabilities = .left_out, .auth = .left_out };
     pub const strand = plain_names;
 };
 
@@ -250,7 +270,8 @@ pub const AuthMethod = struct {
     env: ?Pairs = null,
     meta: ?Raw = null,
 
-    pub const strand = .{ .fields = .{ .kind = .{ .name = "type" }, .meta = .{ .name = "_meta" } } };
+    pub const marks = .{ .description = .left_out };
+    pub const strand = .{ .fields = .{ .kind = .{ .name = "type" }, .meta = fields.meta } };
 };
 
 /// The ways to sign in as `Initialized.auth_methods` has them, on `arena`.
@@ -281,10 +302,13 @@ fn writtenMethod(arena: Allocator, way: types.SignIn, terminal: ?types.SignIn.In
     };
 }
 
+/// The path to one of `Initialized.auth_methods`.
+const one_method = "authMethods[]";
+
 /// One of `Initialized.auth_methods`: the agent's own way where it has no
 /// `type`, and the whole method where the type is not known.
-fn signIn(arena: Allocator, written: Raw, limits: Limits) ReadError!types.SignIn {
-    const method = try read(AuthMethod, arena, written.bytes, limits);
+fn signIn(arena: Allocator, written: Raw, limits: Limits, skipped: *types.Skipped) ReadError!types.SignIn {
+    const method = try fields.read(AuthMethod, arena, written.bytes, limits, skipped, one_method);
     const kind = method.kind orelse "agent";
     return .{
         .id = method.id,
@@ -346,7 +370,7 @@ pub const Load = struct {
 /// `mcpServers` has to be there, though it may be null.
 const opening = .{ .rename_all = .camel_case, .fields = .{
     .mcp_servers = .{ .codec = fields.List(McpServer) },
-    .meta = .{ .name = "_meta" },
+    .meta = fields.meta,
 } };
 
 /// Opens a session again without its history.
@@ -368,6 +392,7 @@ pub const Opened = struct {
     config_options: ?[]const ConfigOption = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .modes = .left_out, .config_options = .items };
     pub const strand = plain_names;
 };
 
@@ -376,6 +401,7 @@ pub const Reopened = struct {
     config_options: ?[]const ConfigOption = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .modes = .left_out, .config_options = .items };
     pub const strand = plain_names;
 };
 
@@ -399,6 +425,7 @@ pub const Listing = struct {
     next_cursor: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .sessions = .items_or_none, .next_cursor = .left_out };
     pub const strand = plain_names;
 };
 
@@ -444,11 +471,13 @@ pub const McpServer = struct {
             .command = server.command orelse return error.Malformed,
             .args = server.args orelse &.{},
             .env = server.env orelse &.{},
+            .meta = server.meta,
         } };
         const remote: types.McpServer.Remote = .{
             .name = server.name,
             .url = server.url orelse return error.Malformed,
             .headers = server.headers orelse &.{},
+            .meta = server.meta,
         };
         if (std.mem.eql(u8, kind, "http")) return .{ .http = remote };
         if (std.mem.eql(u8, kind, "sse")) return .{ .sse = remote };
@@ -456,16 +485,16 @@ pub const McpServer = struct {
     }
     pub fn of(server: types.McpServer) McpServer {
         return switch (server) {
-            .stdio => |program| .{ .name = program.name, .command = program.command, .args = program.args, .env = program.env },
-            .http => |remote| .{ .kind = "http", .name = remote.name, .url = remote.url, .headers = remote.headers },
-            .sse => |remote| .{ .kind = "sse", .name = remote.name, .url = remote.url, .headers = remote.headers },
+            .stdio => |program| .{ .name = program.name, .command = program.command, .args = program.args, .env = program.env, .meta = program.meta },
+            .http => |remote| .{ .kind = "http", .name = remote.name, .url = remote.url, .headers = remote.headers, .meta = remote.meta },
+            .sse => |remote| .{ .kind = "sse", .name = remote.name, .url = remote.url, .headers = remote.headers, .meta = remote.meta },
         };
     }
     /// What it is started with may be credentials: `format` writes its name.
     pub fn format(server: McpServer, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try w.print("{q}", .{server.name});
     }
-    pub const strand = .{ .fields = .{ .kind = .{ .name = "type" }, .meta = .{ .name = "_meta" } } };
+    pub const strand = .{ .fields = .{ .kind = .{ .name = "type" }, .meta = fields.meta } };
 };
 
 // Settings.
@@ -490,6 +519,7 @@ pub const Modes = struct {
             .meta = modes.meta,
         };
     }
+    pub const marks = .{ .available_modes = .items_or_none };
     pub const strand = plain_names;
 };
 
@@ -499,20 +529,30 @@ pub const Mode = struct {
     description: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .description = .left_out };
     pub const strand = plain_names;
 };
 
 /// The settings an answer gives, on `arena`: its config options, or, where
-/// there are none, its modes as one setting.
-pub fn settings(arena: Allocator, modes: ?Modes, options: ?[]const ConfigOption, limits: Limits) ReadError![]const types.Setting {
+/// there are none, its modes as one setting. `skipped` gets those of a type
+/// not known that have no id or no name, as `at`, the path to the list, and
+/// `[]`.
+pub fn settings(arena: Allocator, modes: ?Modes, options: ?[]const ConfigOption, limits: Limits, skipped: *types.Skipped, comptime at: []const u8) Allocator.Error![]const types.Setting {
     const given: []const ConfigOption = options orelse &.{};
     if (given.len == 0) {
         const only = modes orelse return &.{};
         return arena.dupe(types.Setting, &.{try only.plain(arena)});
     }
-    const out = try arena.alloc(types.Setting, given.len);
-    for (out, given) |*to, from| to.* = try from.plain(arena, limits);
-    return out;
+    var out: std.ArrayList(types.Setting) = try .initCapacity(arena, given.len);
+    for (given) |from| {
+        if (from.plain(arena, limits, skipped, at ++ "[]")) |setting| {
+            out.appendAssumeCapacity(setting);
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Malformed => try skipped.add(arena, at ++ "[]"),
+        }
+    }
+    return out.items;
 }
 
 /// Settings as config options, on `arena`.
@@ -536,7 +576,11 @@ pub const ConfigOption = union(enum) {
         options: []const Entry,
         meta: ?Raw = null,
 
-        pub const strand = plain_names;
+        pub const marks = .{ .description = .left_out, .category = .left_out };
+        pub const strand = .{ .rename_all = .camel_case, .fields = .{
+            .options = .{ .validate = Entry.areGiven },
+            .meta = fields.meta,
+        } };
     };
     pub const Toggle = struct {
         id: []const u8,
@@ -546,20 +590,23 @@ pub const ConfigOption = union(enum) {
         current_value: bool,
         meta: ?Raw = null,
 
+        pub const marks = .{ .description = .left_out, .category = .left_out };
         pub const strand = plain_names;
     };
     /// What every type of option has.
-    const Named = struct {
+    pub const Named = struct {
         id: []const u8,
         name: []const u8,
         description: ?[]const u8 = null,
         category: ?types.Category = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .description = .left_out, .category = .left_out };
         pub const strand = plain_names;
     };
 
-    pub fn plain(option: ConfigOption, arena: Allocator, limits: Limits) ReadError!types.Setting {
+    /// `at`: the path to the option, for `skipped`.
+    pub fn plain(option: ConfigOption, arena: Allocator, limits: Limits, skipped: *types.Skipped, at: []const u8) ReadError!types.Setting {
         return switch (option) {
             .select => |select| .{
                 .id = select.id,
@@ -578,7 +625,7 @@ pub const ConfigOption = union(enum) {
                 .meta = toggle.meta,
             },
             .other => |raw| other: {
-                const named = try read(Named, arena, raw.bytes, limits);
+                const named = try fields.read(Named, arena, raw.bytes, limits, skipped, at);
                 break :other .{
                     .id = named.id,
                     .name = named.name,
@@ -625,6 +672,15 @@ pub const Entry = struct {
     options: ?[]const types.Choice = null,
     meta: ?Raw = null,
 
+    /// Whether each is a choice or a group: a select with one that is
+    /// neither is not read, and not written.
+    pub fn areGiven(entries: []const Entry) bool {
+        return for (entries) |entry| {
+            const is_given = if (entry.group == null) entry.value != null else entry.options != null;
+            if (!is_given) break false;
+        } else true;
+    }
+    pub const marks = .{ .description = .left_out, .options = .items_or_none };
     pub const strand = plain_names;
 };
 
@@ -676,10 +732,10 @@ pub const Chosen = struct {
     meta: ?Raw = null,
 
     pub fn plain(chosen: Chosen) error{Malformed}!types.Chosen {
-        return .{ .id = chosen.config_id, .value = try valueOf(chosen.kind, chosen.value) };
+        return .{ .id = chosen.config_id, .value = try valueOf(chosen.kind, chosen.value), .meta = chosen.meta };
     }
     pub fn of(chosen: types.Chosen) Chosen {
-        return .{ .config_id = chosen.id, .kind = kindOf(chosen.value), .value = chosen.value };
+        return .{ .config_id = chosen.id, .kind = kindOf(chosen.value), .value = chosen.value, .meta = chosen.meta };
     }
     pub const strand = choosing;
 };
@@ -692,15 +748,15 @@ pub const SetOption = struct {
     meta: ?Raw = null,
 
     pub fn plain(set: SetOption) error{Malformed}!types.Chosen {
-        return .{ .id = set.config_id, .value = try valueOf(set.kind, set.value) };
+        return .{ .id = set.config_id, .value = try valueOf(set.kind, set.value), .meta = set.meta };
     }
     pub fn of(session_id: []const u8, chosen: types.Chosen) SetOption {
-        return .{ .session_id = session_id, .config_id = chosen.id, .kind = kindOf(chosen.value), .value = chosen.value };
+        return .{ .session_id = session_id, .config_id = chosen.id, .kind = kindOf(chosen.value), .value = chosen.value, .meta = chosen.meta };
     }
     pub const strand = choosing;
 };
 
-const choosing = .{ .rename_all = .camel_case, .fields = .{ .kind = .{ .name = "type" }, .meta = .{ .name = "_meta" } } };
+const choosing = .{ .rename_all = .camel_case, .fields = .{ .kind = .{ .name = "type" }, .meta = fields.meta } };
 
 fn kindOf(value: types.Value) ?[]const u8 {
     return switch (value) {
@@ -720,6 +776,7 @@ pub const OptionsNow = struct {
     config_options: []const ConfigOption,
     meta: ?Raw = null,
 
+    pub const marks = .{ .config_options = .items_or_none };
     pub const strand = plain_names;
 };
 
@@ -728,28 +785,6 @@ pub const SetMode = struct {
     mode_id: []const u8,
     meta: ?Raw = null,
 
-    pub const strand = plain_names;
-};
-
-pub const Command = struct {
-    name: []const u8,
-    description: []const u8,
-    input: ?Input = null,
-    meta: ?Raw = null,
-
-    pub const Input = struct {
-        hint: []const u8,
-        meta: ?Raw = null,
-
-        pub const strand = plain_names;
-    };
-
-    pub fn plain(command: Command) types.Command {
-        return .{ .name = command.name, .description = command.description, .hint = if (command.input) |input| input.hint else null, .meta = command.meta };
-    }
-    pub fn of(command: types.Command) Command {
-        return .{ .name = command.name, .description = command.description, .input = if (command.hint) |hint| .{ .hint = hint } else null, .meta = command.meta };
-    }
     pub const strand = plain_names;
 };
 
@@ -814,7 +849,7 @@ pub const CancelRequest = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .request_id = .{ .codec = fields.Id },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -830,10 +865,14 @@ pub const Updated = struct {
 /// that say what the session is set to.
 pub const Said = union(enum) {
     update: types.Update,
-    commands: []const types.Command,
-    /// The mode the session is in now.
-    mode: []const u8,
-    settings: []const types.Setting,
+    /// The commands it takes now, all of them.
+    commands: Commands,
+    /// The mode it is in now.
+    mode: ModeNow,
+    /// Its settings now, all of them.
+    settings: SettingsNow,
+
+    pub const SettingsNow = struct { settings: []const types.Setting, meta: ?Raw = null };
 };
 
 pub const Update = union(enum) {
@@ -853,7 +892,7 @@ pub const Update = union(enum) {
     notice: types.Notice,
     compaction_update: types.Compaction,
     compaction_summary_chunk: types.CompactionChunk,
-    subagent_update: Subagent,
+    subagent_update: types.Subagent,
     session_message: types.SessionMessage,
     session_message_chunk: types.SessionMessageChunk,
     /// A kind this package does not know, whole.
@@ -861,7 +900,9 @@ pub const Update = union(enum) {
 
     pub const strand = .{ .tag = "sessionUpdate", .other = "other" };
 
-    pub fn plain(update: Update, arena: Allocator, limits: Limits) ReadError!Said {
+    /// `skipped`: what this reads of what was kept as `Raw`, by its path from
+    /// the params of `session/update`.
+    pub fn plain(update: Update, arena: Allocator, limits: Limits, skipped: *types.Skipped) ReadError!Said {
         return switch (update) {
             .user_message_chunk => |chunk| .{ .update = .{ .chunk = chunk.plain(.user) } },
             .agent_message_chunk => |chunk| .{ .update = .{ .chunk = chunk.plain(.agent) } },
@@ -870,20 +911,20 @@ pub const Update = union(enum) {
             .tool_call => |tool| if (tool.title == null) error.Malformed else .{ .update = .{ .tool = try tool.plain(arena) } },
             .tool_call_update => |tool| .{ .update = .{ .tool = try tool.plain(arena) } },
             .plan => |plan| .{ .update = .{ .plan = .{ .what = .{ .items = plan.entries }, .meta = plan.meta } } },
-            .plan_update => |plan| .{ .update = .{ .plan = try plan.plain(arena, limits) } },
+            .plan_update => |plan| .{ .update = .{ .plan = try plan.plain(arena, limits, skipped) } },
             .plan_removed => |plan| .{ .update = .{ .plan_removed = plan } },
-            .available_commands_update => |now| .{ .commands = try now.plain(arena) },
-            .current_mode_update => |now| .{ .mode = now.current_mode_id },
-            .config_option_update => |now| .{ .settings = try settings(arena, null, now.config_options, limits) },
+            .available_commands_update => |now| .{ .commands = now },
+            .current_mode_update => |now| .{ .mode = now },
+            .config_option_update => |now| .{ .settings = .{ .settings = try settings(arena, null, now.config_options, limits, skipped, "update.configOptions"), .meta = now.meta } },
             .session_info_update => |info| .{ .update = .{ .info = info } },
             .usage_update => |usage| .{ .update = .{ .usage = usage.plain() } },
             .notice => |notice| .{ .update = .{ .notice = notice } },
             .compaction_update => |compaction| if (compaction.status == .set) .{ .update = .{ .compaction = compaction } } else error.Malformed,
             .compaction_summary_chunk => |chunk| .{ .update = .{ .compaction_chunk = chunk } },
-            .subagent_update => |subagent| .{ .update = .{ .subagent = subagent.plain() } },
+            .subagent_update => |subagent| .{ .update = .{ .subagent = subagent } },
             .session_message => |message| .{ .update = .{ .between_sessions = message } },
             .session_message_chunk => |chunk| .{ .update = .{ .between_sessions_chunk = chunk } },
-            .other => |raw| .{ .update = .{ .other = (try read(Kind, arena, raw.bytes, limits)).session_update } },
+            .other => |raw| .{ .update = .{ .other = (try fields.read(Kind, arena, raw.bytes, limits, skipped, "update")).session_update } },
         };
     }
 
@@ -892,9 +933,10 @@ pub const Update = union(enum) {
     /// and has a title.
     ///
     /// `Unsayable`: a kind only version 2 has, one given by its name alone, a
-    /// tool call's text or word cleared (null leaves it as it was here), and
-    /// a member left out that version 1 always gives. What version 1 has no
-    /// member for, whether a tool call can be canceled, is left out.
+    /// tool call's text or word cleared (null leaves it as it was here), a
+    /// member left out that version 1 always gives, and a `Plan.own_meta`
+    /// without an id. `Tool.can_cancel` is not sent: version 1 has no member
+    /// for it.
     pub fn of(arena: Allocator, update: types.Update, begins: bool) SayError!Update {
         return switch (update) {
             .chunk => |chunk| switch (chunk.from) {
@@ -915,7 +957,7 @@ pub const Update = union(enum) {
             .notice => |notice| .{ .notice = notice },
             .compaction => |compaction| if (compaction.status == .set) .{ .compaction_update = compaction } else error.Unsayable,
             .compaction_chunk => |chunk| .{ .compaction_summary_chunk = chunk },
-            .subagent => |subagent| .{ .subagent_update = .of(subagent) },
+            .subagent => |subagent| .{ .subagent_update = subagent },
             .between_sessions => |message| .{ .session_message = message },
             .between_sessions_chunk => |chunk| .{ .session_message_chunk = chunk },
             .message, .tool_chunk, .terminal, .terminal_chunk, .other => error.Unsayable,
@@ -924,13 +966,13 @@ pub const Update = union(enum) {
 
     fn ofPlan(plan: types.Plan) error{Unsayable}!Update {
         const id = plan.id orelse return switch (plan.what) {
-            .items => |entries| .{ .plan = .{ .entries = entries, .meta = plan.meta } },
+            .items => |entries| if (plan.own_meta == null) .{ .plan = .{ .entries = entries, .meta = plan.meta } } else error.Unsayable,
             .markdown => error.Unsayable,
             .other => |raw| .{ .plan_update = .{ .plan = .{ .other = raw }, .meta = plan.meta } },
         };
         return .{ .plan_update = .{ .plan = switch (plan.what) {
-            .items => |entries| .{ .items = .{ .plan_id = id, .entries = entries } },
-            .markdown => |text| .{ .markdown = .{ .plan_id = id, .content = text.content, .path = text.path } },
+            .items => |entries| .{ .items = .{ .plan_id = id, .entries = entries, .meta = plan.own_meta } },
+            .markdown => |text| .{ .markdown = .{ .plan_id = id, .content = text.content, .path = text.path, .meta = plan.own_meta } },
             .other => |raw| .{ .other = raw },
         }, .meta = plan.meta } };
     }
@@ -954,6 +996,7 @@ pub const Chunk = struct {
     pub fn of(chunk: types.Chunk) Chunk {
         return .{ .content = chunk.content, .message_id = chunk.message_id, .meta = chunk.meta };
     }
+    pub const marks = .{ .message_id = .left_out };
     pub const strand = plain_names;
 };
 
@@ -1008,6 +1051,7 @@ pub const Tool = struct {
             .meta = tool.meta,
         };
     }
+    pub const marks = .{ .title = .left_out, .name = .left_out, .kind = .left_out, .status = .left_out, .content = .items, .locations = .items, .raw_input = .left_out, .raw_output = .left_out };
     pub const strand = plain_names;
 };
 
@@ -1072,6 +1116,7 @@ pub const Entries = struct {
     entries: []const types.PlanEntry,
     meta: ?Raw = null,
 
+    pub const marks = .{ .entries = .items_or_none };
     pub const strand = plain_names;
 };
 
@@ -1091,6 +1136,7 @@ pub const Plan = struct {
         entries: []const types.PlanEntry,
         meta: ?Raw = null,
 
+        pub const marks = .{ .entries = .items_or_none };
         pub const strand = plain_names;
     };
     pub const Markdown = struct {
@@ -1099,6 +1145,7 @@ pub const Plan = struct {
         path: ?[]const u8 = null,
         meta: ?Raw = null,
 
+        pub const marks = .{ .path = .left_out };
         pub const strand = plain_names;
     };
     /// What every type of plan has.
@@ -1108,30 +1155,21 @@ pub const Plan = struct {
         pub const strand = .{ .rename_all = .camel_case };
     };
 
-    pub fn plain(plan: Plan, arena: Allocator, limits: Limits) ReadError!types.Plan {
+    pub fn plain(plan: Plan, arena: Allocator, limits: Limits, skipped: *types.Skipped) ReadError!types.Plan {
         return switch (plan.plan) {
-            .items => |items| .{ .id = items.plan_id, .what = .{ .items = items.entries }, .meta = plan.meta orelse items.meta },
-            .markdown => |text| .{ .id = text.plan_id, .what = .{ .markdown = .{ .content = text.content, .path = text.path } }, .meta = plan.meta orelse text.meta },
-            .other => |raw| .{ .id = (try read(Named, arena, raw.bytes, limits)).plan_id, .what = .{ .other = raw }, .meta = plan.meta },
+            .items => |items| .{ .id = items.plan_id, .what = .{ .items = items.entries }, .meta = plan.meta, .own_meta = items.meta },
+            .markdown => |text| .{ .id = text.plan_id, .what = .{ .markdown = .{ .content = text.content, .path = text.path } }, .meta = plan.meta, .own_meta = text.meta },
+            .other => |raw| .{ .id = (try fields.read(Named, arena, raw.bytes, limits, skipped, "update.plan")).plan_id, .what = .{ .other = raw }, .meta = plan.meta },
         };
     }
     pub const strand = plain_names;
 };
 
 pub const Commands = struct {
-    available_commands: []const Command,
+    available_commands: []const types.Command,
     meta: ?Raw = null,
 
-    pub fn plain(now: Commands, arena: Allocator) Allocator.Error![]const types.Command {
-        const out = try arena.alloc(types.Command, now.available_commands.len);
-        for (out, now.available_commands) |*to, from| to.* = from.plain();
-        return out;
-    }
-    pub fn of(arena: Allocator, commands: []const types.Command) Allocator.Error!Commands {
-        const out = try arena.alloc(Command, commands.len);
-        for (out, commands) |*to, from| to.* = .of(from);
-        return .{ .available_commands = out };
-    }
+    pub const marks = .{ .available_commands = .items_or_none };
     pub const strand = plain_names;
 };
 
@@ -1155,69 +1193,10 @@ pub const Usage = struct {
         if (usage.used != .set or usage.size != .set) return error.Unsayable;
         return .{ .used = usage.used.set, .size = usage.size.set, .cost = usage.cost, .meta = usage.meta };
     }
+    pub const marks = .{ .cost = .left_out };
     pub const strand = .{ .fields = .{
         .cost = .{ .omit_if = Patch(types.Cost).kept },
-        .meta = .{ .name = "_meta" },
-    } };
-};
-
-pub const Subagent = struct {
-    session_id: []const u8,
-    title: Patch([]const u8) = .keep,
-    description: Patch([]const u8) = .keep,
-    capabilities: Patch(Can) = .keep,
-    state: Patch(Raw) = .keep,
-    cwd: Patch([]const u8) = .keep,
-    additional_directories: Patch([]const []const u8) = .keep,
-    meta: ?Raw = null,
-
-    pub const Can = struct {
-        cancel: ?Done = null,
-        meta: ?Raw = null,
-
-        pub const strand = plain_names;
-    };
-
-    pub fn plain(subagent: Subagent) types.Subagent {
-        return .{
-            .session_id = subagent.session_id,
-            .title = subagent.title,
-            .description = subagent.description,
-            .can_cancel = switch (subagent.capabilities) {
-                .keep => .keep,
-                .clear => .clear,
-                .set => |can| .{ .set = can.cancel != null },
-            },
-            .state = subagent.state,
-            .cwd = subagent.cwd,
-            .additional_directories = subagent.additional_directories,
-            .meta = subagent.meta,
-        };
-    }
-    pub fn of(subagent: types.Subagent) Subagent {
-        return .{
-            .session_id = subagent.session_id,
-            .title = subagent.title,
-            .description = subagent.description,
-            .capabilities = switch (subagent.can_cancel) {
-                .keep => .keep,
-                .clear => .clear,
-                .set => |can| .{ .set = .{ .cancel = if (can) .{} else null } },
-            },
-            .state = subagent.state,
-            .cwd = subagent.cwd,
-            .additional_directories = subagent.additional_directories,
-            .meta = subagent.meta,
-        };
-    }
-    pub const strand = .{ .rename_all = .camel_case, .fields = .{
-        .title = .{ .omit_if = Patch([]const u8).kept },
-        .description = .{ .omit_if = Patch([]const u8).kept },
-        .capabilities = .{ .omit_if = Patch(Can).kept },
-        .state = .{ .omit_if = Patch(Raw).kept },
-        .cwd = .{ .omit_if = Patch([]const u8).kept },
-        .additional_directories = .{ .omit_if = Patch([]const []const u8).kept },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -1309,6 +1288,7 @@ pub const Elicit = struct {
         }
         return out;
     }
+    pub const marks = .{ .tool_call_id = .left_out };
     pub const strand = plain_names;
 };
 
@@ -1405,6 +1385,7 @@ pub const TerminalOutput = struct {
     exit_status: ?Exit = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .exit_status = .left_out };
     pub const strand = plain_names;
 };
 
@@ -1413,5 +1394,6 @@ pub const Exit = struct {
     signal: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .exit_code = .left_out, .signal = .left_out };
     pub const strand = plain_names;
 };

@@ -6,6 +6,7 @@ const strand = @import("strand");
 const mcp = @import("../types.zig");
 const wire = @import("../wire.zig");
 const show = @import("show.zig");
+const types = @import("types.zig");
 const v1 = @import("v1.zig");
 
 const limits = wire.limitsFor(wire.default_message);
@@ -106,20 +107,23 @@ fn encoded(gpa: std.mem.Allocator, value: anytype) ![]const u8 {
 }
 
 /// Any params of an update: they are refused, or they are written as bytes
-/// that read as the same, and what `types` makes of them can be said again
+/// that read as the same with nothing passed over, and what `types` makes of them can be said again
 /// where it is a kind this package knows.
 fn anyUpdate(_: void, c: *shake.Case) !void {
     var buffer: [512]u8 = undefined;
     const input = shake.gen.mutated(c.source, &buffer, &updates);
-    const read = v1.read(v1.Updated, c.gpa, input, limits) catch |err| switch (err) {
+    var skipped: types.Skipped = .{};
+    const read = v1.read(v1.Updated, c.gpa, input, limits, &skipped) catch |err| switch (err) {
         error.Malformed => return,
         error.OutOfMemory => return err,
     };
     const written = try encoded(c.gpa, read);
-    const again = try v1.read(v1.Updated, c.gpa, written, limits);
+    var nothing: types.Skipped = .{};
+    const again = try v1.read(v1.Updated, c.gpa, written, limits, &nothing);
+    if (nothing.names().len != 0) return error.SkippedAgain;
     if (!std.mem.eql(u8, written, try encoded(c.gpa, again))) return error.NotTheSame;
 
-    const said = read.update.plain(c.gpa, limits) catch |err| switch (err) {
+    const said = read.update.plain(c.gpa, limits, &skipped) catch |err| switch (err) {
         error.Malformed => return,
         error.OutOfMemory => return err,
     };

@@ -55,7 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Call.variable(name)`: what an expression of a resource template stands for in the URI being read. `parley.template` matches a URI and gives its variables without a server.
 - `Loopback`: a client joined in memory to a server the program holds, over stdio's own two ends.
 - `notice`: a server's notifications, read; `wire.notifications` names their methods, and `meta.reserved` and `meta.subjectOf` what the protocol means by a request's `_meta` keys and by its params.
-- `parley.acp.types`: the data of the Agent Client Protocol (ACP), one shape over its versions 1 and 2. A word, a type of content or a kind of update nobody named yet is kept as it came; `types.Patch` tells a field left out, null and given apart; servers, variables and ways to sign in print as their names, never with what may be a credential.
+- `parley.acp.types`: the data of the Agent Client Protocol (ACP), one shape over its versions 1 and 2. A word, a type of content or a kind of update nobody named yet is kept as it came; `types.Skipped` names what a reading passed over where the protocol says to do without it; `types.Patch` tells a field left out, null and given apart; servers, variables and ways to sign in print as their names, never with what may be a credential.
 - `parley.acp.show`: an agent's text for a person's screen, with controls, bidirectional and zero-width characters, tags and bytes that are not UTF-8 spelled out; `show.hides` says whether there are any, and `show.host` which host a URL goes to.
 - `types.contentsBytes`: what `types.ResourceContents.bytes` gives, of a text or a blob alone.
 

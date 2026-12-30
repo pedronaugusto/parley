@@ -8,6 +8,10 @@
 //! bytes are held beside it. A kind that is known with a body that does not
 //! read is an error, and never taken for an unknown one.
 //!
+//! A member the protocol's schema marks as one to do without (`marks`) is no
+//! such error: it is read as if it had been left out, or without the items
+//! that do not read, and `Skipped` has its name.
+//!
 //! Dates, paths and URLs are text as it came, and are not checked.
 const std = @import("std");
 const strand = @import("strand");
@@ -20,6 +24,9 @@ const Writer = std.Io.Writer;
 
 /// One JSON value, as it came.
 pub const Raw = strand.json.Raw;
+
+/// What a reading passed over, by name.
+pub const Skipped = fields.Skipped;
 
 /// A field of an update: left out, cleared (`null`), or given.
 pub fn Patch(comptime T: type) type {
@@ -71,11 +78,12 @@ pub const Implementation = struct {
     title: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .title = .left_out };
     pub const strand = plain;
 };
 
 /// How most of the protocol's records are spelled: camelCase, and `_meta`.
-const plain = .{ .rename_all = .camel_case, .fields = .{ .meta = .{ .name = "_meta" } } };
+const plain = .{ .rename_all = .camel_case, .fields = .{ .meta = fields.meta } };
 
 // Content.
 
@@ -97,6 +105,7 @@ pub const Text = struct {
     annotations: ?Annotations = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .annotations = .left_out };
     pub const strand = plain;
 };
 
@@ -109,6 +118,7 @@ pub const Media = struct {
     annotations: ?Annotations = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .uri = .left_out, .annotations = .left_out };
     pub const strand = plain;
 };
 
@@ -124,6 +134,7 @@ pub const Link = struct {
     annotations: ?Annotations = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .title = .left_out, .description = .left_out, .mime_type = .left_out, .size = .left_out, .annotations = .left_out };
     pub const strand = plain;
 };
 
@@ -133,9 +144,10 @@ pub const Embedded = struct {
     annotations: ?Annotations = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .annotations = .left_out };
     pub const strand = .{ .fields = .{
         .resource = .{ .validate = Resource.isGiven },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -158,6 +170,7 @@ pub const Resource = struct {
         return resource.text != null or resource.blob != null;
     }
 
+    pub const marks = .{ .mime_type = .left_out };
     pub const strand = plain;
 };
 
@@ -167,6 +180,7 @@ pub const Annotations = struct {
     priority: ?f64 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .audience = .items, .last_modified = .left_out, .priority = .left_out };
     pub const strand = plain;
 };
 
@@ -207,7 +221,8 @@ pub const Tool = struct {
     locations: Patch([]const Location) = .keep,
     raw_input: ?Raw = null,
     raw_output: ?Raw = null,
-    /// Whether the client may cancel this call alone; version 1 cannot say.
+    /// Whether the client may cancel this call alone. It is not sent in
+    /// version 1, which has no member for it.
     can_cancel: Patch(bool) = .keep,
     meta: ?Raw = null,
 };
@@ -291,6 +306,7 @@ pub const Diff = union(enum) {
         new_text: []const u8,
         meta: ?Raw = null,
 
+        pub const marks = .{ .old_text = .left_out };
         pub const strand = plain;
     };
     pub const Changes = struct {
@@ -330,6 +346,7 @@ pub const Location = struct {
     line: ?u32 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .line = .left_out };
     pub const strand = plain;
 };
 
@@ -353,7 +370,7 @@ pub const Option = struct {
         pub const strandDeserialize = fields.Words(Kind).read;
         pub const strandSerialize = fields.Words(Kind).write;
     };
-    pub const strand = .{ .fields = .{ .id = .{ .name = "optionId" }, .meta = .{ .name = "_meta" } } };
+    pub const strand = .{ .fields = .{ .id = .{ .name = "optionId" }, .meta = fields.meta } };
 };
 
 // What a session tells.
@@ -416,7 +433,12 @@ pub const Plan = struct {
     /// Null for the one plan a version 1 session has without a name.
     id: ?[]const u8 = null,
     what: What,
+    /// The `_meta` of the update it came in.
     meta: ?Raw = null,
+    /// The plan's own `_meta`, inside the update's. A plan without an id has
+    /// the update's alone, and one of a type not known has its own in its
+    /// bytes.
+    own_meta: ?Raw = null,
 
     pub const What = union(enum) {
         items: []const PlanEntry,
@@ -467,7 +489,7 @@ pub const PlanRemoved = struct {
     id: []const u8,
     meta: ?Raw = null,
 
-    pub const strand = .{ .fields = .{ .id = .{ .name = "planId" }, .meta = .{ .name = "_meta" } } };
+    pub const strand = .{ .fields = .{ .id = .{ .name = "planId" }, .meta = fields.meta } };
 };
 
 /// A session's title and the time of its last activity.
@@ -476,10 +498,11 @@ pub const Info = struct {
     updated_at: Patch([]const u8) = .keep,
     meta: ?Raw = null,
 
+    pub const marks = .{ .title = .left_out, .updated_at = .left_out };
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .title = .{ .omit_if = Patch([]const u8).kept },
         .updated_at = .{ .omit_if = Patch([]const u8).kept },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -495,7 +518,7 @@ pub const Usage = struct {
         .used = .{ .omit_if = Patch(u64).kept },
         .size = .{ .omit_if = Patch(u64).kept },
         .cost = .{ .omit_if = Patch(Cost).kept },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -526,6 +549,7 @@ pub const Notice = struct {
         pub const strandDeserialize = fields.Words(Severity).read;
         pub const strandSerialize = fields.Words(Severity).write;
     };
+    pub const marks = .{ .description = .left_out };
     pub const strand = plain;
 };
 
@@ -551,12 +575,13 @@ pub const Compaction = struct {
         pub const strandDeserialize = fields.Words(Status).read;
         pub const strandSerialize = fields.Words(Status).write;
     };
+    pub const marks = .{ .summary = .items, .failure = .left_out };
     pub const strand = .{ .fields = .{
         .id = .{ .name = "compactionId" },
         .status = .{ .omit_if = Patch(Status).kept },
         .summary = .{ .omit_if = Patch([]const Content).kept },
         .failure = .{ .name = "error", .omit_if = Patch([]const u8).kept },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -566,7 +591,7 @@ pub const CompactionChunk = struct {
     content: Content,
     meta: ?Raw = null,
 
-    pub const strand = .{ .fields = .{ .id = .{ .name = "compactionId" }, .meta = .{ .name = "_meta" } } };
+    pub const strand = .{ .fields = .{ .id = .{ .name = "compactionId" }, .meta = fields.meta } };
 };
 
 /// A terminal of the agent's own; version 2 alone shows one.
@@ -596,7 +621,7 @@ pub const TerminalChunk = struct {
     data: []const u8,
     meta: ?Raw = null,
 
-    pub const strand = .{ .fields = .{ .id = .{ .name = "terminalId" }, .meta = .{ .name = "_meta" } } };
+    pub const strand = .{ .fields = .{ .id = .{ .name = "terminalId" }, .meta = fields.meta } };
 };
 
 /// A session this one started, or what changed of it.
@@ -604,13 +629,53 @@ pub const Subagent = struct {
     session_id: []const u8,
     title: Patch([]const u8) = .keep,
     description: Patch([]const u8) = .keep,
-    /// Whether the client may cancel it.
-    can_cancel: Patch(bool) = .keep,
-    /// What it is doing, as the agent wrote it.
+    capabilities: Patch(Can) = .keep,
+    /// What it is doing, as the agent wrote it: an object.
     state: Patch(Raw) = .keep,
     cwd: Patch([]const u8) = .keep,
     additional_directories: Patch([]const []const u8) = .keep,
     meta: ?Raw = null,
+
+    /// What a client may do with it.
+    pub const Can = struct {
+        /// Cancel it, where this is there.
+        cancel: ?Capability = null,
+        meta: ?Raw = null,
+
+        pub const marks = .{ .cancel = .left_out };
+        pub const strand = plain;
+    };
+
+    /// Whether the client may cancel it.
+    pub fn canCancel(subagent: Subagent) Patch(bool) {
+        return switch (subagent.capabilities) {
+            .keep => .keep,
+            .clear => .clear,
+            .set => |can| .{ .set = can.cancel != null },
+        };
+    }
+    /// Whether the state is an object, or is not given.
+    pub fn isState(state: Patch(Raw)) bool {
+        return state != .set or fields.isObject(state.set);
+    }
+
+    pub const marks = .{ .title = .left_out, .description = .left_out, .capabilities = .left_out, .state = .object };
+    pub const strand = .{ .rename_all = .camel_case, .fields = .{
+        .title = .{ .omit_if = Patch([]const u8).kept },
+        .description = .{ .omit_if = Patch([]const u8).kept },
+        .capabilities = .{ .omit_if = Patch(Can).kept },
+        .state = .{ .omit_if = Patch(Raw).kept, .validate = isState },
+        .cwd = .{ .omit_if = Patch([]const u8).kept },
+        .additional_directories = .{ .omit_if = Patch([]const []const u8).kept },
+        .meta = fields.meta,
+    } };
+};
+
+/// A capability that is there: nothing but `_meta`.
+pub const Capability = struct {
+    meta: ?Raw = null,
+
+    pub const strand = plain;
 };
 
 /// A message from one session to another, or what changed of one. In the
@@ -625,13 +690,14 @@ pub const SessionMessage = struct {
     content: Patch([]const Content) = .keep,
     meta: ?Raw = null,
 
+    pub const marks = .{ .sender_session_id = .left_out, .recipient_session_id = .left_out, .sender_message_id = .left_out, .recipient_message_id = .left_out, .content = .items };
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .sender_session_id = .{ .omit_if = Patch([]const u8).kept },
         .recipient_session_id = .{ .omit_if = Patch([]const u8).kept },
         .sender_message_id = .{ .omit_if = Patch([]const u8).kept },
         .recipient_message_id = .{ .omit_if = Patch([]const u8).kept },
         .content = .{ .omit_if = Patch([]const Content).kept },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -641,7 +707,7 @@ pub const SessionMessageChunk = struct {
     content: Content,
     meta: ?Raw = null,
 
-    pub const strand = .{ .fields = .{ .id = .{ .name = "messageId" }, .meta = .{ .name = "_meta" } } };
+    pub const strand = .{ .fields = .{ .id = .{ .name = "messageId" }, .meta = fields.meta } };
 };
 
 /// Work that goes on while a session is idle (version 2).
@@ -680,6 +746,7 @@ pub const Failure = struct {
     message: []const u8,
     data: ?Raw = null,
 
+    pub const marks = .{ .data = .left_out };
     pub const strand = .{ .fields = .{ .code = .{ .codec = fields.Code } } };
 };
 
@@ -742,6 +809,7 @@ pub const Choice = struct {
     description: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .description = .left_out };
     pub const strand = plain;
 };
 
@@ -749,6 +817,7 @@ pub const Choice = struct {
 pub const Chosen = struct {
     id: []const u8,
     value: Value,
+    meta: ?Raw = null,
 };
 
 pub const Value = union(enum) {
@@ -771,12 +840,23 @@ pub const Value = union(enum) {
     }
 };
 
-/// A slash command. `hint` where it takes words after it.
+/// A slash command.
 pub const Command = struct {
     name: []const u8,
     description: []const u8,
-    hint: ?[]const u8 = null,
+    /// The words it takes after it; null where it takes none.
+    input: ?Input = null,
     meta: ?Raw = null,
+
+    pub const Input = struct {
+        /// What to write there, shown until something is.
+        hint: []const u8,
+        meta: ?Raw = null,
+
+        pub const strand = plain;
+    };
+    pub const marks = .{ .input = .left_out };
+    pub const strand = plain;
 };
 
 /// What a permission request is about to run (version 2).
@@ -831,11 +911,13 @@ pub const McpServer = union(enum) {
         command: []const u8,
         args: []const []const u8 = &.{},
         env: []const Pair = &.{},
+        meta: ?Raw = null,
     };
     pub const Remote = struct {
         name: []const u8,
         url: []const u8,
         headers: []const Pair = &.{},
+        meta: ?Raw = null,
     };
 
     pub fn format(server: McpServer, w: *Writer) Writer.Error!void {
@@ -856,10 +938,11 @@ pub const Listed = struct {
     updated_at: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .additional_directories = .items, .title = .left_out, .updated_at = .left_out };
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .id = .{ .name = "sessionId" },
         .additional_directories = .{ .codec = fields.List([]const u8), .omit_if = fields.List([]const u8).none },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -911,9 +994,10 @@ pub const Standing = struct {
         pub const strandDeserialize = fields.Words(State).read;
         pub const strandSerialize = fields.Words(State).write;
     };
+    pub const marks = .{ .accounts = .items };
     pub const strand = .{ .fields = .{
         .accounts = .{ .codec = fields.List(Account), .omit_if = fields.List(Account).none },
-        .meta = .{ .name = "_meta" },
+        .meta = fields.meta,
     } };
 };
 
@@ -927,6 +1011,7 @@ pub const Account = struct {
     organization: ?[]const u8 = null,
     meta: ?Raw = null,
 
+    pub const marks = .{ .description = .left_out, .active = .left_out, .name = .left_out, .email = .left_out, .organization = .left_out };
     pub const strand = plain;
 };
 
