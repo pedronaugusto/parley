@@ -196,12 +196,13 @@ test "a page of skills has one at the least, and no more than its share of a mes
         const text = try arena.allocator().print("---\nname: {s}\ndescription: {s}\n---\n", .{ name, &long });
         try shelf.add(io, .{ .uri = try arena.allocator().print("skill://{s}", .{name}), .files = &.{.{ .path = "SKILL.md", .bytes = text }} });
     }
-    const joined = try join(io, &server, null);
-    defer joined.close(io);
-    // One a page; all on one; then two on the first, by their length.
+    // One a page; all on one; then two on the first, by their length. The server's options are
+    // set while it serves nobody: a connection's task reads them.
     for ([_]struct { u32, u32, u32 }{ .{ 0, 16 << 20, 3 }, .{ 100, 16 << 20, 1 }, .{ 100, 6000, 2 } }) |case| {
         shelf.options.page_size = case[0];
         server.options.limits.message = .fromRaw(case[1]);
+        const joined = try join(io, &server, null);
+        defer joined.close(io);
         joined.client.options.limits.pages = case[2];
         try expect.equal(@as(usize, 3), (try skills.list(&joined.client, io, arena.allocator(), .{})).skills.len);
         joined.client.options.limits.pages = case[2] - 1;
