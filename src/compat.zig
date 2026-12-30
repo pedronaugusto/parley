@@ -13,6 +13,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
 const types = @import("types.zig");
+const Peer = @import("Peer.zig");
 const wire = @import("wire.zig");
 const meta = @import("meta.zig");
 const notice = @import("notice.zig");
@@ -141,14 +142,13 @@ pub const Session = struct {
     gpa: Allocator,
     server: *Server,
     options: Options,
-    /// Private: what the handshake set, and the server's requests waiting
-    /// for their answers.
+    /// Private: what the handshake set, and the requests being answered.
     held: aegis.BlockingGuarded(Held),
     /// The session's change stream: every list, and the resources the
     /// client subscribed to.
     listener: subscriptions.Listener,
-    /// Private: the server's requests sent, which number the next.
-    next_id: aegis.Atomic(Asked) = .init(.fromRaw(1)),
+    /// The server's requests to the client, waiting for their answers.
+    asks: Peer.Asks = .{},
     /// Who opened the session, as the transport authenticated them; null
     /// where it did not (stdio). Every request on it is theirs: the
     /// transport sets it before the session is given a request, takes none
@@ -163,17 +163,9 @@ pub const Session = struct {
         client: types.ClientCapabilities = .{},
         client_info: ?types.Implementation = null,
         log_level: ?types.LoggingLevel = null,
-        outgoing: std.ArrayList(*Outgoing) = .empty,
         /// The client's requests `serve` is answering.
         running: std.ArrayList(*Running) = .empty,
-        /// Nothing more comes from the client: none of its answers is
-        /// waited for.
-        ended: bool = false,
     };
-
-    /// The server's requests to the client: one at a time, they never
-    /// reach 2^64.
-    const Asked = aegis.units.Count(enum { asked }, u64);
 
     pub fn init(gpa: Allocator, server: *Server, options: Options) Session {
         var lists: std.EnumSet(subscriptions.Kind) = .empty;
@@ -186,7 +178,6 @@ pub const Session = struct {
     pub fn deinit(s: *Session) void {
         s.listener.deinit(s.gpa);
         const h = s.held.teardown();
-        h.outgoing.deinit(s.gpa);
         h.running.deinit(s.gpa);
         h.arena.deinit();
     }
@@ -338,45 +329,21 @@ pub const Session = struct {
         };
     }
 
-    /// An answer from the client to one of the server's requests.
+    /// An answer from the client to one of the server's requests; one to none
+    /// that waits is passed over.
     pub fn deliver(s: *Session, io: Io, message: wire.Message) void {
-        // A failure's result is null.
-        const id: ?wire.Id, const result: ?[]const u8 = switch (message) {
-            .result => |r| .{ r.id, r.result },
-            .failure => |f| .{ f.id, null },
-            else => return,
-        };
-        const n = switch (id orelse return) {
-            .integer => |n| n,
-            .string => return,
-        };
-        var guard = s.held.acquireUncancelable(io);
-        defer guard.deinit(io);
-        for (guard.value().outgoing.items) |o| if (o.id == n and o.answer.get() == null) {
-            // Copied on the session's allocator: the asking task owns its
-            // arena, and is waiting. One that cannot be copied fails the
-            // request for want of memory.
-            const answer: Outcome = if (result) |bytes|
-                (if (s.gpa.dupe(u8, bytes)) |copy| .{ .result = copy } else |_| .out_of_memory)
-            else
-                .{ .failure = "" };
-            // Under the session's lock, the one place it is set: unset here.
-            aegis.assert.invariant(o.answer.set(io, answer), "an answer is set under the session's lock, checked unset above");
-            return;
-        };
+        switch (message) {
+            .result => |r| _ = s.asks.settle(io, r.id, .{ .result = r.result }),
+            .failure => |f| if (f.id) |id| {
+                _ = s.asks.settle(io, id, .{ .failure = f });
+            },
+            .request, .notification => {},
+        }
     }
 
     /// Whether `id` is one of the server's requests, not answered yet.
     pub fn awaits(s: *Session, io: Io, id: wire.Id) bool {
-        const n = switch (id) {
-            .integer => |n| n,
-            .string => return false,
-        };
-        var guard = s.held.acquireUncancelable(io);
-        defer guard.deinit(io);
-        return for (guard.value().outgoing.items) |o| {
-            if (o.id == n and o.answer.get() == null) break true;
-        } else false;
+        return s.asks.awaits(io, id);
     }
 
     /// Ends the session, whose client is heard no more: `stream` returns at
@@ -384,13 +351,7 @@ pub const Session = struct {
     /// client's input fails, as if it had refused, now or as it asks.
     pub fn end(s: *Session, io: Io) void {
         s.listener.end(io);
-        var guard = s.held.acquireUncancelable(io);
-        defer guard.deinit(io);
-        const h = guard.value();
-        h.ended = true;
-        for (h.outgoing.items) |o| if (o.answer.get() == null) {
-            aegis.assert.invariant(o.answer.set(io, .{ .failure = "" }), "an answer is set under the session's lock, checked unset above");
-        };
+        s.asks.close(io);
     }
 
     /// Writes the session's list changes and resource updates to `sink`
@@ -525,18 +486,17 @@ pub const Session = struct {
         // between the two.
         try pending.ensureTotalCapacity(arena, requests.len);
         for (requests) |r| {
+            const id = s.asks.number(io);
             const o = try arena.create(Outgoing);
-            o.* = .{ .id = s.next_id.fetchAddWrapping(.fromRaw(1), .monotonic).raw() };
-            {
-                var guard = s.held.acquireUncancelable(io);
-                defer guard.deinit(io);
-                if (guard.value().ended) return error.Refused;
-                try guard.value().outgoing.append(s.gpa, o);
-            }
+            o.* = .{ .ask = .{ .id = id, .answeredFn = Outgoing.answered }, .gpa = s.gpa };
+            // Closed: the client is heard no more.
+            s.asks.add(io, &o.ask) catch return error.Refused;
             pending.appendAssumeCapacity(o);
             var out: Writer.Allocating = .init(arena);
             const w = &out.writer;
-            w.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":", .{ o.id, r.request.method() }) catch return error.OutOfMemory;
+            w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":") catch return error.OutOfMemory;
+            id.write(w) catch return error.OutOfMemory;
+            w.print(",\"method\":\"{s}\",\"params\":", .{r.request.method()}) catch return error.OutOfMemory;
             writeParams(io, w, r.request, types.valueOptions(arena, s.server.jsonLimits())) catch return error.OutOfMemory;
             w.writeByte('}') catch return error.OutOfMemory;
             try sink.send(io, out.written());
@@ -551,7 +511,7 @@ pub const Session = struct {
             };
             const answer = switch (got.*) {
                 .result => |bytes| bytes,
-                .failure => return error.Refused,
+                .refused => return error.Refused,
                 .out_of_memory => return error.OutOfMemory,
             };
             if (i != 0) w.writeByte(',') catch return error.OutOfMemory;
@@ -564,16 +524,11 @@ pub const Session = struct {
     }
 
     fn retire(s: *Session, io: Io, o: *Outgoing) void {
-        var guard = s.held.acquireUncancelable(io);
-        defer guard.deinit(io);
+        // Answered already, or not at all: no answer reaches it from here.
+        _ = s.asks.remove(io, &o.ask);
         if (o.answer.get()) |answer| switch (answer.*) {
             .result => |bytes| s.gpa.free(bytes),
-            .failure, .out_of_memory => {},
-        };
-        const outgoing = &guard.value().outgoing;
-        for (outgoing.items, 0..) |x, i| if (x == o) {
-            _ = outgoing.swapRemove(i);
-            return;
+            .refused, .out_of_memory => {},
         };
     }
 };
@@ -589,15 +544,27 @@ const Running = struct {
     }
 };
 
-/// The client's answer: its result, its failure, or none, where the result
-/// came and could not be copied for want of memory.
-const Outcome = union(enum) { result: []const u8, failure: []const u8, out_of_memory };
+/// The client's answer: its result, a failure or the client gone, or none,
+/// where the result came and could not be copied for want of memory.
+const Outcome = union(enum) { result: []const u8, refused, out_of_memory };
 
 /// A request of the server's, waiting for the client's answer.
 const Outgoing = struct {
-    id: u64,
+    ask: Peer.Ask,
+    /// The session's: the asking task owns its arena, and is waiting.
+    gpa: Allocator,
     /// The client's answer, once it comes.
     answer: aegis.Signal(Outcome) = .{},
+
+    fn answered(a: *Peer.Ask, io: Io, answer: Peer.Answer) void {
+        const o: *Outgoing = @alignCast(@fieldParentPtr("ask", a));
+        const outcome: Outcome = switch (answer) {
+            .result => |result| if (o.gpa.dupe(u8, result)) |copy| .{ .result = copy } else |_| .out_of_memory,
+            .failure, .too_long, .closed => .refused,
+            .out_of_memory => .out_of_memory,
+        };
+        aegis.assert.invariant(o.answer.set(io, outcome), "an ask is answered once");
+    }
 };
 
 /// A request's params as the session sends them: what was asked, without

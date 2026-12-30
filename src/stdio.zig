@@ -246,13 +246,11 @@ pub const Connection = struct {
     /// one too long only the id is known: whether the session waits for it.
     fn answered(h: *Peer.Handler, io: Io, id: wire.Id, answer: Peer.Answer) bool {
         const session = Connection.from(h).session orelse return false;
-        switch (answer) {
-            .result => |result| session.deliver(io, .{ .result = .{ .id = id, .result = result } }),
-            .failure => |failure| session.deliver(io, .{ .failure = failure }),
-            .too_long => return session.awaits(io, id),
-            .out_of_memory, .closed => return false,
-        }
-        return true;
+        return switch (answer) {
+            .result, .failure => session.asks.settle(io, id, answer),
+            .too_long => session.awaits(io, id),
+            .out_of_memory, .closed => false,
+        };
     }
 
     /// A batch's elements, each as one message is taken: its requests run as

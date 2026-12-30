@@ -180,11 +180,7 @@ test "a request the session fails to ask its client for want of memory leaves no
         defer arena.deinit();
         var failing: testing.FailingAllocator = .init(arena.allocator(), .{ .fail_index = allowed });
         const handled = session.handle(io, failing.allocator(), .{ .id = .{ .integer = 2 }, .method = "tools/call", .params = "{\"name\":\"greet\"}" }, .none);
-        {
-            var held = session.held.acquireUncancelable(io);
-            defer held.deinit(io);
-            try expect.equal(@as(usize, 0), held.value().outgoing.items.len);
-        }
+        try expect.equal(@as(usize, 0), session.asks.count(io));
         if (failing.has_induced_failure) continue;
         try testing.expectEqualStrings("the client did not give the input the request needs", (try handled).failure.message);
         break;

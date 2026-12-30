@@ -102,6 +102,13 @@ pub const Asks = struct {
         return true;
     }
 
+    /// How many wait.
+    pub fn count(a: *Asks, io: Io) usize {
+        var held = a.held.acquireUncancelable(io);
+        defer held.deinit(io);
+        return held.value().list.len();
+    }
+
     /// Whether an ask with this id waits.
     pub fn awaits(a: *Asks, io: Io, id: jsonrpc.Id) bool {
         var held = a.held.acquireUncancelable(io);
