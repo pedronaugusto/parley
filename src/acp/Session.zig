@@ -822,7 +822,7 @@ fn known(s: *Session, io: Io, arena: Allocator) Allocator.Error!Known {
                 else => &.{},
             } else &.{},
         },
-        .is_by_modes = modes != null and (options orelse &.{}).len == 0,
+        .is_by_modes = modes != null and (if (options) |each| each.len == 0 else true),
     };
 }
 
