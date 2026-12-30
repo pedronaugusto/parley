@@ -138,6 +138,139 @@ test "a cancel answers each permission request, those that come after it too, an
     try scripted.simulated(canceling);
 }
 
+/// Longer than what goes to an agent that takes little at a time.
+const long_text: [2048]u8 = @splat('w');
+const narrow: scripted.Setup = .{ .client = .{ .info = desk, .timeout = .fromSeconds(10) }, .to = 512 };
+
+fn sayLong(client: *Client, io: Io) Client.CallError!void {
+    return client.notify(io, "vendor/hold", .{ .text = @as([]const u8, &long_text) }, .{});
+}
+
+/// Has the client write to an agent that does not read: whatever it says next
+/// waits for that.
+fn hold(p: Person) !Io.Future(Client.CallError!void) {
+    const holding = try p.io.concurrent(sayLong, .{ p.client, p.io });
+    // Long enough for it to have its turn to write.
+    try p.io.sleep(.fromMilliseconds(100), .awake);
+    return holding;
+}
+
+fn hearLateCancel(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("s1");
+    try a.io.sleep(.fromSeconds(5), .awake);
+    _ = try a.expect("vendor/hold");
+    const prompt = try a.expect("session/prompt");
+    try (try a.expect("session/cancel")).has("\"sessionId\":\"s1\"");
+    try a.stop(prompt, "cancelled");
+    // One nobody canceled is followed by nothing.
+    const next = try a.expect("session/prompt");
+    _ = try a.expect("vendor/then");
+    try a.stop(next, "end_turn");
+    try a.listen();
+}
+
+fn cancelUnsent(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var holding = try hold(p);
+    defer if (holding.cancel(io)) |_| {} else |_| {};
+    var asking = try io.concurrent(Session.ask, .{ session, io, "work" });
+    defer if (asking.cancel(io)) |_| {} else |_| {};
+    try io.sleep(.fromMilliseconds(100), .awake);
+    // It is not told itself: the agent takes nothing yet.
+    try expect.failure(error.TimedOut, session.cancel(io, .{ .timeout = .fromSeconds(1) }));
+    var turn = try asking.await(io);
+    try testing.expect(try turn.next(io, p.arena) == null);
+    try testing.expect(try finished(&turn) == .cancelled);
+    var after = try session.ask(io, "other work");
+    try p.client.notify(io, "vendor/then", .{}, .{});
+    try testing.expect(try after.next(io, p.arena) == null);
+    try testing.expect(try finished(&after) == .end_turn);
+}
+
+fn cancelingUnsent(io: Io) !void {
+    try scripted.play(io, narrow, hearLateCancel, cancelUnsent);
+}
+
+test "a prompt canceled before the agent has it is followed by its cancel" {
+    try scripted.simulated(cancelingUnsent);
+}
+
+fn hearCutPrompt(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("s1");
+    try a.io.sleep(.fromSeconds(15), .awake);
+    try (try a.expect("session/prompt")).has("www");
+    try (try a.expect("session/cancel")).has("\"sessionId\":\"s1\"");
+    const next = try a.expect("session/prompt");
+    try next.has("\"text\":\"again\"");
+    try a.stop(next, "end_turn");
+    try a.listen();
+}
+
+fn promptAgain(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    try expect.failure(error.TimedOut, session.ask(io, &long_text));
+    var turn = try session.ask(io, "again");
+    try testing.expect(try turn.next(io, p.arena) == null);
+    try testing.expect(try finished(&turn) == .end_turn);
+}
+
+fn cuttingPrompt(io: Io) !void {
+    try scripted.play(io, narrow, hearCutPrompt, promptAgain);
+}
+
+test "a prompt cut partway is whole once the agent reads, and canceled before the next is sent" {
+    try scripted.simulated(cuttingPrompt);
+}
+
+fn askThenStall(a: *Agent) !void {
+    try a.greet("{}");
+    try a.openAs("s1");
+    const prompt = try a.expect("session/prompt");
+    try a.askLeave("p", "s1");
+    try a.io.sleep(.fromSeconds(5), .awake);
+    _ = try a.expect("vendor/hold");
+    _ = try a.expect("session/cancel");
+    try a.expectAnswer("p", "{\"outcome\":{\"outcome\":\"cancelled\"}}");
+    try a.stop(prompt, "cancelled");
+    try a.listen();
+}
+
+fn decideTooLate(p: Person) !void {
+    const io = p.io;
+    try p.client.connect(io, .{});
+    const session = try p.open();
+    defer session.deinit(io);
+    var turn = try session.ask(io, "work");
+    const permission = (try turn.next(io, p.arena)).?.what.permission;
+    var holding = try hold(p);
+    defer if (holding.cancel(io)) |_| {} else |_| {};
+    var stopping = try io.concurrent(Session.cancel, .{ session, io, .{} });
+    defer if (stopping.cancel(io)) |_| {} else |_| {};
+    try io.sleep(.fromMilliseconds(100), .awake);
+    // The agent has not been told yet, and the word comes too late.
+    try expect.failure(error.Gone, session.decide(io, permission.ask, .{ .option = "yes" }));
+    try stopping.await(io);
+    try expect.equal(permission.ask, (try turn.next(io, p.arena)).?.what.withdrawn);
+    try testing.expect(try turn.next(io, p.arena) == null);
+    try testing.expect(try finished(&turn) == .cancelled);
+}
+
+fn decidingTooLate(io: Io) !void {
+    try scripted.play(io, narrow, askThenStall, decideTooLate);
+}
+
+test "once a cancel is called no decision goes out, though the agent is not told yet" {
+    try scripted.simulated(decidingTooLate);
+}
+
 fn takeBack(a: *Agent) !void {
     try a.greet("{}");
     try a.openAs("s1");

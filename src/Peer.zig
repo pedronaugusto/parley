@@ -987,6 +987,15 @@ pub fn notify(p: *Peer, io: Io, method: []const u8, params: anytype) (SendError 
     return p.send(io, out.written());
 }
 
+/// A notification as `notify` writes it, on `gpa`: for `Ask.notice` and
+/// `Ask.sentFn`.
+pub fn notification(p: *const Peer, gpa: Allocator, method: []const u8, params: anytype) (Allocator.Error || ValueError)![]u8 {
+    var out: Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try p.writeCall(&out, null, method, params);
+    return out.toOwnedSlice();
+}
+
 /// `notify` with `sendWithin`'s limit.
 pub fn notifyWithin(p: *Peer, io: Io, method: []const u8, params: anytype, timeout: Io.Timeout) (SendError || ValueError || error{ TimedOut, ConcurrencyUnavailable })!void {
     var out: Writer.Allocating = .init(p.gpa);
@@ -1033,10 +1042,26 @@ pub fn beginWritten(p: *Peer, io: Io, a: *Ask, message: []const u8) SendError!vo
     const id = a.id orelse aegis.assert.never("a request written already has its id");
     try p.asks.add(io, a);
     var buffer: [notice_bytes]u8 = undefined;
-    p.write(io, message, p.cancelNotice(&buffer, id)) catch |err| {
+    p.writeAsk(io, a, message, a.notice orelse p.cancelNotice(&buffer, id)) catch |err| {
         // Where it was answered already, the error is the sending's alone.
         _ = p.asks.remove(io, a);
         return err;
+    };
+}
+
+/// `write` for a request, with what its `sentFn` has follow it.
+fn writeAsk(p: *Peer, io: Io, a: *Ask, message: []const u8, notice: []const u8) error{ Closed, Canceled }!void {
+    try p.takeTurn(io);
+    defer p.writing.give(io);
+    p.writing.write(p.gpa, message, notice) catch |err| return p.gone(io, err);
+    const sentFn = a.sentFn orelse return;
+    const follows = sentFn(a, io) orelse return;
+    p.writing.write(p.gpa, follows, "") catch |err| switch (p.gone(io, err)) {
+        // The request is out, and what follows it is finished by the next to
+        // write.
+        error.Canceled => io.recancel(),
+        // Whoever waits for the answer hears of the end.
+        error.Closed => {},
     };
 }
 
@@ -1081,7 +1106,7 @@ pub fn giveUp(p: *Peer, io: Io, a: *Ask) Io.Cancelable!void {
     if (!p.asks.remove(io, a)) return;
     const id = a.id orelse aegis.assert.never("an ask that waited has its id");
     var buffer: [notice_bytes]u8 = undefined;
-    const notice = p.cancelNotice(&buffer, id);
+    const notice = a.notice orelse p.cancelNotice(&buffer, id);
     if (notice.len == 0) return;
     p.sendWithin(io, notice, .{ .duration = .{ .raw = notice_wait, .clock = .awake } }) catch |err| switch (err) {
         error.Canceled => return error.Canceled,

@@ -18,6 +18,15 @@ pub const Ask = struct {
     /// ask and gives none up. The ask's memory may go once `Asks.remove`
     /// has returned, not before.
     answeredFn: *const fn (a: *Ask, io: Io, answer: Answer) void,
+    /// Called once the request is written whole, before any other message is:
+    /// the message to write right behind it, or null. On the task that sends
+    /// it, with the turn to write, so it sends nothing itself. Its answer may
+    /// have come already.
+    sentFn: ?*const fn (a: *Ask, io: Io) ?[]const u8 = null,
+    /// What tells the other side that the request is given up, a whole
+    /// message, in place of `Peer.Options.cancel`'s notice: null for that. It
+    /// lies still until the request is answered or given up.
+    notice: ?[]const u8 = null,
     /// Private: its place in the table, and whether it is there.
     node: std.DoublyLinkedList.Node = .{},
     waiting: bool = false,

@@ -943,6 +943,39 @@ test "an answer that is waited for can be heard where it is read, in its order" 
     try testing.expectEqualStrings("one [1] two ", desk.ear.log.written());
 }
 
+/// A request with a message of its own to follow it, where it asks for that.
+const Followed = struct {
+    ask: Peer.Ask = .{ .answeredFn = came, .sentFn = sent, .notice = "{\"stop\":\"a\"}" },
+    is_stopped: bool,
+
+    fn came(_: *Peer.Ask, _: Io, _: Peer.Answer) void {}
+
+    fn sent(a: *Peer.Ask, _: Io) ?[]const u8 {
+        const f: *Followed = @alignCast(@fieldParentPtr("ask", a));
+        return if (f.is_stopped) a.notice else null;
+    }
+};
+
+test "a request has its own notice follow it, and is given up with that" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{ .cancel = answered });
+    defer desk.close(io);
+    var stopped: Followed = .{ .is_stopped = true };
+    var going: Followed = .{ .is_stopped = false };
+    defer _ = desk.peer.asks.remove(io, &stopped.ask);
+    try desk.peer.begin(io, &stopped.ask, "a", null);
+    try desk.peer.begin(io, &going.ask, "b", null);
+    try desk.peer.giveUp(io, &going.ask);
+    try desk.expectWritten(io,
+        \\{"jsonrpc":"2.0","id":1,"method":"a"}
+        \\{"stop":"a"}
+        \\{"jsonrpc":"2.0","id":2,"method":"b"}
+        \\{"stop":"a"}
+        \\
+    );
+}
+
 const examples = [_][]const u8{
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":{\"a\":[1,2]}}",
     "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"m\"}",

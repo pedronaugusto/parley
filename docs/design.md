@@ -81,6 +81,17 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
 - **A permission request is always settled**: by the program's decision, or as canceled by a cancel, by a session given
   up or freed, or by the end. Each leaves the list of those that wait under the lock, once, and whoever took it out
   answers it, on the task that writes refusals, so that neither the reader nor a person's click waits for a slow agent.
+- **A cancel** takes the session's permission requests out and marks its prompts in one step under the lock, so that a
+  decision after it is `Gone`; then the agent is told, with `session/cancel`; then the requests are answered as canceled.
+  What becomes of a prompt turns on how far it is:
+
+  | The prompt is | What a cancel does |
+  | --- | --- |
+  | listed, or being written | marks it: `session/cancel` goes out again right behind it, in the same turn to write, since the agent may have been told before it had the prompt |
+  | sent | marks it: the agent is told, and answers it |
+  | cut partway, out of time or its task canceled | nothing is left to mark. Canceled or not, the rest goes out before the next message, and `session/cancel` right behind it: every agent has that, and `$/cancel_request` is optional |
+  | answered | nothing |
+
 - **Not built:** ACP version 2, its agent side, files, terminals and elicitation for an agent, `session/fork` (all but
   the agent side reachable by `Client.request` and `Client.Handlers`); HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).

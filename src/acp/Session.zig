@@ -253,7 +253,7 @@ pub fn deinit(s: *Session, io: Io) void {
         const p = Prompted.of(node);
         // One answered gave its item to the queue.
         if (l.peer.asks.remove(io, &p.ask)) p.item.destroy(l.gpa);
-        l.gpa.destroy(p);
+        p.destroy(l.gpa);
     }
     l.dismiss(io, &s.inbox);
     l.gpa.destroy(s);
@@ -455,7 +455,8 @@ fn refusedAs(code: strand.jsonrpc.Code, taken: Link.Next.Taken) Settled.How {
 
 /// A prompt sent, until its answer is read or the session freed.
 const Prompted = struct {
-    ask: Peer.Ask = .{ .answeredFn = answered },
+    /// Its notice is `session/cancel`, which every agent has.
+    ask: Peer.Ask,
     session: *Session,
     ticket: Ticket,
     /// Where its end is told: the queue's once it is answered.
@@ -467,6 +468,21 @@ const Prompted = struct {
 
     fn of(node: *std.DoublyLinkedList.Node) *Prompted {
         return @alignCast(@fieldParentPtr("node", node));
+    }
+
+    /// Its item is the queue's by now, or freed.
+    fn destroy(p: *Prompted, gpa: Allocator) void {
+        gpa.free(p.ask.notice orelse "");
+        gpa.destroy(p);
+    }
+
+    /// The agent has all of it. One canceled before that is canceled again:
+    /// what told of it may have gone out first, and said nothing to the agent.
+    fn sent(a: *Peer.Ask, io: Io) ?[]const u8 {
+        const p: *Prompted = @alignCast(@fieldParentPtr("ask", a));
+        var guard = p.session.link.state.acquireUncancelable(io);
+        defer guard.deinit(io);
+        return if (p.is_canceled and !p.is_answered) a.notice else null;
     }
 
     /// On the task that reads, under the asks' lock.
@@ -515,8 +531,8 @@ const Prompted = struct {
 /// Sends a prompt, and returns once the agent took it: what comes of it is read
 /// with `next`, and its end with this ticket. Several may be under way, where
 /// the agent has a way with them. `NotOffered`: the agent does not take what is
-/// in it. `TimedOut`, `Canceled`: the agent may have had part of it, and is told
-/// that it is given up.
+/// in it. `TimedOut`, `Canceled`: the agent may have had part of it. The rest
+/// goes out before the next message then, and `session/cancel` right behind it.
 pub fn prompt(s: *Session, io: Io, content: []const types.Content, options: Prompt) CallError!Ticket {
     const l = s.link;
     const how = options.call;
@@ -556,6 +572,8 @@ fn begin(s: *Session, io: Io, how: Call) CallError!*Prompted {
     const l = s.link;
     const p = try l.gpa.create(Prompted);
     errdefer l.gpa.destroy(p);
+    const notice = l.peer.notification(l.gpa, v1.agent.cancel.name, v1.InSession{ .session_id = s.id }) catch |err| return Link.callError(err, how);
+    errdefer l.gpa.free(notice);
     const item = try Item.create(l.gpa, s.id, "", .settings);
     errdefer item.destroy(l.gpa);
     var guard = l.state.acquireUncancelable(io);
@@ -564,7 +582,12 @@ fn begin(s: *Session, io: Io, how: Call) CallError!*Prompted {
     if (state.ended != null) return error.Closed;
     if (s.inbox.is_behind) return Link.wrong(how, error.Closed, "the session was read too slowly and given up: open it again");
     if (s.inbox.is_closed) return Link.wrong(how, error.Closed, "the session is closed");
-    p.* = .{ .session = s, .ticket = @fromBackingInt(state.number()), .item = item };
+    p.* = .{
+        .ask = .{ .answeredFn = Prompted.answered, .sentFn = Prompted.sent, .notice = notice },
+        .session = s,
+        .ticket = @fromBackingInt(state.number()),
+        .item = item,
+    };
     s.prompts.append(&p.node);
     s.inbox.in_flight += 1;
     state.moves +%= 1;
@@ -588,7 +611,7 @@ fn takeBack(s: *Session, io: Io, p: *Prompted) bool {
         s.inbox.came.broadcast(io);
     }
     p.item.destroy(l.gpa);
-    l.gpa.destroy(p);
+    p.destroy(l.gpa);
     return false;
 }
 
@@ -612,7 +635,7 @@ fn reap(s: *Session, io: Io) void {
         const p = Prompted.of(n);
         // Whoever told it is done with it once this returns.
         _ = l.peer.asks.remove(io, &p.ask);
-        l.gpa.destroy(p);
+        p.destroy(l.gpa);
     }
 }
 
@@ -651,29 +674,37 @@ pub const Turn = struct {
     }
 };
 
-/// Stops the work under way: the agent is told, and every permission request
-/// that waits, or comes before the prompts under way are answered, is answered
-/// as canceled, told or not. The events go on until each prompt is settled, as
-/// `finished: cancelled` by an agent that does as the protocol says.
-/// `TimedOut`: the agent does not take what it is sent.
+/// Stops the work under way. Every permission request that waits, or comes
+/// before the prompts under way are answered, is answered as canceled, told or
+/// not: from the moment this is called `decide` is `Gone`. The agent is told,
+/// and again behind a prompt that was not sent whole by then. The events go on
+/// until each prompt is settled, as `finished: cancelled` by an agent that does
+/// as the protocol says. `TimedOut`: the agent does not take what it is sent.
 pub fn cancel(s: *Session, io: Io, how: Call) CallError!void {
-    s.markCanceled(io);
+    var asks = s.halt(io, .{ .in = &s.inbox }, .marked);
     const told = s.link.tell(io, v1.agent.cancel.name, v1.InSession{ .session_id = s.id }, how);
-    s.answerCanceled(io, .{ .in = &s.inbox });
+    s.link.answerAll(io, &asks);
     return told;
 }
 
 /// `cancel` for a session this one started, by its id, where the agent lets it
 /// be (`Subagent.canCancel`).
 pub fn cancelChild(s: *Session, io: Io, id: []const u8, how: Call) CallError!void {
+    var asks = s.halt(io, .{ .of = id }, .left);
     const told = s.link.tell(io, v1.agent.cancel.name, v1.InSession{ .session_id = id }, how);
-    s.answerCanceled(io, .{ .of = id });
+    s.link.answerAll(io, &asks);
     return told;
 }
 
-fn markCanceled(s: *Session, io: Io) void {
+/// Takes `which` of the asks out, for the caller to answer once the agent is
+/// told, and marks the prompts under way as canceled or leaves them: one step,
+/// so that no decision and no request comes between.
+fn halt(s: *Session, io: Io, which: Link.Which, prompts: enum { marked, left }) std.DoublyLinkedList {
+    var asks: std.DoublyLinkedList = .{};
     var guard = s.link.state.acquireUncancelable(io);
     defer guard.deinit(io);
+    s.link.withdraw(guard.value(), io, which, &asks);
+    if (prompts == .left) return asks;
     var node = s.prompts.first;
     while (node) |n| : (node = n.next) {
         const p = Prompted.of(n);
@@ -681,16 +712,7 @@ fn markCanceled(s: *Session, io: Io) void {
         p.is_canceled = true;
         s.inbox.canceling += 1;
     }
-}
-
-fn answerCanceled(s: *Session, io: Io, which: Link.Which) void {
-    var asks: std.DoublyLinkedList = .{};
-    {
-        var guard = s.link.state.acquireUncancelable(io);
-        defer guard.deinit(io);
-        s.link.withdraw(guard.value(), io, which, &asks);
-    }
-    s.link.answerAll(io, &asks);
+    return asks;
 }
 
 /// Answers a permission request, whenever the word comes: now or in an hour,
@@ -889,8 +911,8 @@ pub fn rename(s: *Session, io: Io, title: []const u8, how: Call) CallError!void 
 pub fn close(s: *Session, io: Io, how: Call) CallError!void {
     const l = s.link;
     if (!l.can.close) return Link.wrong(how, error.NotOffered, "the agent closes no sessions: `cancel` it, and free it here");
-    s.markCanceled(io);
-    s.answerCanceled(io, .{ .in = &s.inbox });
+    var asks = s.halt(io, .{ .in = &s.inbox }, .marked);
+    l.answerAll(io, &asks);
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
     _ = try l.call(io, arena.allocator(), v1.agent.close, .{ .session_id = s.id }, how);
