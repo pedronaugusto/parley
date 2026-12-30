@@ -397,6 +397,25 @@ test "nothing is written after an answer written straight to the stream and stop
     try testing.expectEqualStrings("{\"jsonrpc\"", cutting.taken.items);
 }
 
+/// Breaks at the first write.
+fn broken(_: *Io.Writer, _: []const []const u8, _: usize) Io.Writer.Error!usize {
+    return error.WriteFailed;
+}
+
+test "a refusal that cannot be written is told to whoever waits for it, and to whoever asks after it" {
+    const io = testing.io;
+    var out: Io.Writer = .{ .vtable = &.{ .drain = broken }, .buffer = &.{} };
+    var ear: Ear = .{};
+    defer ear.deinit();
+    var peer: Peer = .initLines(testing.allocator, .causeless(&out), .{});
+    defer peer.deinit(io);
+    // Nothing is written yet, so nothing is known to be broken.
+    try peer.flush(io);
+    try take(&peer, io, &ear, "not a message");
+    try expect.failure(error.Closed, peer.flush(io));
+    try expect.failure(error.Closed, peer.flush(io));
+}
+
 /// Keeps the arrays it is given.
 const Batches = struct {
     handler: Peer.Handler = .{ .requestFn = refuse, .notificationFn = ignore, .batchFn = batch },

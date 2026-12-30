@@ -136,6 +136,8 @@ requests: aegis.BlockingGuarded(Requests) = .init(.{}),
 refusals: aegis.BlockingGuarded(Refusals) = .init(.{}),
 refusing: Io.Group = .init,
 room: aegis.Condition = .init(),
+/// Private: set where a write said that what is written to broke.
+broke: aegis.Signal(void) = .{},
 
 const Taking = enum { open, ended };
 
@@ -147,7 +149,11 @@ const Requests = struct {
 const Refusals = struct {
     /// Of `Incoming`, by their `node`.
     list: std.DoublyLinkedList = .{},
+    /// How many are not written yet, the one being written among them.
     count: u32 = 0,
+    /// Whether one of them, freed already, was stopped partway: the next to
+    /// take the turn writes the rest.
+    partway: bool = false,
     /// Whether a task writes them.
     written: bool = false,
 };
@@ -203,7 +209,11 @@ pub fn run(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!v
     p.asks.close(io);
     if (handler.endedFn) |ended| ended(handler, io);
     try read;
-    return p.flush(io);
+    p.flush(io) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        // Nobody is left to refuse: what broke ends whoever writes to it.
+        error.Closed => {},
+    };
 }
 
 fn readAll(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!void {
@@ -482,7 +492,7 @@ pub const Incoming = struct {
         };
         defer q.settled(io);
         defer p.writing.give(io);
-        return p.writing.write(p.gpa, out.written(), "");
+        p.writing.write(p.gpa, out.written(), "") catch |err| return failed(p.gone(io, err));
     }
 
     /// Answers with the message `what.write(w, id)` writes, whole, straight to
@@ -498,7 +508,7 @@ pub const Incoming = struct {
         };
         defer q.settled(io);
         defer p.writing.give(io);
-        return p.writing.stream(p.gpa, what, q.id);
+        p.writing.stream(p.gpa, what, q.id) catch |err| return failed(p.gone(io, err));
     }
 
     /// Answers with a failure; `data` is JSON. It goes out by itself, so it
@@ -639,14 +649,12 @@ fn writeRefusals(p: *Peer, io: Io) Io.Cancelable!void {
         var held = p.refusals.acquireUncancelable(io);
         defer held.deinit(io);
         const refusals = held.value();
-        if (wrote) |_| {
-            if (refusals.count != 0) continue;
-            refusals.written = false;
-            return;
-        } else |err| {
-            refusals.written = false;
-            return err;
-        }
+        // Where the other side is gone they are dropped, which is all of them.
+        const stopped = if (wrote) |_| false else |err| err == error.Canceled;
+        if (refusals.count != 0 and !stopped) continue;
+        refusals.written = false;
+        if (stopped) return error.Canceled;
+        return;
     }
 }
 
@@ -657,42 +665,68 @@ fn writeLeft(p: *Peer, io: Io) Io.Cancelable!void {
         defer held.deinit(io);
         if (held.value().count == 0 or held.value().written) return;
     }
-    return p.writeQueued(io);
-}
-
-/// Returns once every refusal made before is written, or cannot be: what a
-/// program does before it closes what it writes to.
-pub fn flush(p: *Peer, io: Io) Io.Cancelable!void {
-    {
-        var held = p.refusals.acquireUncancelable(io);
-        defer held.deinit(io);
-        if (held.value().count == 0 and !held.value().written) return;
-    }
-    return p.writeQueued(io);
-}
-
-/// The refusals there are now, written, or dropped where nothing can be: the
-/// other side reads no more, and the reader sees its end.
-fn writeQueued(p: *Peer, io: Io) Io.Cancelable!void {
-    p.takeTurn(io) catch |err| switch (err) {
+    p.writeQueued(io) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
-        error.Closed => return p.dropRefusals(io),
+        // The other side is gone, and the reader sees its end.
+        error.Closed => {},
+    };
+}
+
+/// Returns once every refusal made before is written: what a program does
+/// before it closes what it writes to, or before it says that a message it
+/// took is taken. `Closed`: what is written to broke, now or before, or nothing
+/// is sent any more; what was not written is not going to be.
+pub fn flush(p: *Peer, io: Io) error{ Closed, Canceled }!void {
+    if (p.refusalsLeft(io)) try p.writeQueued(io);
+    if (p.broke.get() != null) return error.Closed;
+}
+
+fn refusalsLeft(p: *Peer, io: Io) bool {
+    var held = p.refusals.acquireUncancelable(io);
+    defer held.deinit(io);
+    return held.value().count != 0;
+}
+
+/// The refusals there are now, written. `Closed`: dropped, as nothing can be.
+fn writeQueued(p: *Peer, io: Io) error{ Closed, Canceled }!void {
+    p.takeTurn(io) catch |err| {
+        if (err == error.Closed) p.dropRefusals(io);
+        return err;
     };
     p.writing.give(io);
 }
 
+/// The next refusal, the caller's to write or drop; counted until
+/// `refused`.
 fn nextRefusal(p: *Peer, io: Io) ?*Incoming {
     var held = p.refusals.acquireUncancelable(io);
     defer held.deinit(io);
+    return Incoming.of(held.value().list.popFirst() orelse return null);
+}
+
+/// `q` is written, or is not going to be: it is freed.
+fn refused(p: *Peer, io: Io, q: *Incoming) void {
+    q.free();
+    var held = p.refusals.acquireUncancelable(io);
+    defer held.deinit(io);
+    held.value().count -= 1;
+    p.room.broadcast(io);
+}
+
+/// The one stopped partway is whole, or is not going to be.
+fn endPartway(p: *Peer, io: Io) void {
+    var held = p.refusals.acquireUncancelable(io);
+    defer held.deinit(io);
     const refusals = held.value();
-    const node = refusals.list.popFirst() orelse return null;
+    if (!refusals.partway) return;
+    refusals.partway = false;
     refusals.count -= 1;
     p.room.broadcast(io);
-    return Incoming.of(node);
 }
 
 fn dropRefusals(p: *Peer, io: Io) void {
-    while (p.nextRefusal(io)) |q| q.free();
+    p.endPartway(io);
+    while (p.nextRefusal(io)) |q| p.refused(io, q);
 }
 
 /// The refusals, each whole; the task that has the turn.
@@ -701,16 +735,19 @@ fn putRefusals(p: *Peer, io: Io) Out.Error!void {
         var buffer: [refusal_bytes]u8 = undefined;
         const text = if (q.text.len != 0) q.text else p.refusalText(&buffer, q);
         p.writing.write(p.gpa, text, "") catch |err| {
-            if (err == error.Canceled and p.writing.whole()) {
-                // Nothing of it is out: it is still to be written.
-                var held = p.refusals.acquireUncancelable(io);
-                defer held.deinit(io);
-                held.value().list.prepend(&q.node);
-                held.value().count += 1;
-            } else q.free();
+            if (err == error.WriteFailed) {
+                p.refused(io, q);
+                return err;
+            }
+            // Still counted: all of it is to be written, or the rest.
+            const whole = p.writing.whole();
+            if (!whole) q.free();
+            var held = p.refusals.acquireUncancelable(io);
+            defer held.deinit(io);
+            if (whole) held.value().list.prepend(&q.node) else held.value().partway = true;
             return err;
         };
-        q.free();
+        p.refused(io, q);
     }
 }
 
@@ -733,18 +770,27 @@ fn refusalText(p: *const Peer, buffer: []u8, q: *const Incoming) []const u8 {
 
 /// Waits for the turn to write, with the stream between two messages and
 /// nothing refused before still to be written. `p.writing.give` gives it back.
+/// `Closed`: nothing is sent any more, or what is written to broke.
 fn takeTurn(p: *Peer, io: Io) error{ Closed, Canceled }!void {
     try p.writing.take(io);
     errdefer p.writing.give(io);
-    p.writing.finish(p.gpa) catch |err| return gone(err);
-    p.putRefusals(io) catch |err| return gone(err);
+    if (p.broke.get() != null) return error.Closed;
+    p.writing.finish(p.gpa) catch |err| return p.gone(io, err);
+    p.endPartway(io);
+    p.putRefusals(io) catch |err| return p.gone(io, err);
 }
 
-fn gone(err: Out.Error) error{ Closed, Canceled } {
-    return switch (err) {
-        error.WriteFailed => error.Closed,
-        error.Canceled => error.Canceled,
-    };
+/// What a failed write is to whoever sends. The turn is still held, so
+/// `flush`, which waits for it, finds what broke said.
+fn gone(p: *Peer, io: Io, err: Out.Error) error{ Closed, Canceled } {
+    switch (err) {
+        error.WriteFailed => {
+            // One that broke before said so then.
+            _ = p.broke.set(io, {});
+            return error.Closed;
+        },
+        error.Canceled => return error.Canceled,
+    }
 }
 
 /// Writes `message`, whole. One its task is canceled in is finished by the
@@ -752,7 +798,7 @@ fn gone(err: Out.Error) error{ Closed, Canceled } {
 fn write(p: *Peer, io: Io, message: []const u8, after: []const u8) error{ Closed, Canceled }!void {
     try p.takeTurn(io);
     defer p.writing.give(io);
-    p.writing.write(p.gpa, message, after) catch |err| return gone(err);
+    p.writing.write(p.gpa, message, after) catch |err| return p.gone(io, err);
 }
 
 /// A whole message as it is. On a stream of lines it holds no line break.
@@ -792,7 +838,7 @@ pub fn keepAlive(p: *Peer, io: Io) SendError!void {
     if (!p.writing.keepsAlive()) return;
     try p.takeTurn(io);
     defer p.writing.give(io);
-    p.writing.keepAlive() catch |err| return gone(err);
+    p.writing.keepAlive() catch |err| return p.gone(io, err);
 }
 
 /// Begins no message any more: what is sent from now on is `Closed`, while

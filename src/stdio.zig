@@ -114,7 +114,11 @@ pub const Connection = struct {
     pub fn finish(c: *Connection, io: Io) ServeError!void {
         c.close(io);
         try c.group.await(io);
-        return c.peer.flush(io);
+        c.peer.flush(io) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            // The client is gone: nobody is left to refuse.
+            error.Closed => {},
+        };
     }
 
     /// Takes no message more, and ends what would never end: the streams, and
@@ -140,9 +144,15 @@ pub const Connection = struct {
     /// answered on `out` (a request), or taken (a notification, an answer).
     /// `bytes`, on the connection's allocator, is the connection's from
     /// here, whatever is returned. Messages are taken one at a time, in
-    /// the order the calls come.
+    /// the order the calls come. Once it returns, what was refused of the
+    /// message is written. `WriteFailed`: what `out` writes to broke, by this
+    /// message or before it, and nothing is answered there any more.
     pub fn take(c: *Connection, io: Io, bytes: []u8) TakeError!void {
-        return c.peer.take(io, bytes, &c.handler);
+        try c.peer.take(io, bytes, &c.handler);
+        c.peer.flush(io) catch |err| return switch (err) {
+            error.Canceled => error.Canceled,
+            error.Closed => error.WriteFailed,
+        };
     }
 
     /// Keeps a quiet stream open, where `out` has a way to.

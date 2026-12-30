@@ -2100,6 +2100,27 @@ test "HTTP+SSE: a POST whose answer's write to the stream is canceled returns Ca
     try expect.equal(@as(usize, 1), fio.fired().len);
 }
 
+test "HTTP+SSE: a POST is not told it is accepted once its session's stream is broken, by what refuses it or before it" {
+    const io = testing.io;
+    const fio = try shakedown.FaultIo.init(testing.allocator, io, .{});
+    defer fio.deinit();
+    var h: Harness = undefined;
+    // Nothing else is written to the stream, whose client stays.
+    try h.startWith(io, .{ .io = fio.io(), .sse_keep_alive = .fromSeconds(60) });
+    defer h.stop(io);
+    var c: SseClient = undefined;
+    try c.open(&h, io);
+    defer c.close(io);
+    try expect.equal(std.http.Status.accepted, try c.post(io, "{not json"));
+    try expectContains(try c.next(), "\"code\":-32700");
+    // The next write is the refusal's, on the stream.
+    try fio.setPlan(&.{.{ .at = .{ .nth = .{ .call = .net_write, .n = 1 } }, .fault = .{ .fail = error.ConnectionResetByPeer } }});
+    try expect.equal(std.http.Status.not_found, try c.post(io, "{not json"));
+    try expect.equal(@as(usize, 1), fio.fired().len);
+    // Nothing of this one is refused, and nobody would hear its answer.
+    try expect.equal(std.http.Status.not_found, try c.post(io, initialize_2024));
+}
+
 /// Admits everyone to the endpoint, and no one's message.
 const NoMessages = struct {
     access: http.Access = .{ .admitFn = admit },

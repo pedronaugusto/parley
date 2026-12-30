@@ -191,7 +191,9 @@ open, is not idle.
 clients that speak only it: `parley.http.SseEndpoint`, mounted at a path of
 its own beside the endpoint. A GET opens a session and its event stream, whose
 first event, `endpoint`, names where to POST (`?sessionId=`); each POST is
-answered 202 at once, and what answers it goes out on the stream. A session is
+answered 202, and what answers it goes out on the stream. 202 promises that
+the message was taken and that what was refused of it is written on the stream;
+where that stream is broken the POST is 404. A session is
 stdio's `Connection` with events for lines and POSTs for input, so it is
 served, canceled (`notifications/cancelled`) and bounded as stdio's is, and it
 ends with its stream. The host, origin and access checks are the endpoint's.

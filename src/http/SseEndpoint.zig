@@ -250,7 +250,10 @@ fn announce(io: Io, request: *Request, response: *Response, session: *Session) a
 const no_session = "Session not found: open a stream again";
 
 /// POST: a message for the session it names, which `pass`'s principal opened,
-/// answered on its stream.
+/// answered on its stream. 202 promises that the session took the message, on
+/// a stream not known to be broken, and that what it refused of it is written
+/// there; an answer still to come is not promised. On a broken stream it is
+/// 404.
 fn post(e: *SseEndpoint, io: Io, arena: Allocator, request: *Request, response: *Response, pass: *guard.Pass) anyerror!void {
     const id = sessionOf(request.query) orelse
         return refuse(io, response, .bad_request, null, .invalid_request, "A POST names its session: the endpoint event's sessionId");

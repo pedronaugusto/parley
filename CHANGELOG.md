@@ -59,6 +59,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `std.log.warn` says why where a client could not tell its server that a request is given up (`http.Transport`) or that a resource is watched no more: once for a client, and again only after the server has taken something it was sent. The call's own result is as before.
 - Pins aegis 0.7.0, almanac 0.3.0, conduit 0.14.0, strand 0.19.0 and strand-schema 0.3.0.
+- `http.SseEndpoint` answers a POST with 404 once its session's stream is known to be broken, whatever the POST carries; it was so only for a message whose own refusal could not be written. 202 says the session took the message, and that what it refused of it is written on the stream.
 - A server over stdio or HTTP+SSE goes on reading while a refusal it made waits for a client that does not read: refusals go out on a task of their own, in the order they were made, each before any answer written after it.
 - `stdio.Channel` answers a request of the server's that is longer than the client reads, or that is no valid request, with a refusal under its id; it was passed over, and the server waited. One the server cancels before it is answered is not answered.
 
