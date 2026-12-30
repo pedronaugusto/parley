@@ -547,6 +547,46 @@ test "a tools/list that runs out of memory anywhere leaves the client whole" {
     }
 }
 
+/// A schema that does not compile, and says where.
+const refused_schema = "{\"type\":\"object\",\"properties\":{\"count\":{\"type\":12}}}";
+
+test "a refused output schema there is no memory to tell of leaves the caller's diagnostics as they were" {
+    const io = testing.io;
+    var canned: Canned = .{ .result = "{\"tools\":[{\"name\":\"count\",\"outputSchema\":" ++ refused_schema ++ "}]}" };
+    var client: Client = .init(testing.allocator, &canned.transport, .{ .info = .{ .name = "c", .version = "1" }, .validator = &validation.json_schema });
+    defer client.deinit();
+    client.era = .modern;
+    var listing: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer listing.deinit();
+    _ = try client.list(io, listing.allocator(), "tools/list", null, .{});
+    canned.result = "{\"content\":[]}";
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var failing: testing.FailingAllocator = .init(arena.allocator(), .{ .fail_index = index, .resize_fail_index = 0 });
+        var why: Client.Diagnostics = .{ .schema = .{ .message = "said before", .schema_location = "/before" } };
+        const called = client.callTool(io, failing.allocator(), "count", .{}, .{ .diagnostics = &why });
+        const schema = why.schema.?;
+        if (!failing.has_induced_failure) {
+            try expect.failure(error.OutputSchemaRefused, called);
+            try testing.expect(std.mem.endsWith(u8, schema.schema_location, "/properties/count/type"));
+            break;
+        }
+        try expect.failure(error.OutOfMemory, called);
+        try testing.expectEqualStrings("said before", schema.message);
+        try testing.expectEqualStrings("/before", schema.schema_location);
+    }
+}
+
+test "a schema refused with no memory to say where leaves the caller's failure as it was" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    var why: parley.Validator.Failure = .{ .message = "said before", .schema_location = "/before" };
+    try expect.failure(error.OutOfMemory, validation.json_schema.compile(testing.allocator, testing.io, refused_schema, .refuse, failing.allocator(), &why));
+    try testing.expectEqualStrings("said before", why.message);
+    try testing.expectEqualStrings("/before", why.schema_location);
+}
+
 /// Sends `message` as `client`'s request `id` over `channel`, answered
 /// within `timeout`.
 fn exchangeOver(channel: *stdio.Channel, client: *Client, io: Io, arena: std.mem.Allocator, id: i64, message: []const u8, timeout: Io.Duration) Client.RequestError![]const u8 {

@@ -1326,11 +1326,12 @@ const TaskStatus = enum {
 
 /// Records a failure (copied onto `arena`) for the caller and fails.
 fn failed(arena: Allocator, diagnostics: ?*Diagnostics, code: wire.Code, message: []const u8, data: ?[]const u8) CallError {
-    if (diagnostics) |d| d.failure = .{
-        .code = code,
-        .message = arena.dupe(u8, message) catch return error.OutOfMemory,
-        .data = if (data) |x| arena.dupe(u8, x) catch return error.OutOfMemory else null,
-    };
+    if (diagnostics) |d| {
+        // Copied before `d` is written: without memory it stays as it was.
+        const said = arena.dupe(u8, message) catch return error.OutOfMemory;
+        const held = if (data) |x| arena.dupe(u8, x) catch return error.OutOfMemory else null;
+        d.failure = .{ .code = code, .message = said, .data = held };
+    }
     return error.Failed;
 }
 
@@ -1719,10 +1720,13 @@ fn outputSchema(c: *Client, io: Io, arena: Allocator, name: []const u8, diagnost
     switch (output.*) {
         .compiled => |*compiled| return compiled.retain(),
         .refused => |f| {
-            if (diagnostics) |d| d.schema = .{
-                .message = try arena.dupe(u8, f.message),
-                .schema_location = try arena.dupe(u8, f.schema_location),
-            };
+            if (diagnostics) |d| {
+                // Copied before `d` is written: without memory it stays as it
+                // was.
+                const message = try arena.dupe(u8, f.message);
+                const location = try arena.dupe(u8, f.schema_location);
+                d.schema = .{ .message = message, .schema_location = location };
+            }
             return error.OutputSchemaRefused;
         },
     }

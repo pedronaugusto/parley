@@ -768,6 +768,39 @@ test "a call without memory for its answer, for input or for its task fails as t
     }
 }
 
+/// Answers a call with a task, which failed.
+fn failsAsTask(_: *Scripted, _: std.mem.Allocator, exchange: *const Client.Exchange) std.mem.Allocator.Error!?[]const u8 {
+    if (std.mem.eql(u8, exchange.method, "tools/call")) return "{\"resultType\":\"task\",\"taskId\":\"t\",\"pollIntervalMs\":1}";
+    if (std.mem.eql(u8, exchange.method, "tasks/get")) return "{\"status\":\"failed\",\"error\":{\"code\":-32000,\"message\":\"it broke\",\"data\":{\"at\":3}}}";
+    return "{}";
+}
+
+test "a task's failure there is no memory to record leaves the caller's diagnostics as they were" {
+    const io = testing.io;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var failing: testing.FailingAllocator = .init(arena.allocator(), .{ .fail_index = index, .resize_fail_index = 0 });
+        var s: Scripted = .{ .answer = failsAsTask };
+        var client = scripted(&s, optionsFor(.modern));
+        defer client.deinit();
+        var why: Client.Diagnostics = .{ .failure = .{ .code = .invalid_request, .message = "said before", .data = "{}" } };
+        const called = client.callTool(io, failing.allocator(), "becomes", .{}, .{ .diagnostics = &why });
+        const failure = why.failure.?;
+        if (!failing.has_induced_failure) {
+            try expect.failure(error.Failed, called);
+            try testing.expectEqualStrings("it broke", failure.message);
+            try testing.expectEqualStrings("{\"at\":3}", failure.data.?);
+            break;
+        }
+        try expect.failure(error.OutOfMemory, called);
+        try expect.equal(parley.wire.Code.invalid_request, failure.code);
+        try testing.expectEqualStrings("said before", failure.message);
+        try testing.expectEqualStrings("{}", failure.data.?);
+    }
+}
+
 /// Text of `n` line breaks, escaped, which takes memory to read.
 fn escapes(arena: std.mem.Allocator, n: usize) std.mem.Allocator.Error![]const u8 {
     const text = try arena.alloc(u8, 2 * n);

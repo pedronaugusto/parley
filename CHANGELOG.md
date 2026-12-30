@@ -61,6 +61,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A server with no memory to read which revision a request on stdio is of, or the name or the argument an HTTP header repeats, ends it with `error.OutOfMemory`.
 - A task whose next round finds no memory to start is told as `failed` to the clients that watch it, as every other end of a task is.
 - A form that `Client.Handlers.elicit` accepts with no content is answered with the form's defaults.
+- A call that ends with `error.OutOfMemory` as it records why it failed leaves the caller's `Client.Diagnostics` as they were, and `parley.validation` the `Validator.Failure` it was given.
 
 ## [0.12.0] - 2026-12-28
 

@@ -36,7 +36,12 @@ fn compile(_: ?*anyopaque, gpa: Allocator, io: Io, schema: []const u8, patterns:
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
         else => |e| {
-            if (failure) |f| f.* = .{ .message = @errorName(e), .schema_location = try arena.dupe(u8, d.location()) };
+            if (failure) |f| {
+                // Copied before `f` is written: without memory it stays as it
+                // was.
+                const location = try arena.dupe(u8, d.location());
+                f.* = .{ .message = @errorName(e), .schema_location = location };
+            }
             return error.Refused;
         },
     };
