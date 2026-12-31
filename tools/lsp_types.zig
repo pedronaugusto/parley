@@ -173,7 +173,10 @@ fn generate(arena: Allocator, model: Model) ![]const u8 {
     const source = try arena.dupeSentinel(u8, g.out.written(), 0);
     const tree = try std.zig.Ast.parse(arena, source, .{});
     if (tree.errors.len != 0) {
-        std.log.err("what the generator wrote is not Zig, at byte {d}", .{tree.tokenStart(tree.errors[0].token)});
+        const at = tree.tokenLocation(0, tree.errors[0].token);
+        var said: Writer.Allocating = .init(arena);
+        try tree.renderError(tree.errors[0], &said.writer);
+        std.log.err("what the generator wrote is not Zig: {s}, in: {s}", .{ said.written(), source[at.line_start..at.line_end] });
         return error.NotZig;
     }
     return tree.renderAlloc(arena);
@@ -308,7 +311,7 @@ const Generator = struct {
     fn structure(g: *Generator, name: []const u8, doc: ?[]const u8, declared: []const Declared) Error!void {
         const w = &g.out.writer;
         try g.documentation(doc);
-        try w.print("pub const {s} = struct {{", .{name});
+        try w.print("pub const {s} = struct {{\n", .{name});
         var options: Writer.Allocating = .init(g.arena);
         for (declared) |d| {
             const field = try snake(g.arena, d.property.name);
@@ -517,7 +520,7 @@ const Generator = struct {
     fn choice(g: *Generator, name: []const u8, doc: ?[]const u8, items: []const Type) Error!void {
         const w = &g.out.writer;
         try g.documentation(doc);
-        try w.print("pub const {s} = union(enum) {{", .{name});
+        try w.print("pub const {s} = union(enum) {{\n", .{name});
         for (items) |item| {
             const arm = try g.armOf(item);
             const inner = try g.arena.print("{s}{s}", .{ name, try pascal(g.arena, try camel(g.arena, arm)) });
@@ -561,7 +564,7 @@ const Generator = struct {
         try g.documentation(e.documentation);
         if (std.mem.eql(u8, e.type.name, "integer")) {
             // The codes of refusals: no type has one as a member.
-            try w.print("pub const {s} = struct {{", .{e.name});
+            try w.print("pub const {s} = struct {{\n", .{e.name});
             for (e.values) |v| {
                 try g.documentation(v.documentation);
                 try w.print("pub const {f}: Code = @fromBackingInt({d});\n", .{ std.zig.fmtId(try snake(g.arena, v.name)), v.value.number });
@@ -569,7 +572,7 @@ const Generator = struct {
             return w.writeAll("};\n\n");
         }
         if (std.mem.eql(u8, e.type.name, "uinteger")) {
-            try w.print("pub const {s} = enum(u32) {{", .{e.name});
+            try w.print("pub const {s} = enum(u32) {{\n", .{e.name});
             for (e.values) |v| {
                 try g.documentation(v.documentation);
                 try w.print("{f} = {d},\n", .{ std.zig.fmtId(try snake(g.arena, v.name)), v.value.number });
@@ -584,7 +587,7 @@ const Generator = struct {
                 \\
             , .{e.name});
         }
-        try w.print("pub const {s} = union(enum) {{", .{e.name});
+        try w.print("pub const {s} = union(enum) {{\n", .{e.name});
         var words: Writer.Allocating = .init(g.arena);
         for (e.values, 0..) |v, i| {
             const text = v.value.text;
