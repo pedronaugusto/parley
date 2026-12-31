@@ -1,6 +1,6 @@
 //! One end of a JSON-RPC 2.0 conversation in which both sides ask and both
-//! answer, many at once: a line a message (`run`), or any other framing
-//! (`take`).
+//! answer, many at once: a line a message or each after its length (`run`,
+//! `Options.framing`), or any other framing (`take`).
 //!
 //! - What the other side sends is handed on one message at a time, in the
 //!   order it came, to a `Handler`. An answer reaches the request it is of
@@ -22,6 +22,7 @@ const aegis = @import("aegis");
 const strand = @import("strand");
 const Writing = @import("peer/Writing.zig");
 const Lines = @import("peer/Lines.zig");
+const Headers = @import("peer/Headers.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -36,6 +37,8 @@ pub const Line = @import("peer/Lines.zig").Line;
 pub const limitsFor = @import("peer/Lines.zig").limitsFor;
 
 pub const Options = struct {
+    /// How `run` finds the messages in a stream, and `initStream` writes them.
+    framing: Framing = .lines,
     /// The longest message read.
     message: aegis.units.Bytes(u32) = .literal("16MiB"),
     /// The other side's requests in flight at once; one past it is refused
@@ -43,6 +46,10 @@ pub const Options = struct {
     max_in_flight: u32 = 64,
     /// The `jsonrpc` member: what is read, and what is written.
     version: Version = .{},
+    /// A message with text that is not Unicode, half a surrogate pair or a
+    /// byte that is not UTF-8: refused, or read (`strand.jsonrpc.DecodeOptions`,
+    /// which says what then becomes of it).
+    invalid_unicode: strand.core.InvalidUnicode = .refuse,
     /// How a request is given up; null where the protocol has no way.
     cancel: ?Cancel = null,
     /// What becomes of a line that is no message and names no id of a request.
@@ -54,15 +61,26 @@ pub const Options = struct {
     last_writes: Io.Duration = .fromSeconds(30),
 };
 
+/// What `Options.framing` holds.
+pub const Framing = enum {
+    /// A message is a line.
+    lines,
+    /// A message comes after header lines, one of which gives its length
+    /// (`Content-Length`), and an empty line.
+    headers,
+};
+
 /// What `Options.version` holds.
 pub const Version = struct {
     read: @FieldType(jsonrpc.DecodeOptions, "version") = .required,
     write: @FieldType(jsonrpc.WriteOptions, "version") = .write,
 };
 
-/// A notification whose params name the request as `requestId`.
+/// A notification whose params name the request.
 pub const Cancel = struct {
     method: []const u8,
+    /// The member of its params that is the request's id.
+    member: []const u8 = "requestId",
     /// Whether a request that is canceled is still answered, or never.
     answered: bool,
 };
@@ -123,7 +141,9 @@ pub const Handler = struct {
     pub const Error = error{ WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable, Ended };
 };
 
-pub const RunError = error{ ReadFailed, WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable };
+/// `Unframed`, under `Framing.headers` alone: the stream does not say where the
+/// next message begins, or ended inside one.
+pub const RunError = error{ ReadFailed, WriteFailed, Canceled, OutOfMemory, ConcurrencyUnavailable, Unframed };
 /// `Ended`: nothing is taken any more (`stopTaking`, the end of `run`, or the
 /// handler said so).
 pub const TakeError = Handler.Error || error{ReadFailed};
@@ -207,9 +227,12 @@ pub fn init(gpa: Allocator, out: *Out, options: Options) Peer {
     return .{ .gpa = gpa, .options = options, .writing = .{ .to = .{ .out = out } } };
 }
 
-/// `init` for messages that go out a line each on `end`.
-pub fn initLines(gpa: Allocator, end: aegis.io.WriteEnd, options: Options) Peer {
-    return .{ .gpa = gpa, .options = options, .writing = .{ .to = .{ .lines = .{ .end = end } } } };
+/// `init` for messages that go out on `end`, framed as `options` say.
+pub fn initStream(gpa: Allocator, end: aegis.io.WriteEnd, options: Options) Peer {
+    return .{ .gpa = gpa, .options = options, .writing = .{ .to = switch (options.framing) {
+        .lines => .{ .lines = .{ .end = end } },
+        .headers => .{ .headers = .{ .end = end } },
+    } } };
 }
 
 /// Every task that reads, asks or sends has ended first, and every request
@@ -224,7 +247,7 @@ pub fn deinit(p: *Peer, io: Io) void {
 
 // Reading.
 
-/// Reads messages, a line each, until `in` ends or `stopTaking`. However it
+/// Reads messages, framed as the options say, until `in` ends or `stopTaking`. However it
 /// ends, what was read is handed on first; then every ask still waiting is
 /// told `.closed`, none can be added, and `handler` hears the end, before that
 /// (`Handler.endingFn`) and after it (`Handler.endedFn`). What the
@@ -307,8 +330,11 @@ fn writeLast(p: *Peer, io: Io, answering: *Io.Group) Io.Cancelable!void {
 }
 
 fn readAll(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!void {
-    var lines: Lines = .{ .gpa = p.gpa, .in = in, .longest = p.options.message };
-    while (true) p.readOne(io, &lines, handler) catch |err| switch (err) {
+    var messages: Messages = switch (p.options.framing) {
+        .lines => .{ .lines = .{ .gpa = p.gpa, .in = in, .longest = p.options.message } },
+        .headers => .{ .headers = .{ .gpa = p.gpa, .in = in, .longest = p.options.message } },
+    };
+    while (true) p.readOne(io, &messages, handler) catch |err| switch (err) {
         error.Ended => return,
         error.OutOfMemory => {
             const lost = handler.lostFn orelse return error.OutOfMemory;
@@ -321,10 +347,22 @@ fn readAll(p: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Handler) RunError!v
     };
 }
 
+/// A stream's messages, each framing's own way.
+const Messages = union(Framing) {
+    lines: Lines,
+    headers: Headers,
+
+    fn next(m: *Messages) Headers.Error!?Lines.Read {
+        return switch (m.*) {
+            inline else => |*framed| framed.next(),
+        };
+    }
+};
+
 /// `Ended`: the stream did, or `stopTaking` came.
-fn readOne(p: *Peer, io: Io, lines: *Lines, handler: *Handler) TakeError!void {
+fn readOne(p: *Peer, io: Io, messages: *Messages, handler: *Handler) (TakeError || error{Unframed})!void {
     try p.writeLeft(io);
-    const next = lines.next() catch |err| {
+    const next = messages.next() catch |err| {
         // Any request may be the one it answered.
         if (err == error.OutOfMemory) p.asks.settleAll(io, .out_of_memory);
         return err;
@@ -379,6 +417,7 @@ fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void 
     const message = jsonrpc.decode(arena.allocator(), line.text, .{
         .limits = limitsFor(p.options.message),
         .version = p.options.version.read,
+        .invalid_unicode = p.options.invalid_unicode,
         .diagnostics = &fault,
     }) catch |err| return p.notRead(io, arena, line, handler, err, fault);
     if (message == .request) {
@@ -400,7 +439,7 @@ fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void 
         .request => aegis.assert.never("a request was handed on above"),
         .notification => |n| {
             if (p.options.cancel) |c| if (std.mem.eql(u8, n.method, c.method)) {
-                if (try p.namedBy(arena.allocator(), n.params)) |id| p.cancel(io, id);
+                if (try p.namedBy(arena.allocator(), c.member, n.params)) |id| p.cancel(io, id);
             };
             return handler.notificationFn(handler, io, arena.allocator(), n);
         },
@@ -454,7 +493,7 @@ fn answersTo(p: *const Peer, arena: Allocator, text: []const u8) Allocator.Error
     const limits = limitsFor(p.options.message);
     var members: strand.json.Members = undefined;
     // What is past a limit still says which request it answers.
-    members.init(text, .{ .limits = limits, .raw = .syntax, .gpa = arena });
+    members.init(text, .{ .limits = limits, .raw = .syntax, .invalid_unicode = p.options.invalid_unicode, .gpa = arena });
     var id: ?jsonrpc.Id = null;
     while (members.next() catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -539,17 +578,21 @@ fn copyId(arena: Allocator, id: jsonrpc.Id) Allocator.Error!jsonrpc.Id {
 }
 
 /// The request the params of a cancel name; null where they name none.
-fn namedBy(p: *const Peer, arena: Allocator, params: ?[]const u8) Allocator.Error!?jsonrpc.Id {
-    const Named = struct { requestId: strand.json.Raw };
+fn namedBy(p: *const Peer, arena: Allocator, name: []const u8, params: ?[]const u8) Allocator.Error!?jsonrpc.Id {
     const limits = limitsFor(p.options.message);
-    const named = strand.json.parseLeaky(Named, arena, params orelse return null, .{ .ignore_unknown_fields = true, .limits = limits }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
-    };
-    return jsonrpc.idFrom(arena, named.requestId.bytes, limits) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.Invalid => null,
-    };
+    var members: strand.json.Members = undefined;
+    members.init(params orelse return null, .{ .limits = limits, .invalid_unicode = p.options.invalid_unicode });
+    var id: ?jsonrpc.Id = null;
+    while (members.next() catch return null) |member| {
+        if (!member.is(name)) continue;
+        // Named twice, neither is the one.
+        if (id != null) return null;
+        id = jsonrpc.idFrom(arena, member.value, limits) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid => return null,
+        };
+    }
+    return id;
 }
 
 /// Marks the request `id` as canceled, as the other side's notice does: for
@@ -1261,7 +1304,9 @@ fn cancelNotice(p: *const Peer, buffer: *[notice_bytes]u8, id: jsonrpc.Id) []con
     const c = p.options.cancel orelse return "";
     var named: [notice_bytes]u8 = undefined;
     var params: Writer = .fixed(&named);
-    params.writeAll("{\"requestId\":") catch return "";
+    params.writeByte('{') catch return "";
+    strand.json.writeString(&params, c.member, .refuse) catch return "";
+    params.writeByte(':') catch return "";
     id.write(&params) catch return "";
     params.writeByte('}') catch return "";
     var w: Writer = .fixed(buffer);

@@ -504,7 +504,7 @@ const Side = struct {
 /// own. Meanwhile any task may ask and wait: `peer.ask`.
 fn talk(io: Io, gpa: std.mem.Allocator, in: *Io.Reader, out: *Io.Writer) !bool {
     var side: Side = .{};
-    var peer: parley.Peer = .initLines(gpa, .causeless(out), .{});
+    var peer: parley.Peer = .initStream(gpa, .causeless(out), .{});
     defer peer.deinit(io);
     try peer.begin(io, &side.status, "status", .{ .verbose = false });
     try peer.run(io, .causeless(in), &side.handler);

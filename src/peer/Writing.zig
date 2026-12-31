@@ -21,6 +21,11 @@ pub const Out = struct {
     /// The message written to `beginFn`'s end is whole: framed, and
     /// flushed.
     endFn: *const fn (o: *Out) Error!void,
+    /// Writes into `buffer` what goes before a message of `length` bytes, and
+    /// gives it back; null where nothing does. Where there is one, a message
+    /// written straight to the stream (`Incoming.answerWith`) is written twice,
+    /// the first time to count it.
+    headFn: ?*const fn (o: *Out, length: u64, buffer: *[longest_head]u8) []const u8 = null,
     /// Keeps a quiet stream open (a comment, on HTTP+SSE); null where
     /// nothing needs it.
     keepAliveFn: ?*const fn (o: *Out) Error!void = null,
@@ -32,6 +37,9 @@ pub const Out = struct {
 
     /// `Canceled`: the writing task was. `WriteFailed`: the stream broke.
     pub const Error = error{ WriteFailed, Canceled };
+
+    /// The most bytes there may be before a message.
+    pub const longest_head = 64;
 
     /// Each message a line on `end`, flushed.
     pub const Lines = struct {
@@ -54,11 +62,37 @@ pub const Out = struct {
             l.broken = false;
         }
     };
+
+    /// Each message on `end` after a header that gives its length
+    /// (`Content-Length`) and an empty line, flushed.
+    pub const Headers = struct {
+        end: WriteEnd,
+        out: Out = .{ .beginFn = headersBegin, .endFn = headersEnd, .headFn = head },
+
+        fn headersBegin(o: *Out) Error!WriteEnd {
+            const h: *Headers = @alignCast(@fieldParentPtr("out", o));
+            return h.end;
+        }
+
+        fn headersEnd(o: *Out) Error!void {
+            const h: *Headers = @alignCast(@fieldParentPtr("out", o));
+            h.end.writer().flush() catch |err| return h.end.settle(err);
+        }
+
+        fn head(_: *Out, length: u64, buffer: *[longest_head]u8) []const u8 {
+            return std.mem.print(buffer, "Content-Length: {d}\r\n\r\n", .{length}) catch aegis.assert.never("the longest length has 20 digits");
+        }
+    };
+
+    fn headOf(o: *Out, length: u64, buffer: *[longest_head]u8) []const u8 {
+        const headFn = o.headFn orelse return "";
+        return headFn(o, length, buffer);
+    }
 };
 
-/// Where the messages go: an `Out` of someone else's, or lines of this
-/// one's own, which move with it until the first is written.
-pub const To = union(enum) { out: *Out, lines: Out.Lines };
+/// Where the messages go: an `Out` of someone else's, or one of this one's
+/// own, which moves with it until the first is written.
+pub const To = union(enum) { out: *Out, lines: Out.Lines, headers: Out.Headers };
 
 to: To,
 /// The turn to write: one task at a time.
@@ -128,7 +162,7 @@ pub fn stop(w: *Writing, io: Io, timeout: Io.Timeout) bool {
 fn out(w: *Writing) *Out {
     return switch (w.to) {
         .out => |o| o,
-        .lines => |*l| &l.out,
+        inline .lines, .headers => |*own| &own.out,
     };
 }
 
@@ -164,30 +198,55 @@ pub fn whole(w: *const Writing) bool {
 pub fn write(w: *Writing, gpa: Allocator, message: []const u8, after: []const u8) Out.Error!void {
     const o = w.out();
     const end = try o.beginFn(o);
+    var buffer: [Out.longest_head]u8 = undefined;
+    const head = o.headOf(message.len, &buffer);
     var sent: usize = 0;
+    put(end, head, &sent) catch |err| {
+        w.keep(gpa, end, &.{ head[sent..], message }, after);
+        return err;
+    };
+    sent = 0;
     put(end, message, &sent) catch |err| {
-        w.keep(gpa, end, message[sent..], after);
+        w.keep(gpa, end, &.{message[sent..]}, after);
         return err;
     };
     o.endFn(o) catch |err| {
-        w.keep(gpa, end, "", after);
+        w.keep(gpa, end, &.{}, after);
         return err;
     };
     w.moved(2);
 }
 
 /// Writes the message `what.write(w, id)` writes, straight to the stream: no
-/// copy of it is made. What is stopped partway cannot be finished, and nothing
-/// is written after it.
+/// copy of it is made. It is written twice where its length goes before it
+/// (`Out.headFn`), the same both times. What is stopped partway cannot be
+/// finished, and nothing is written after it.
 pub fn stream(w: *Writing, gpa: Allocator, what: anytype, id: anytype) Out.Error!void {
     const o = w.out();
+    var length: u64 = 0;
+    if (o.headFn != null) {
+        var buffer: [256]u8 = undefined;
+        var counting: std.Io.Writer.Discarding = .init(&buffer);
+        // It ends as one that fails on the stream.
+        what.write(&counting.writer, id) catch {
+            w.torn = true;
+            return error.WriteFailed;
+        };
+        length = counting.fullCount();
+    }
     const end = try o.beginFn(o);
+    var buffer: [Out.longest_head]u8 = undefined;
+    var sent: usize = 0;
+    put(end, o.headOf(length, &buffer), &sent) catch |err| {
+        w.torn = true;
+        return err;
+    };
     what.write(end.writer(), id) catch |err| {
         w.torn = true;
         return end.settle(err);
     };
     o.endFn(o) catch |err| {
-        w.keep(gpa, end, "", "");
+        w.keep(gpa, end, &.{}, "");
         return err;
     };
 }
@@ -209,9 +268,10 @@ fn put(end: WriteEnd, bytes: []const u8, sent: *usize) Out.Error!void {
     while (sent.* < bytes.len) sent.* += end.writer().write(bytes[sent.*..]) catch |err| return end.settle(err);
 }
 
-/// Keeps the rest of the message stopped partway, and what follows it.
-fn keep(w: *Writing, gpa: Allocator, end: WriteEnd, rest: []const u8, after: []const u8) void {
-    w.rest.appendSlice(gpa, rest) catch {
+/// Keeps the rest of the message stopped partway, in its pieces, and what
+/// follows it.
+fn keep(w: *Writing, gpa: Allocator, end: WriteEnd, rest: []const []const u8, after: []const u8) void {
+    for (rest) |piece| w.rest.appendSlice(gpa, piece) catch {
         w.torn = true;
         return;
     };

@@ -85,7 +85,7 @@ const Desk = struct {
     peer: Peer = undefined,
 
     fn open(d: *Desk, options: Peer.Options) void {
-        d.peer = .initLines(testing.allocator, .causeless(&d.out.writer), options);
+        d.peer = .initStream(testing.allocator, .causeless(&d.out.writer), options);
     }
 
     fn close(d: *Desk, io: Io) void {
@@ -416,7 +416,7 @@ test "a request canceled at any byte of its writing goes out whole, its notice a
         defer cutting.taken.deinit(testing.allocator);
         var ear: Ear = .{};
         defer ear.deinit();
-        var peer: Peer = .initLines(testing.allocator, cutting.end(), .{ .cancel = answered });
+        var peer: Peer = .initStream(testing.allocator, cutting.end(), .{ .cancel = answered });
         defer peer.deinit(io);
         var noted: Noted = .{ .ear = &ear };
         noted.ask.id = .{ .integer = 1 };
@@ -440,12 +440,96 @@ test "nothing is written after an answer written straight to the stream and stop
     defer cutting.taken.deinit(testing.allocator);
     var ear: Ear = .{};
     defer ear.deinit();
-    var peer: Peer = .initLines(testing.allocator, cutting.end(), .{});
+    var peer: Peer = .initStream(testing.allocator, cutting.end(), .{});
     defer peer.deinit(io);
     try take(&peer, io, &ear, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\"}");
     try expect.failure(error.Canceled, ear.requests.items[0].answerWith(io, Crossing.Echo{ .params = "[1,2,3]" }));
     try expect.failure(error.Closed, peer.notify(io, "next", null));
     try testing.expectEqualStrings("{\"jsonrpc\"", cutting.taken.items);
+}
+
+/// `message` after its length.
+fn headed(comptime message: []const u8) []const u8 {
+    return std.fmt.comptimePrint("Content-Length: {d}\r\n\r\n{s}", .{ message.len, message });
+}
+
+test "a message canceled at any byte, its length's among them, goes out whole before the next" {
+    const io = testing.io;
+    const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":{\"text\":\"é\"}}";
+    const by_id: Peer.Cancel = .{ .method = "$/cancelRequest", .member = "id", .answered = true };
+    for (0..headed(request).len + 1) |at| {
+        var cutting: Cutting = .{ .left = at };
+        defer cutting.taken.deinit(testing.allocator);
+        var ear: Ear = .{};
+        defer ear.deinit();
+        var peer: Peer = .initStream(testing.allocator, cutting.end(), .{ .framing = .headers, .cancel = by_id });
+        defer peer.deinit(io);
+        var noted: Noted = .{ .ear = &ear };
+        noted.ask.id = .{ .integer = 1 };
+        try expect.failure(error.Canceled, peer.beginWritten(io, &noted.ask, request));
+        try peer.notify(io, "next", null);
+        try testing.expectEqualStrings(headed(request) ++
+            headed("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}") ++
+            headed("{\"jsonrpc\":\"2.0\",\"method\":\"next\"}"), cutting.taken.items);
+    }
+}
+
+test "messages framed by their length are read and answered so, one too long and one that is none among them" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{ .framing = .headers, .message = .fromRaw(80), .cancel = .{ .method = "stop", .member = "id", .answered = true } });
+    defer desk.close(io);
+    var asks: [2]Noted = @splat(.{ .ear = &desk.ear });
+    for (&asks) |*a| try desk.peer.begin(io, &a.ask, "m", null);
+    desk.out.clearRetainingCapacity();
+    const long = "\"" ++ @as([200]u8, @splat('x')) ++ "\"";
+    var in: Io.Reader = .fixed(headed("{\"jsonrpc\":\"2.0\",\n\"method\":\"note\"}\n") ++
+        headed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ask\"}") ++
+        headed("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"other\"}") ++
+        headed("{\"jsonrpc\":\"2.0\",\"method\":\"stop\",\"params\":{\"requestId\":6,\"id\":5}}") ++
+        headed("{\"jsonrpc\":\"2.0\",\"result\":" ++ long ++ ",\n\"id\":1}") ++
+        headed("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":[" ++ long ++ "],\n\"id\":\"theirs\"}") ++
+        headed("no message") ++
+        headed("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":2}"));
+    try desk.peer.run(io, .causeless(&in), &desk.ear.handler);
+    try testing.expectEqualStrings("note ask other stop too-long 2 ending end ", desk.ear.log.written());
+    const requests = desk.ear.requests.items;
+    try testing.expect(requests[0].canceled.get() != null);
+    try testing.expect(requests[1].canceled.get() == null);
+    desk.out.clearRetainingCapacity();
+    // Its length is counted, and nothing of it kept.
+    try requests[0].answerWith(io, Crossing.Echo{ .params = "[1,\"é\"]" });
+    try requests[1].answer(io, .{});
+    try testing.expectEqualStrings(headed("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":[1,\"é\"]}") ++
+        headed("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{}}"), desk.out.written());
+}
+
+test "a stream that loses its framing is read no more, and the asks waiting are told" {
+    const io = testing.io;
+    for ([_][]const u8{ "Content-Type: x\r\n\r\n{}", "Content-Length: 90\r\n\r\n{\"jsonrpc\"" }) |stream| {
+        var desk: Desk = .{};
+        desk.open(.{ .framing = .headers });
+        defer desk.close(io);
+        var noted: Noted = .{ .ear = &desk.ear };
+        try desk.peer.begin(io, &noted.ask, "m", null);
+        var in: Io.Reader = .fixed(stream);
+        try expect.failure(error.Unframed, desk.peer.run(io, .causeless(&in), &desk.ear.handler));
+        try testing.expectEqualStrings("ending closed end ", desk.ear.log.written());
+    }
+}
+
+test "text that is not Unicode refuses its message, or is the program's to read" {
+    const io = testing.io;
+    const change = "{\"jsonrpc\":\"2.0\",\"method\":\"change\",\"params\":{\"text\":\"\\ud83d\"}}";
+    for (std.enums.values(strand.core.InvalidUnicode)) |how| {
+        var desk: Desk = .{};
+        desk.open(.{ .invalid_unicode = how });
+        defer desk.close(io);
+        try take(&desk.peer, io, &desk.ear, change);
+        try testing.expectEqualStrings(if (how == .replace) "change " else "", desk.ear.log.written());
+        try desk.peer.flush(io);
+        try expect.equal(how == .refuse, desk.out.written().len != 0);
+    }
 }
 
 /// Breaks at the first write.
@@ -458,7 +542,7 @@ test "a refusal that cannot be written is told to whoever waits for it, and to w
     var out: Io.Writer = .{ .vtable = &.{ .drain = broken }, .buffer = &.{} };
     var ear: Ear = .{};
     defer ear.deinit();
-    var peer: Peer = .initLines(testing.allocator, .causeless(&out), .{});
+    var peer: Peer = .initStream(testing.allocator, .causeless(&out), .{});
     defer peer.deinit(io);
     // Nothing is written yet, so nothing is known to be broken.
     try peer.flush(io);
@@ -532,7 +616,7 @@ test "a side whose refusals are not read goes on reading, and writes them once t
     var in: Pipe = .init(io, &storage[0], &buffers[0], &.{});
     var out: Pipe = .init(io, &storage[1], &buffers[1], &.{});
     var listening: Listening = .{};
-    var peer: Peer = .initLines(testing.allocator, out.writeEnd(), .{});
+    var peer: Peer = .initStream(testing.allocator, out.writeEnd(), .{});
     defer peer.deinit(io);
     var running = try io.concurrent(runQuietly, .{ &peer, io, in.readEnd(), &listening.handler });
     defer running.cancel(io);
@@ -577,7 +661,7 @@ fn refuseUnread(io: Io) !void {
     var in: Io.Reader = .fixed(std.mem.asBytes(&unread));
     var ear: Ear = .{};
     defer ear.deinit();
-    var peer: Peer = .initLines(testing.allocator, out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
+    var peer: Peer = .initStream(testing.allocator, out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
     defer peer.deinit(io);
     const start = Io.Clock.awake.now(io);
     try peer.run(io, .causeless(&in), &ear.handler);
@@ -600,7 +684,7 @@ fn answerSlowly(io: Io) !void {
     var in: Io.Reader = .fixed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\"}\n");
     var ear: Ear = .{};
     defer ear.deinit();
-    var peer: Peer = .initLines(testing.allocator, out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
+    var peer: Peer = .initStream(testing.allocator, out.writeEnd(), .{ .last_writes = .fromSeconds(10) });
     defer peer.deinit(io);
     try peer.run(io, .causeless(&in), &ear.handler);
     var answering: Io.Group = .init;
@@ -695,14 +779,19 @@ const Crossing = struct {
     }
 };
 
-/// Two sides over two small pipes, each asking the other at once.
+/// Two sides over two small pipes, each asking the other at once, a message a
+/// line and each after its length.
 fn cross(io: Io) !void {
+    for (std.enums.values(Peer.Framing)) |framing| try crossFramed(io, framing);
+}
+
+fn crossFramed(io: Io, framing: Peer.Framing) !void {
     var storage: [2][32]u8 = undefined;
     var buffers: [2][64]u8 = undefined;
     var pipes: [2]Pipe = undefined;
     for (&pipes, &storage, &buffers) |*pipe, *held, *buffer| pipe.* = .init(io, held, buffer, &.{});
     var sides: [2]Crossing = @splat(.{});
-    for (&sides, &pipes) |*side, *pipe| side.peer = .initLines(testing.allocator, pipe.writeEnd(), .{});
+    for (&sides, &pipes) |*side, *pipe| side.peer = .initStream(testing.allocator, pipe.writeEnd(), .{ .framing = framing });
     defer for (&sides) |*side| {
         side.group.cancel(io);
         if (side.held) |request| request.drop(io);
@@ -788,7 +877,7 @@ test "with no memory for a message, whichever allocation fails, nothing leaks, t
         defer ear.deinit();
         var frugal: Frugal = .{ .memory = &failing };
         {
-            var peer: Peer = .initLines(failing.allocator(), .causeless(&out.writer), .{});
+            var peer: Peer = .initStream(failing.allocator(), .causeless(&out.writer), .{});
             defer peer.deinit(io);
             var noted: Noted = .{ .ear = &ear };
             try peer.begin(io, &noted.ask, "m", null);
@@ -899,7 +988,7 @@ test "a line that is no message is told to a handler that hears them, which may 
     const io = testing.io;
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    var peer: Peer = .initLines(testing.allocator, .causeless(&out.writer), .{ .stray = .passed_over, .message = .literal("64B") });
+    var peer: Peer = .initStream(testing.allocator, .causeless(&out.writer), .{ .stray = .passed_over, .message = .literal("64B") });
     defer peer.deinit(io);
     const unread: [80]u8 = @splat('x');
     var in: Io.Reader = .fixed("starting up\n" ++ unread ++ "\nnever read\n");

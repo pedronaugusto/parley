@@ -431,7 +431,7 @@ const Held = struct {
 };
 
 pub fn init(gpa: Allocator, in: aegis.io.ReadEnd, out: aegis.io.WriteEnd, options: Options) Link {
-    return .{ .gpa = gpa, .options = options, .in = in, .peer = .initLines(gpa, out, .{
+    return .{ .gpa = gpa, .options = options, .in = in, .peer = .initStream(gpa, out, .{
         .message = options.limits.message,
         .max_in_flight = options.limits.asks,
         .cancel = .{ .method = v1.either.cancel_request.name, .answered = true },

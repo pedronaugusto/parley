@@ -59,7 +59,10 @@ pub fn serve(gpa: Allocator, io: Io, server: *Server, in: ReadEnd, out: WriteEnd
     var written: Peer.Out.Lines = .{ .end = out };
     var conn: Connection = .init(gpa, server, &written.out, options);
     defer conn.deinit(io);
-    try conn.peer.run(io, in, &conn.handler);
+    conn.peer.run(io, in, &conn.handler) catch |err| switch (err) {
+        error.Unframed => aegis.assert.never("a line is framed however it ends"),
+        else => |e| return e,
+    };
     return conn.finish(io);
 }
 
@@ -775,7 +778,7 @@ pub const Channel = struct {
     };
 
     pub fn init(gpa: Allocator, in: ReadEnd, out: WriteEnd) Channel {
-        return .{ .gpa = gpa, .in = in, .peer = .initLines(gpa, out, .{
+        return .{ .gpa = gpa, .in = in, .peer = .initStream(gpa, out, .{
             .stray = .passed_over,
             .cancel = .{ .method = wire.notifications.canceled, .answered = false },
             .says = .{ .busy = busy, .too_long = "the message is longer than the client reads" },
@@ -909,7 +912,7 @@ pub const Channel = struct {
             error.Canceled => return error.Canceled,
             // The server's output broke, which is its end.
             error.ReadFailed => {},
-            error.WriteFailed, error.OutOfMemory, error.ConcurrencyUnavailable => aegis.assert.never("what hears the server ends no reading but for a cancel"),
+            error.WriteFailed, error.OutOfMemory, error.ConcurrencyUnavailable, error.Unframed => aegis.assert.never("what hears the server ends no reading but for a cancel"),
         };
     }
 
