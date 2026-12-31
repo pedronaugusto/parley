@@ -174,7 +174,7 @@ fn anyMessage(all: Value, case: *shakedown.Case) !void {
     inline for (types.requests ++ types.notifications) |Message| {
         if (std.mem.eql(u8, Message.method, textOf(message, "method"))) switch (part) {
             inline else => |p| {
-                const T = comptime partOf(Message, p) orelse return error.NoSuchPart;
+                const T = comptime partOf(Message, p) orelse void;
                 if (T == void) return error.NoSuchPart;
                 return there(T, case.gpa, out.written());
             },
@@ -190,6 +190,8 @@ test "whatever a message may be by the protocol's model is read, and written bac
 }
 
 test "every message of the model is here, under its name" {
+    // Each message's name is found when compiled.
+    @setEvalBranchQuota(100_000);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const all = try model(arena.allocator());

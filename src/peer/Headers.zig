@@ -181,7 +181,7 @@ const Stepped = struct {
 };
 
 test "messages read the same however the stream is split, and whatever their headers" {
-    const stream = "Content-Length: 7\r\n\r\n{\"a\":1}" ++
+    const stream = comptime "Content-Length: 7\r\n\r\n{\"a\":1}" ++
         "content-type: application/vscode-jsonrpc; charset=utf-8\r\nCONTENT-LENGTH:  2 \r\n\r\n{}" ++
         "Content-Length: 0\r\n\r\n" ++
         "Content-Length: 5\nContent-Length: 05\n\n[\n1\n]" ++

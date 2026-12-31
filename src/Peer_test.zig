@@ -468,7 +468,7 @@ test "a message canceled at any byte, its length's among them, goes out whole be
         noted.ask.id = .{ .integer = 1 };
         try expect.failure(error.Canceled, peer.beginWritten(io, &noted.ask, request));
         try peer.notify(io, "next", null);
-        try testing.expectEqualStrings(headed(request) ++
+        try testing.expectEqualStrings(comptime headed(request) ++
             headed("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}") ++
             headed("{\"jsonrpc\":\"2.0\",\"method\":\"next\"}"), cutting.taken.items);
     }
@@ -483,7 +483,7 @@ test "messages framed by their length are read and answered so, one too long and
     for (&asks) |*a| try desk.peer.begin(io, &a.ask, "m", null);
     desk.out.clearRetainingCapacity();
     const long = "\"" ++ @as([200]u8, @splat('x')) ++ "\"";
-    var in: Io.Reader = .fixed(headed("{\"jsonrpc\":\"2.0\",\n\"method\":\"note\"}\n") ++
+    var in: Io.Reader = .fixed(comptime headed("{\"jsonrpc\":\"2.0\",\n\"method\":\"note\"}\n") ++
         headed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ask\"}") ++
         headed("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"other\"}") ++
         headed("{\"jsonrpc\":\"2.0\",\"method\":\"stop\",\"params\":{\"requestId\":6,\"id\":5}}") ++

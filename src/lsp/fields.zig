@@ -19,10 +19,8 @@ pub fn Words(comptime Set: type, comptime words: []const []const u8) type {
         pub fn text(value: Set) []const u8 {
             return switch (value) {
                 .other => |word| word,
-                inline else => |_, tag| comptime spelling: {
-                    for (words, names[0..words.len]) |known, name| if (std.mem.eql(u8, name, @tagName(tag))) break :spelling known;
-                    unreachable;
-                },
+                // An arm's number is its word's place.
+                inline else => |_, tag| words[@backingInt(tag)],
             };
         }
         pub fn read(access: anytype) @TypeOf(access.*).Error!Set {
