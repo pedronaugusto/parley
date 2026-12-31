@@ -8,7 +8,8 @@ const std = @import("std");
 /// text of any other.
 pub fn Words(comptime Set: type, comptime words: []const []const u8) type {
     const names = @typeInfo(Set).@"union".field_names;
-    comptime std.debug.assert(names.len == words.len + 1 and std.mem.eql(u8, names[words.len], "other"));
+    comptime std.debug.assert(names.len == words.len + 1);
+    comptime std.debug.assert(std.mem.eql(u8, names[words.len], "other"));
     return struct {
         pub fn of(word: []const u8) Set {
             inline for (words, names[0..words.len]) |known, name| {

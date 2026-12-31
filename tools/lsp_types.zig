@@ -7,7 +7,8 @@
 //!
 //! What a type is called and how it is spelled follows from the model alone:
 //!
-//! - A type has the protocol's name. One the protocol gives no name, the
+//! - A type has the protocol's name, an acronym written as a word: `LSPAny` is
+//!   `LspAny`. One the protocol gives no name, the
 //!   choices of a member or of an answer, is named after what it is in:
 //!   `CompletionItemTextEdit` is what `CompletionItem.textEdit` may be.
 //! - A member is its name in snake_case. So is an arm of a choice, after its
@@ -158,6 +159,11 @@ fn camel(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
     return out.items;
 }
 
+/// A type's name with an acronym in it written as a word: `LSPAny` is `LspAny`.
+fn typeName(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
+    return pascal(arena, try camel(arena, try snake(arena, name)));
+}
+
 /// `name` with its first letter a capital.
 fn pascal(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
     const out = try arena.dupe(u8, name);
@@ -210,7 +216,8 @@ const Generator = struct {
             \\//!
             \\//! Written by `bay lsp-types` from the protocol's own model of itself
             \\//! (`testdata/lsp`), and not by hand. A type and a message have the
-            \\//! protocol's names; a member, a choice and a word have theirs in snake_case.
+            \\//! protocol's names, `LSPAny` as `LspAny`; a member, a choice and a word have
+            \\//! theirs in snake_case.
             \\//! A choice without a name has that of the type and the member it is in. A
             \\//! message of a set that a later version of the protocol adds a word or a
             \\//! number to still reads, and is written as it came.
@@ -246,7 +253,7 @@ const Generator = struct {
             \\pub const Raw = strand.json.Raw;
             \\
             \\/// A URI as text.
-            \\pub const URI = []const u8;
+            \\pub const Uri = []const u8;
             \\/// The URI of a document, as text.
             \\pub const DocumentUri = []const u8;
             \\
@@ -390,7 +397,7 @@ const Generator = struct {
     fn typeOf(g: *Generator, t: Type, name: []const u8, is_new: bool) Error![]const u8 {
         return switch (t) {
             .base => |b| base(b.name) orelse refuse(name, t),
-            .reference => |r| r.name,
+            .reference => |r| try typeName(g.arena, r.name),
             .array => |a| try g.arena.print("[]const {s}", .{try g.typeOf(a.element.*, name, is_new)}),
             .map => |m| try g.arena.print("Pairs({s}, {s})", .{ try g.typeOf(m.key.*, name, is_new), try g.typeOf(m.value.*, name, is_new) }),
             .@"or" => {
@@ -426,7 +433,7 @@ const Generator = struct {
             .{ "integer", "i32" },
             .{ "uinteger", "u32" },
             .{ "decimal", "f64" },
-            .{ "URI", "URI" },
+            .{ "URI", "Uri" },
             .{ "DocumentUri", "DocumentUri" },
         });
         return spellings.get(name);
@@ -478,13 +485,15 @@ const Generator = struct {
         return true;
     }
 
-    /// Whether `t` is read before `other`: against each type `other` may be,
-    /// each that `t` may be asks for more.
+    /// Whether `t` is read before `other`: a type `t` may be asks for more than
+    /// one `other` may be, and none the other way.
     fn asksMore(g: *Generator, t: Type, other: Type) Error!bool {
-        const mine = try g.shapesOf(t);
-        const theirs = try g.shapesOf(other);
-        for (mine) |a| for (theirs) |b| if (!asksMoreThan(a, b)) return false;
-        return mine.len != 0 and theirs.len != 0;
+        var is_more = false;
+        for (try g.shapesOf(t)) |a| for (try g.shapesOf(other)) |b| {
+            if (asksMoreThan(b, a)) return false;
+            is_more = is_more or asksMoreThan(a, b);
+        };
+        return is_more;
     }
 
     /// The members of each type a value of `t` may be; none where one of them
@@ -574,7 +583,7 @@ const Generator = struct {
         const raw: std.StaticStringMap([]const u8) = .initComptime(.{ .{ "LSPAny", "Raw" }, .{ "LSPObject", "Raw" }, .{ "LSPArray", "[]const Raw" } });
         if (raw.get(a.name)) |as| {
             try g.documentation(a.documentation);
-            try g.out.writer.print("pub const {s} = {s};\n\n", .{ a.name, as });
+            try g.out.writer.print("pub const {s} = {s};\n\n", .{ try typeName(g.arena, a.name), as });
             return;
         }
         if (a.type == .@"or") {
@@ -592,7 +601,7 @@ const Generator = struct {
         try g.documentation(e.documentation);
         if (std.mem.eql(u8, e.type.name, "integer")) {
             // The codes of refusals: no type has one as a member.
-            try w.print("pub const {s} = struct {{\n", .{e.name});
+            try w.print("pub const {s} = struct {{\n", .{try typeName(g.arena, e.name)});
             for (e.values) |v| {
                 try g.documentation(v.documentation);
                 try w.print("pub const {f}: Code = @fromBackingInt({d});\n", .{ std.zig.fmtId(try snake(g.arena, v.name)), v.value.number });

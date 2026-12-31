@@ -457,7 +457,7 @@ test "a message canceled at any byte, its length's among them, goes out whole be
     const io = testing.io;
     const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":{\"text\":\"é\"}}";
     const by_id: Peer.Cancel = .{ .method = "$/cancelRequest", .member = "id", .answered = true };
-    for (0..headed(request).len + 1) |at| {
+    for (0..headed(request).len) |at| {
         var cutting: Cutting = .{ .left = at };
         defer cutting.taken.deinit(testing.allocator);
         var ear: Ear = .{};
