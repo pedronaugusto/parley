@@ -33,6 +33,10 @@ const Sampler = struct {
     case: *shakedown.Case,
     w: *Writer,
     depth: u32 = 0,
+    /// Whether the type sampled is one of a choice. Of two that ask for the
+    /// same, the one read first may lack a member the protocol has deprecated in
+    /// the other.
+    in_choice: bool = false,
 
     const Error = Writer.Error || std.mem.Allocator.Error;
 
@@ -56,7 +60,10 @@ const Sampler = struct {
                 try s.any(t.get("value").?);
                 try s.w.writeByte('}');
             },
-            .@"or" => try s.any(gen.oneOf(src, Value, listOf(t, "items"))),
+            .@"or" => {
+                s.in_choice = true;
+                try s.any(gen.oneOf(src, Value, listOf(t, "items")));
+            },
             .@"and" => {
                 try s.w.writeByte('{');
                 var first = true;
@@ -115,15 +122,20 @@ const Sampler = struct {
     /// again.
     fn members(s: *Sampler, of: Value, first: *bool, said: []const Value) Error!void {
         const own = listOf(of, "properties");
+        const in_choice = s.in_choice;
+        defer s.in_choice = in_choice;
         for (own) |property| {
             if (named(said, textOf(property, "name")) != null) continue;
             const optional = if (property.get("optional")) |o| o.boolean else false;
+            if (optional and in_choice and property.get("deprecated") != null) continue;
             if (optional and (s.depth > 4 or !gen.boolean(s.case.source))) continue;
             if (!first.*) try s.w.writeByte(',');
             first.* = false;
             try s.w.print("\"{s}\":", .{textOf(property, "name")});
+            s.in_choice = false;
             try s.any(property.get("type").?);
         }
+        s.in_choice = in_choice;
         for ([_][]const u8{ "extends", "mixins" }) |how| for (listOf(of, how)) |extended| {
             try s.members(named(listOf(s.model, "structures"), textOf(extended, "name")).?, first, own);
         };

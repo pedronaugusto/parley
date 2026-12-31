@@ -2,7 +2,8 @@
 //!
 //! Written by `bay lsp-types` from the protocol's own model of itself
 //! (`testdata/lsp`), and not by hand. A type and a message have the
-//! protocol's names; a member, a choice and a word have theirs in snake_case.
+//! protocol's names, `LSPAny` as `LspAny`; a member, a choice and a word have
+//! theirs in snake_case.
 //! A choice without a name has that of the type and the member it is in. A
 //! message of a set that a later version of the protocol adds a word or a
 //! number to still reads, and is written as it came.
@@ -38,7 +39,7 @@ pub const version = "3.18.0";
 pub const Raw = strand.json.Raw;
 
 /// A URI as text.
-pub const URI = []const u8;
+pub const Uri = []const u8;
 /// The URI of a document, as text.
 pub const DocumentUri = []const u8;
 
@@ -118,7 +119,7 @@ pub const TypeDefinitionRegistrationOptions = struct {
 /// A workspace folder inside a client.
 pub const WorkspaceFolder = struct {
     /// The associated URI for this workspace folder.
-    uri: URI,
+    uri: Uri,
     /// The name of the workspace folder. Used to refer to this
     /// workspace folder in the user interface.
     name: []const u8,
@@ -385,7 +386,7 @@ pub const CallHierarchyItem = struct {
     selection_range: Range,
     /// A data entry field that is preserved between a call hierarchy prepare and
     /// incoming calls or outgoing calls requests.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -553,7 +554,7 @@ pub const SemanticTokensRangeParams = struct {
 /// Params to show a resource in the UI.
 pub const ShowDocumentParams = struct {
     /// The uri to show.
-    uri: URI,
+    uri: Uri,
     /// Indicates to show the resource in an external program.
     /// To show, for example, `https://code.visualstudio.com/`
     /// in the default WEB browser set `external` to `true`.
@@ -776,7 +777,7 @@ pub const TypeHierarchyItem = struct {
     /// supertypes or subtypes requests. It could also be used to identify the
     /// type hierarchy in the server, helping improve the performance on
     /// resolving supertypes and subtypes.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -909,7 +910,7 @@ pub const InlayHint = struct {
     padding_right: ?bool = null,
     /// A data entry field that is preserved on an inlay hint between
     /// a `textDocument/inlayHint` and a `inlayHint/resolve` request.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -1242,7 +1243,7 @@ pub const InitializeParams = struct {
     /// The capabilities provided by the client (editor or tool)
     capabilities: ClientCapabilities,
     /// User provided initialization options.
-    initialization_options: ?LSPAny = null,
+    initialization_options: ?LspAny = null,
     /// The initial trace setting. If omitted trace is disabled ('off').
     trace: ?TraceValue = null,
     /// An optional token that a server can use to report work done progress.
@@ -1299,7 +1300,7 @@ pub const InitializedParams = struct {};
 /// The parameters of a change configuration notification.
 pub const DidChangeConfigurationParams = struct {
     /// The actual changed settings
-    settings: LSPAny,
+    settings: LspAny,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -1624,7 +1625,7 @@ pub const CompletionItem = struct {
     command: ?Command = null,
     /// A data entry field that is preserved on a completion item between a
     /// CompletionRequest and a CompletionResolveRequest.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -2072,7 +2073,7 @@ pub const Command = struct {
     command: []const u8,
     /// Arguments that the command handler should be
     /// invoked with.
-    arguments: ?[]const LSPAny = null,
+    arguments: ?[]const LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -2118,7 +2119,7 @@ pub const CodeAction = struct {
     command: ?Command = null,
     /// A data entry field that is preserved on a code action between
     /// a `textDocument/codeAction` and a `codeAction/resolve` request.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
     /// Tags for this code action.
     tags: ?[]const CodeActionTag = null,
 
@@ -2192,7 +2193,7 @@ pub const WorkspaceSymbol = struct {
     location: WorkspaceSymbolLocation,
     /// A data entry field that is preserved on a workspace symbol between a
     /// workspace symbol request and a workspace symbol resolve request.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
     /// The name of this symbol.
     name: []const u8,
     /// The kind of this symbol.
@@ -2250,7 +2251,7 @@ pub const CodeLens = struct {
     command: ?Command = null,
     /// A data entry field that is preserved on a code lens item between
     /// a CodeLensRequest and a CodeLensResolveRequest
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -2290,7 +2291,7 @@ pub const DocumentLink = struct {
     /// The range this link applies to.
     range: Range,
     /// The uri this link points to. If missing a resolve request is sent later.
-    target: ?URI = null,
+    target: ?Uri = null,
     /// The tooltip text when you hover over this link.
     ///
     /// If a tooltip is provided, is will be displayed in a string that includes instructions on how to
@@ -2299,7 +2300,7 @@ pub const DocumentLink = struct {
     tooltip: ?[]const u8 = null,
     /// A data entry field that is preserved on a document link between a
     /// DocumentLinkRequest and a DocumentLinkResolveRequest.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -2474,7 +2475,7 @@ pub const ExecuteCommandParams = struct {
     /// The identifier of the actual command handler.
     command: []const u8,
     /// Arguments that the command should be invoked with.
-    arguments: ?[]const LSPAny = null,
+    arguments: ?[]const LspAny = null,
     /// An optional token that a server can use to report work done progress.
     work_done_token: ?ProgressToken = null,
 
@@ -2612,7 +2613,7 @@ pub const ProgressParams = struct {
     /// The progress token provided by the client or server.
     token: ProgressToken,
     /// The progress data.
-    value: LSPAny,
+    value: LspAny,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -2718,7 +2719,7 @@ pub const WorkspaceFoldersChangeEvent = struct {
 
 pub const ConfigurationItem = struct {
     /// The scope to get the configuration section for.
-    scope_uri: ?URI = null,
+    scope_uri: ?Uri = null,
     /// The configuration section asked for.
     section: ?[]const u8 = null,
 
@@ -3237,7 +3238,7 @@ pub const PreviousResultId = struct {
 /// A notebook document.
 pub const NotebookDocument = struct {
     /// The notebook document's uri.
-    uri: URI,
+    uri: Uri,
     /// The type of the notebook.
     notebook_type: []const u8,
     /// The version number of this document (it will increase after each
@@ -3247,7 +3248,7 @@ pub const NotebookDocument = struct {
     /// document.
     ///
     /// Note: should always be an object literal (e.g. LSPObject)
-    metadata: ?LSPObject = null,
+    metadata: ?LspObject = null,
     /// The cells of a notebook.
     cells: []const NotebookCell,
 
@@ -3303,7 +3304,7 @@ pub const VersionedNotebookDocumentIdentifier = struct {
     /// The version number of this notebook document.
     version: i32,
     /// The notebook document's uri.
-    uri: URI,
+    uri: Uri,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -3313,7 +3314,7 @@ pub const NotebookDocumentChangeEvent = struct {
     /// The changed meta data if any.
     ///
     /// Note: should always be an object literal (e.g. LSPObject)
-    metadata: ?LSPObject = null,
+    metadata: ?LspObject = null,
     /// Changes to cells
     cells: ?NotebookDocumentCellChanges = null,
 
@@ -3323,7 +3324,7 @@ pub const NotebookDocumentChangeEvent = struct {
 /// A literal to identify a notebook document in the client.
 pub const NotebookDocumentIdentifier = struct {
     /// The notebook document's uri.
-    uri: URI,
+    uri: Uri,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -3377,7 +3378,7 @@ pub const Registration = struct {
     /// The method / capability to register for.
     method: []const u8,
     /// Options necessary for the registration.
-    register_options: ?LSPAny = null,
+    register_options: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -3495,7 +3496,7 @@ pub const ServerCapabilities = struct {
     /// Workspace specific server capabilities.
     workspace: ?WorkspaceOptions = null,
     /// Experimental server capabilities.
-    experimental: ?LSPAny = null,
+    experimental: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -3772,7 +3773,7 @@ pub const Diagnostic = struct {
     related_information: ?[]const DiagnosticRelatedInformation = null,
     /// A data entry field that is preserved between a `textDocument/publishDiagnostics`
     /// notification and `textDocument/codeAction` request.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -3849,7 +3850,7 @@ pub const CompletionItemDefaults = struct {
     /// A default insert text mode.
     insert_text_mode: ?InsertTextMode = null,
     /// A default data value.
-    data: ?LSPAny = null,
+    data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -4474,7 +4475,7 @@ pub const NotebookCell = struct {
     /// Additional metadata stored with the cell.
     ///
     /// Note: should always be an object literal (e.g. LSPObject)
-    metadata: ?LSPObject = null,
+    metadata: ?LspObject = null,
     /// Additional execution summary information
     /// if supported by the client.
     execution_summary: ?ExecutionSummary = null,
@@ -4565,7 +4566,7 @@ pub const ClientCapabilities = struct {
     /// General client capabilities.
     general: ?GeneralClientCapabilities = null,
     /// Experimental client capabilities.
-    experimental: ?LSPAny = null,
+    experimental: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -4632,7 +4633,7 @@ pub const TextDocumentContentChangeWholeDocument = struct {
 /// Structure to capture a description for an error code.
 pub const CodeDescription = struct {
     /// An URI to open with more information about the diagnostic error.
-    href: URI,
+    href: Uri,
 
     pub const strand = .{ .rename_all = .camel_case };
 };
@@ -5027,7 +5028,7 @@ pub const RelativePattern = struct {
 
 pub const RelativePatternBaseUri = union(enum) {
     workspace_folder: WorkspaceFolder,
-    uri: URI,
+    uri: Uri,
 
     pub const strand = .{ .untagged = true };
 };
@@ -6132,14 +6133,14 @@ pub const Definition = union(enum) {
 pub const DefinitionLink = LocationLink;
 
 /// LSP arrays.
-pub const LSPArray = []const Raw;
+pub const LspArray = []const Raw;
 
 /// The LSP any type.
 /// Please note that strictly speaking a property with the value `undefined`
 /// can't be converted into JSON preserving the property name. However for
 /// convenience it is allowed and assumed that all these properties are
 /// optional as well.
-pub const LSPAny = Raw;
+pub const LspAny = Raw;
 
 /// The declaration of a symbol representation as one or many locations.
 pub const Declaration = union(enum) {
@@ -6265,13 +6266,13 @@ pub const MarkedString = union(enum) {
 };
 
 /// LSP object definition.
-pub const LSPObject = Raw;
+pub const LspObject = Raw;
 
 /// A document filter describes a top level text document or
 /// a notebook cell document.
 pub const DocumentFilter = union(enum) {
-    text_document_filter: TextDocumentFilter,
     notebook_cell_text_document_filter: NotebookCellTextDocumentFilter,
+    text_document_filter: TextDocumentFilter,
 
     pub const strand = .{ .untagged = true };
 };
@@ -6468,7 +6469,7 @@ pub const ErrorCodes = struct {
     pub const unknown_error_code: Code = @fromBackingInt(-32001);
 };
 
-pub const LSPErrorCodes = struct {
+pub const LspErrorCodes = struct {
     /// A request failed but it was syntactically correct, e.g the
     /// method name was known and the parameters were valid. The error
     /// message should contain human readable information about why
@@ -7410,7 +7411,7 @@ pub const ConfigurationRequest = struct {
     pub const method = "workspace/configuration";
     pub const direction: Direction = .server_to_client;
     pub const Params = ConfigurationParams;
-    pub const Result = []const LSPAny;
+    pub const Result = []const LspAny;
 };
 
 /// A request to list all color symbols found in a given text document. The request's
@@ -8176,7 +8177,7 @@ pub const ExecuteCommandRequest = struct {
     pub const method = "workspace/executeCommand";
     pub const direction: Direction = .client_to_server;
     pub const Params = ExecuteCommandParams;
-    pub const Result = ?LSPAny;
+    pub const Result = ?LspAny;
     pub const RegistrationOptions = ExecuteCommandRegistrationOptions;
 };
 
@@ -8318,7 +8319,7 @@ pub const LogMessageNotification = struct {
 pub const TelemetryEventNotification = struct {
     pub const method = "telemetry/event";
     pub const direction: Direction = .server_to_client;
-    pub const Params = LSPAny;
+    pub const Params = LspAny;
 };
 
 /// The document open notification is sent from the client to the server to signal

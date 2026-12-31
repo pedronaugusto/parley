@@ -18,8 +18,9 @@
 //! - A member that may be left out is null then. One that has to be there and
 //!   may be null is written so, and one that may be either is null twice over.
 //! - A choice is read as the first arm that fits. The arm that asks for more,
-//!   or for a member another has not, stands first, and one that another holds
-//!   whole is left out.
+//!   or for a member another has not, stands first; of two that ask for the
+//!   same, the one with a member the other has not. One that another holds whole
+//!   is left out.
 //! - Every set of words or numbers is open: what a later version adds is kept.
 const std = @import("std");
 const aegis = @import("aegis");
@@ -88,6 +89,8 @@ const Property = struct {
     name: []const u8,
     type: Type,
     optional: bool = false,
+    /// Why the protocol has it no more, or null.
+    deprecated: ?[]const u8 = null,
     documentation: ?[]const u8 = null,
 };
 
@@ -488,6 +491,7 @@ const Generator = struct {
     /// Whether `t` is read before `other`: a type `t` may be asks for more than
     /// one `other` may be, and none the other way.
     fn asksMore(g: *Generator, t: Type, other: Type) Error!bool {
+        if (t == .array and other == .array) return g.asksMore(t.array.element.*, other.array.element.*);
         var is_more = false;
         for (try g.shapesOf(t)) |a| for (try g.shapesOf(other)) |b| {
             if (asksMoreThan(b, a)) return false;
@@ -520,6 +524,14 @@ const Generator = struct {
             const same = find(theirs, d.property.name) orelse return true;
             if (!asksFor(same)) return true;
         };
+        // They ask for the same: the one that would keep more.
+        return keepsUnknown(mine, theirs) and !keepsUnknown(theirs, mine);
+    }
+
+    /// Whether `mine` has a member that `theirs` has not, one the protocol has
+    /// deprecated aside.
+    fn keepsUnknown(mine: []const Declared, theirs: []const Declared) bool {
+        for (mine) |d| if (d.property.deprecated == null and find(theirs, d.property.name) == null) return true;
         return false;
     }
 
@@ -719,7 +731,7 @@ const Generator = struct {
             if (words[0] == '@') {
                 const tag, const rest = std.mem.cutScalar(u8, words, ' ') orelse .{ words, "" };
                 if (std.mem.eql(u8, tag, "@deprecated")) {
-                    prefix = "Deprecated: ";
+                    prefix = "The protocol has deprecated it: ";
                     line = rest;
                 } else if (std.mem.eql(u8, tag, "@sample")) {
                     prefix = "Example: ";

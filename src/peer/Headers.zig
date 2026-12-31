@@ -39,7 +39,7 @@ pub fn next(h: *Headers) Error!?Lines.Read {
         input.discardAll64(owed) catch |err| return h.failed(err);
     }
     const length = try h.readPart() orelse return null;
-    if (length > h.longest.raw()) return .{ .too_long = try h.pass(length) };
+    if (h.longest.convert(u64).compare(.fromRaw(length)) == .lt) return .{ .too_long = try h.pass(length) };
     const bytes = h.gpa.alloc(u8, @intCast(length)) catch {
         h.owed = length;
         return error.OutOfMemory;

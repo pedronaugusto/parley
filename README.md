@@ -568,7 +568,10 @@ const LineServer = struct {
         }
         const Change = lsp.types.DidChangeTextDocumentNotification;
         if (std.mem.eql(u8, notification.method, Change.method)) {
-            const params = lsp.read(Change.Params, arena, notification.params, .literal("1MiB")) catch return;
+            const params = lsp.read(Change.Params, arena, notification.params, .literal("1MiB")) catch |err| switch (err) {
+                error.Malformed => return, // nobody waits to hear of it
+                error.OutOfMemory => |e| return e,
+            };
             _ = try server.documents.change(params);
         }
     }
