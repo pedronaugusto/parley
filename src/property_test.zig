@@ -71,6 +71,37 @@ test "a message written reads back as what was written" {
     try shake.check(std.testing.allocator, {}, roundTrip, .{ .cases = 500 });
 }
 
+const Headers = @import("peer/Headers.zig");
+
+/// Any bytes as messages after their lengths: what is held is no longer than
+/// is allowed, what is longer goes by, and the reading ends at the stream's
+/// end or where it does not say how long a message is.
+fn anyFramed(_: void, c: *shake.Case) !void {
+    var buffer: [512]u8 = undefined;
+    const input = shake.gen.mutated(c.source, &buffer, &.{
+        "Content-Length: 2\r\n\r\n{}Content-Length: 40\r\n\r\n{\"id\":7,\"method\":\"m\",\"params\":\"0123456\"}",
+        "Content-Type: x\r\nContent-Length: 9\r\n\r\n{\"id\":71}",
+    });
+    var in: std.Io.Reader = .fixed(input);
+    var headers: Headers = .{ .gpa = c.gpa, .in = .causeless(&in), .longest = .literal("16B") };
+    // Each message has a header, so there are fewer than there are bytes.
+    for (0..input.len + 1) |_| {
+        const read = headers.next() catch |err| return if (err == error.Unframed) {} else err;
+        switch (read orelse return if (in.bufferedLen() == 0) {} else error.StoppedEarly) {
+            .line => |line| {
+                defer line.free(c.gpa);
+                if (line.text.len > 16) return error.HeldTooMuch;
+            },
+            .too_long => {},
+        }
+    }
+    return error.NeverEnds;
+}
+
+test "any bytes are read as framed messages, or refused where no length is said" {
+    try shake.check(std.testing.allocator, {}, anyFramed, .{ .cases = 2000 });
+}
+
 const Server = @import("Server.zig");
 const stdio = @import("stdio.zig");
 const state = @import("state.zig");
