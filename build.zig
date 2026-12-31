@@ -154,7 +154,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     // parley.lsp's types are written from the protocol's model of itself. The
     // generator runs on the build host, for its baseline CPU: in CI a binary
     // built on one runner runs on another.
-    const host = b.resolveTargetQuery(.{ .cpu_model = .baseline });
+    var tool_query = tools.preflight.toolTarget(b).query;
+    tool_query.cpu_model = .baseline;
+    const host = b.resolveTargetQuery(tool_query);
     const generator = b.addExecutable(.{
         .name = "lsp-types",
         .root_module = b.createModule(.{
