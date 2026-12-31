@@ -6,9 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Breaking
 
-- Private fields of `stdio.Channel` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting` and `stdio.Channel.asked`. New, each set by `stdio.Channel.init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client` and `stdio.Channel.output`. Migration: none, for a program that makes its channel with `stdio.Channel.init`.
+- parley is on strand 0.20, strand-schema 0.4, uplink 0.17 and clearance 0.10: a program that uses one of them beside it moves to it.
 - `stdio.Out` is `Peer.Out`, its members as they were: `Peer.Out.beginFn`, `Peer.Out.endFn`, `Peer.Out.keepAliveFn`, `Peer.Out.resumes`, `Peer.Out.Error` and `Peer.Out.Lines` for `stdio.Out.beginFn`, `stdio.Out.endFn`, `stdio.Out.keepAliveFn`, `stdio.Out.resumes`, `stdio.Out.Error` and `stdio.Out.Lines`. `stdio.Connection.init` takes one. Migration: write `parley.Peer.Out` for `parley.stdio.Out`.
 - `stdio.Outgoing` is gone, with its fields `stdio.Outgoing.cut`, `stdio.Outgoing.rest`, `stdio.Outgoing.sent`, `stdio.Outgoing.after` and `stdio.Outgoing.torn`. Nothing outside parley could write with one. Migration: a program that writes messages of its own over an `Out` makes a `Peer` on it, and calls `Peer.send`.
 - Private fields of `stdio.Channel` and `stdio.Connection` changed. Gone: `stdio.Channel.lines`, `stdio.Channel.turn`, `stdio.Channel.messages`, `stdio.Channel.ended`, `stdio.Channel.waiting`, `stdio.Channel.asked`, `stdio.Connection.out`, `stdio.Connection.taking` and `stdio.Connection.jobs`. New, each set by `init` or its default: `stdio.Channel.peer`, `stdio.Channel.handler`, `stdio.Channel.client`, `stdio.Channel.output`, `stdio.Connection.peer`, `stdio.Connection.handler` and `stdio.Connection.streams`. Migration: none, for a program that makes them with `stdio.Channel.init` and `stdio.Connection.init`.
@@ -32,6 +34,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A server over stdio or HTTP+SSE goes on reading while a refusal it made waits for a client that does not read: refusals go out on a task of their own, in the order they were made, each before any answer written after it.
 - The conversation with a `process.Child` that exits by itself ends within `process.Options.grace`, and its requests fail with `error.Closed`; where something it started held its standard output, they waited for their timeouts. With `process.Options.descendants` as `.contain`, what the server started is ended as soon as it exits. `stdio.Channel.exited` is the same for a program that starts its server itself.
 - `stdio.Channel` answers a request of the server's that is longer than the client reads, or that is no valid request, with a refusal under its id; it was passed over, and the server waited. One the server cancels before it is answered is not answered.
+- Pins strand 0.20.0, strand-schema 0.4.0, uplink 0.17.0, clearance 0.10.0 and conduit 0.14.1; development on preflight
+  0.28.0.
 
 ### Fixed
 
@@ -474,7 +478,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `wire`: JSON-RPC 2.0 as MCP speaks it. `decode` reads a message's envelope and tells a request, a notification, a result and an error apart, leaving `params` and `result` as their bytes; a refusal names its code and, when it could be read, the id. `writeRequest`, `writeNotification`, `writeResult` (and `beginResult`/`endResult` around a result written in place) and `writeFailure`.
 - `Revision`: the protocol revisions parley speaks.
 
-[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/pedronaugusto/parley/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/pedronaugusto/parley/compare/v0.12.0...v0.13.0
 [0.8.1]: https://github.com/pedronaugusto/parley/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/pedronaugusto/parley/compare/v0.7.0...v0.8.0
