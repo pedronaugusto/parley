@@ -48,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
     return error.TypesDiffer;
 }
 
-const max_file: aegis.units.Bytes(usize) = .literal("8MiB");
+const max_file: aegis.units.Bytes(u64) = .literal("8MiB");
 
 // The model.
 
