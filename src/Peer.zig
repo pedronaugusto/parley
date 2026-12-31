@@ -1339,11 +1339,11 @@ fn writeResult(p: *const Peer, w: *Writer, id: jsonrpc.Id, result: anytype) (All
 }
 
 /// `value` as JSON, its absent optionals left out. An empty literal is `{}`,
-/// which strand takes for an empty array. No limit of the peer's holds it: how
+/// which strand takes for an empty array, and a `void` is null. No limit of the peer's holds it: how
 /// much the other side reads is its own to say.
 fn writeValue(p: *const Peer, w: *Writer, value: anytype) (Allocator.Error || ValueError)!void {
     const T = @TypeOf(value);
-    if (T == @TypeOf(null)) return w.writeAll("null") catch return error.OutOfMemory;
+    if (T == @TypeOf(null) or T == void) return w.writeAll("null") catch return error.OutOfMemory;
     if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return w.writeAll("{}") catch return error.OutOfMemory;
     const limits = limitsFor(.fromRaw(std.math.maxInt(u32)));
     strand.json.write(w, value, .{ .gpa = p.gpa, .nulls = .omit, .limits = limits }) catch |err| return switch (err) {

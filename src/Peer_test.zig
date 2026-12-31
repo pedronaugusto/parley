@@ -605,7 +605,7 @@ fn runQuietly(peer: *Peer, io: Io, in: aegis.io.ReadEnd, handler: *Peer.Handler)
     peer.run(io, in, handler) catch |err| switch (err) {
         // The test's end cancels it, or closes what it writes to.
         error.Canceled, error.WriteFailed, error.ReadFailed => {},
-        error.OutOfMemory, error.ConcurrencyUnavailable => |e| std.debug.panic("the peer stopped reading: {t}", .{e}),
+        error.OutOfMemory, error.ConcurrencyUnavailable, error.Unframed => |e| std.debug.panic("the peer stopped reading: {t}", .{e}),
     };
 }
 

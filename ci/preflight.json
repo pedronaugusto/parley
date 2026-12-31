@@ -33,6 +33,13 @@
         "parley"
       ]
     },
+    "zig build docs -- lsp": {
+      "source": "examples/usage.zig",
+      "region": "lsp",
+      "imports": [
+        "parley"
+      ]
+    },
     "zig build docs -- client": {
       "source": "examples/usage.zig",
       "region": "client",

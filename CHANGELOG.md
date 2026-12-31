@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `Peer.initLines` is `Peer.initStream`: it writes lines or headers, as `Peer.Options.framing` says. Migration: the new name; lines are the default.
+- `Peer.RunError` has `Unframed`, which comes of a stream of headers alone. Migration: a switch over every error of `Peer.run` names it.
+
+### Added
+
+- `parley.lsp`: the Language Server Protocol, version 3.18, for either side, in parts. `lsp.types` has every type and message of the protocol under its name, written from the protocol's own model by `bay lsp-types`; a word or a number a later version adds is kept. `lsp.peer_options` has a `Peer` speak it, and `lsp.ask`, `lsp.tell` and `lsp.read` do so with those types. `lsp.Lifecycle` says what a server may do before `initialize` and after `shutdown`; `lsp.Documents` keeps the open documents' texts as the client's changes leave them; `lsp.text` turns positions into byte offsets and back in UTF-8, UTF-16 or UTF-32, and applies edits; `lsp.tokens` writes and reads semantic tokens; `lsp.uri` turns a file's URI into its path and back. `lsp.With` puts a server's own members among a type's.
+- `Peer.Options.framing`: a message a line, or each after its length (`Content-Length`), read and written alike. A stream that does not say where a message ends is `Peer.RunError.Unframed`.
+- `Peer.Options.invalid_unicode`: whether a message with half of a surrogate pair in it is refused or read, as some clients send one.
+- `Peer.Cancel.member`: the member of the canceling notice that names the request, `requestId` unless it is said.
+- `Peer.Out.headFn` and `Peer.Out.Headers`: what goes before each message of an `Out`, which is given the message's length, and the `Out` that writes it as `Content-Length`. `Peer.Out.longest_head` is the most of it.
+
 ## [0.14.0] - 2026-12-31
 
 ### Breaking

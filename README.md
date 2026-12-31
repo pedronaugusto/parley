@@ -6,8 +6,9 @@ revision has it; the session revisions before it (2025-11-25 and 2025-06-18,
 which Codex and Claude Code speak today, and 2025-03-26 and 2024-11-05 for the
 clients that still do) are served above the core, from the same handlers.
 Transports: stdio, Streamable HTTP, and 2024-11-05's HTTP+SSE on the server's
-side, on [uplink](https://github.com/pedronaugusto/uplink). Beside it is a client
-of the Agent Client Protocol (ACP), for a program that runs a coding agent.
+side, on [uplink](https://github.com/pedronaugusto/uplink). Beside it are a client
+of the Agent Client Protocol (ACP), for a program that runs a coding agent, and
+the parts of the Language Server Protocol (LSP), for an editor or a server.
 
 Work in progress toward the public cut: the server, the client, the tasks
 extension and authorization are built.
@@ -513,6 +514,79 @@ fn talk(io: Io, gpa: std.mem.Allocator, in: *Io.Reader, out: *Io.Writer) !bool {
 ```
 <!-- END GENERATED -->
 
+A language server, on `parley.lsp`'s parts:
+
+<!-- BEGIN GENERATED zig build docs -- lsp -->
+```zig
+const parley = @import("parley");
+
+/// A language server that says of a place in a text which line it is.
+const LineServer = struct {
+    const lsp = parley.lsp;
+
+    handler: parley.Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
+    lifecycle: lsp.Lifecycle = .{},
+    documents: lsp.Documents,
+
+    fn asked(h: *parley.Peer.Handler, io: Io, request: *parley.Peer.Incoming) parley.Peer.Handler.Error!void {
+        const server: *LineServer = @alignCast(@fieldParentPtr("handler", h));
+        const answer = switch (server.lifecycle.request(request.method)) {
+            .refused => |why| return request.refuse(io, why.code, why.message, null),
+            .initialize => started: {
+                server.lifecycle.started();
+                break :started request.answerLater(io, lsp.types.InitializeResult{ .capabilities = .{
+                    .text_document_sync = .{ .text_document_sync_kind = .incremental },
+                    .hover_provider = .{ .boolean = true },
+                } });
+            },
+            .shutdown => request.answerLater(io, {}),
+            .other => server.hover(io, request),
+        };
+        answer catch |err| switch (err) {
+            error.NotJson => {}, // it was refused, as an internal error
+            else => |e| return e,
+        };
+    }
+
+    fn hover(server: *LineServer, io: Io, request: *parley.Peer.Incoming) !void {
+        const Hover = lsp.types.HoverRequest;
+        if (!std.mem.eql(u8, request.method, Hover.method)) return request.refuse(io, .method_not_found, "no such method", null);
+        var arena: std.heap.ArenaAllocator = .init(server.documents.gpa);
+        defer arena.deinit();
+        const params = lsp.read(Hover.Params, arena.allocator(), request.params, .literal("1MiB")) catch
+            return request.refuse(io, .invalid_params, "these are no params of a hover", null);
+        const text = try arena.allocator().print("line {d}", .{params.position.line + 1});
+        return request.answerLater(io, lsp.types.Hover{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = text } } });
+    }
+
+    fn told(h: *parley.Peer.Handler, _: Io, arena: std.mem.Allocator, notification: parley.wire.Notification) parley.Peer.Handler.Error!void {
+        const server: *LineServer = @alignCast(@fieldParentPtr("handler", h));
+        switch (server.lifecycle.notification(notification.method)) {
+            .exit => return error.Ended,
+            .ignored => return,
+            .heard => {},
+        }
+        const Change = lsp.types.DidChangeTextDocumentNotification;
+        if (std.mem.eql(u8, notification.method, Change.method)) {
+            const params = lsp.read(Change.Params, arena, notification.params, .literal("1MiB")) catch return;
+            _ = try server.documents.change(params);
+        }
+    }
+};
+
+/// Serves an editor over two streams until it says to exit; what the process
+/// ends with.
+fn serveEditor(io: Io, gpa: std.mem.Allocator, in: *Io.Reader, out: *Io.Writer) !u8 {
+    var server: LineServer = .{ .documents = .init(gpa, .utf_16) };
+    defer server.documents.deinit();
+    var peer: parley.Peer = .initStream(gpa, .causeless(out), parley.lsp.peer_options);
+    defer peer.deinit(io);
+    try peer.run(io, .causeless(in), &server.handler);
+    return server.lifecycle.status();
+}
+```
+<!-- END GENERATED -->
+
 ## Design
 
 How parley serves each revision, its transports, the client, limits and authorization, and why:
@@ -536,6 +610,11 @@ ACP version 1, the client's side, over a process's streams. Not built: version
 2, the agent's side, and an agent's use of the program's files, terminals and
 forms, none of which it is told it has. Its proof is a scripted agent and the
 protocol's own examples and schema.
+
+LSP 3.18 for either side: every type and message, the conversation over a pair
+of streams, and what a server keeps of a session and its documents. Not built:
+a server that schedules its work, sockets and pipes by name, and notebooks'
+documents kept as text ones are. Its proof is the protocol's own model.
 
 No 32-bit targets.
 

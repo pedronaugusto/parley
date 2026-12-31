@@ -151,6 +151,38 @@ pub fn dev(b: *std.Build, tools: type) void {
 
     const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = optimize }).module("shakedown");
 
+    // parley.lsp's types are written from the protocol's model of itself. The
+    // generator runs on the build host, for its baseline CPU: in CI a binary
+    // built on one runner runs on another.
+    const host = b.resolveTargetQuery(.{ .cpu_model = .baseline });
+    const generator = b.addExecutable(.{
+        .name = "lsp-types",
+        .root_module = b.createModule(.{
+            .root_source_file = p.path("tools/lsp_types.zig"),
+            .target = host,
+            .optimize = .safe,
+            .imports = &.{
+                .{ .name = "aegis", .module = p.dependency("aegis", .{ .target = host, .optimize = .safe }).module("aegis") },
+                .{ .name = "strand", .module = p.dependency("strand", .{ .target = host, .optimize = .safe }).module("strand") },
+            },
+        }),
+    });
+    const model_and_types: []const []const u8 = &.{ "testdata/lsp/metaModel.json", "src/lsp/types.zig" };
+    const write_types = b.addRunArtifact(generator);
+    write_types.setCwd(p.path("."));
+    write_types.addArgs(model_and_types);
+    write_types.has_side_effects = true;
+    b.step("lsp-types", "Write src/lsp/types.zig from testdata/lsp/metaModel.json").dependOn(&write_types.step);
+    const compare_types = b.addRunArtifact(generator);
+    compare_types.setCwd(p.path("."));
+    compare_types.addArgs(model_and_types);
+    compare_types.addArg("--check");
+    compare_types.has_side_effects = true;
+    const check_types = b.step("check-lsp-types", "Fail unless src/lsp/types.zig is what the generator writes");
+    check_types.dependOn(&compare_types.step);
+    test_step.dependOn(check_types);
+    check.dependOn(&generator.step);
+
     // The suite alone, in the mode asked for: what ThreadSanitizer runs.
     // parley's own tests run in its module; those of the modules beside it
     // are one more program, as each in its own compiled uplink and cloak again.

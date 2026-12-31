@@ -23,6 +23,7 @@ pub fn main(init: std.process.Init) !void {
     try withSkills(io, gpa);
     try withViews(io, gpa);
     try ownProtocol(io, gpa);
+    try withEditor(io, gpa);
     const self = try std.process.executablePathAlloc(io, init.arena.allocator());
     try overProcess(io, gpa, self);
     try withAgent(io, gpa, self);
@@ -310,6 +311,96 @@ fn ownProtocol(io: Io, gpa: std.mem.Allocator) !void {
     defer out.deinit();
     std.debug.assert(try talk(io, gpa, &in, &out.writer));
     std.debug.assert(std.mem.find(u8, out.written(), "{\"version\":\"1.0.0\"}") != null);
+}
+
+// --- README:lsp ---
+/// A language server that says of a place in a text which line it is.
+const LineServer = struct {
+    const lsp = parley.lsp;
+
+    handler: parley.Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
+    lifecycle: lsp.Lifecycle = .{},
+    documents: lsp.Documents,
+
+    fn asked(h: *parley.Peer.Handler, io: Io, request: *parley.Peer.Incoming) parley.Peer.Handler.Error!void {
+        const server: *LineServer = @alignCast(@fieldParentPtr("handler", h));
+        const answer = switch (server.lifecycle.request(request.method)) {
+            .refused => |why| return request.refuse(io, why.code, why.message, null),
+            .initialize => started: {
+                server.lifecycle.started();
+                break :started request.answerLater(io, lsp.types.InitializeResult{ .capabilities = .{
+                    .text_document_sync = .{ .text_document_sync_kind = .incremental },
+                    .hover_provider = .{ .boolean = true },
+                } });
+            },
+            .shutdown => request.answerLater(io, {}),
+            .other => server.hover(io, request),
+        };
+        answer catch |err| switch (err) {
+            error.NotJson => {}, // it was refused, as an internal error
+            else => |e| return e,
+        };
+    }
+
+    fn hover(server: *LineServer, io: Io, request: *parley.Peer.Incoming) !void {
+        const Hover = lsp.types.HoverRequest;
+        if (!std.mem.eql(u8, request.method, Hover.method)) return request.refuse(io, .method_not_found, "no such method", null);
+        var arena: std.heap.ArenaAllocator = .init(server.documents.gpa);
+        defer arena.deinit();
+        const params = lsp.read(Hover.Params, arena.allocator(), request.params, .literal("1MiB")) catch
+            return request.refuse(io, .invalid_params, "these are no params of a hover", null);
+        const text = try arena.allocator().print("line {d}", .{params.position.line + 1});
+        return request.answerLater(io, lsp.types.Hover{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = text } } });
+    }
+
+    fn told(h: *parley.Peer.Handler, _: Io, arena: std.mem.Allocator, notification: parley.wire.Notification) parley.Peer.Handler.Error!void {
+        const server: *LineServer = @alignCast(@fieldParentPtr("handler", h));
+        switch (server.lifecycle.notification(notification.method)) {
+            .exit => return error.Ended,
+            .ignored => return,
+            .heard => {},
+        }
+        const Change = lsp.types.DidChangeTextDocumentNotification;
+        if (std.mem.eql(u8, notification.method, Change.method)) {
+            const params = lsp.read(Change.Params, arena, notification.params, .literal("1MiB")) catch return;
+            _ = try server.documents.change(params);
+        }
+    }
+};
+
+/// Serves an editor over two streams until it says to exit; what the process
+/// ends with.
+fn serveEditor(io: Io, gpa: std.mem.Allocator, in: *Io.Reader, out: *Io.Writer) !u8 {
+    var server: LineServer = .{ .documents = .init(gpa, .utf_16) };
+    defer server.documents.deinit();
+    var peer: parley.Peer = .initStream(gpa, .causeless(out), parley.lsp.peer_options);
+    defer peer.deinit(io);
+    try peer.run(io, .causeless(in), &server.handler);
+    return server.lifecycle.status();
+}
+// --- README:lsp ---
+
+fn withEditor(io: Io, gpa: std.mem.Allocator) !void {
+    const messages = [_][]const u8{
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+        ,
+        \\{"jsonrpc":"2.0","method":"initialized","params":{}}
+        ,
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///a"},"position":{"line":6,"character":0}}}
+        ,
+        \\{"jsonrpc":"2.0","id":3,"method":"shutdown"}
+        ,
+        \\{"jsonrpc":"2.0","method":"exit"}
+        ,
+    };
+    var sent: Io.Writer.Allocating = .init(gpa);
+    defer sent.deinit();
+    for (messages) |message| try sent.writer.print("Content-Length: {d}\r\n\r\n{s}", .{ message.len, message });
+    var in: Io.Reader = .fixed(sent.written());
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    std.debug.assert(try serveEditor(io, gpa, &in, &out.writer) == 0);
+    std.debug.assert(std.mem.find(u8, out.written(), "line 7") != null);
 }
 
 fn withSkills(io: Io, gpa: std.mem.Allocator) !void {

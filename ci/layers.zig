@@ -6,6 +6,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/peer/Writing.zig",
         "src/peer/Lines.zig",
         "src/peer/Asks.zig",
+        "src/peer/Headers.zig",
     } },
     .{ .name = "a conversation", .patterns = &.{"src/Peer.zig"} },
     .{ .name = "protocol", .patterns = &.{
@@ -56,6 +57,18 @@ pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "a session with an agent", .patterns = &.{"src/acp/Session.zig"} },
     .{ .name = "ACP's client", .patterns = &.{"src/acp/Client.zig"} },
     .{ .name = "ACP", .patterns = &.{"src/acp.zig"} },
+    .{ .name = "how LSP's fields read", .patterns = &.{"src/lsp/fields.zig"} },
+    .{ .name = "LSP's types", .patterns = &.{"src/lsp/types.zig"} },
+    .{ .name = "LSP's places in a text", .patterns = &.{
+        "src/lsp/text.zig",
+        "src/lsp/uri.zig",
+    } },
+    .{ .name = "LSP's parts", .patterns = &.{
+        "src/lsp/Lifecycle.zig",
+        "src/lsp/Documents.zig",
+        "src/lsp/tokens.zig",
+    } },
+    .{ .name = "LSP", .patterns = &.{"src/lsp.zig"} },
     .{ .name = "public", .patterns = &.{"src/parley.zig"} },
     .{ .name = "HTTP headers", .patterns = &.{"src/http/headers.zig"} },
     .{ .name = "HTTP guard", .patterns = &.{"src/http/guard.zig"} },

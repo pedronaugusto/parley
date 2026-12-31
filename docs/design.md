@@ -105,6 +105,17 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   | cut partway, out of time or its task canceled | nothing is left to mark. Canceled or not, the rest goes out before the next message, and `session/cancel` right behind it: every agent has that, and `$/cancel_request` is optional |
   | answered | nothing |
 
+- **LSP is parts, not a framework** (`parley.lsp`). What a server knows and how it schedules its work are its own:
+  one may answer on the task that reads, in order, or hand each `Peer.Incoming` to a task. `Lifecycle` and
+  `Documents` are values it holds and asks, and do no input or output.
+- **LSP's types are written from the protocol's model of itself** (`tools/lsp_types.zig`, from
+  `testdata/lsp/metaModel.json`), every one, and `bay test` holds the file to it. A type has the protocol's name; a
+  choice the protocol leaves unnamed has its type's and its member's (`HoverContents`). Members are in this
+  language's case. One left out is null, and one that may be null besides is an optional of an optional. Sets of
+  words and numbers are open. In a choice between records the one that asks for more is tried first. The tests read
+  and write back whatever the model allows.
+- **An edit counted in a text nobody has is not applied**: after a change that could not be read a document's text is
+  null until the client gives it whole. A guess would put the next edit in another place.
 - **Not built:** ACP version 2, its agent side, files, terminals and elicitation for an agent, `session/fork` (all but
   the agent side reachable by `Client.request` and `Client.Handlers`); HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).
@@ -198,6 +209,10 @@ refused under its own id. At the end of the input what was read is handed on fir
 is told, then the handler hears the end. `Peer.finish` waits for the answers still worked out, as long as they take;
 a side that does not take a message being written for it within `Options.last_writes` (30 s, twice that at most) is
 taken for gone, and nothing more is written.
+
+Messages lie in the stream one a line, or each after a header with its length (`Options.framing`). One longer than
+`Options.message` goes by unheld, by its length, and is refused under its id. Where a header has no length, nothing
+after it can be found, and the reading ends as `Unframed`.
 
 **stdio.** One message a line. Each request is a task of its own: a long tool
 holds up nothing behind it, and `notifications/cancelled` cancels its task,
