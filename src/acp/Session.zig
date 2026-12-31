@@ -410,7 +410,7 @@ const Opening = struct {
 };
 
 /// The request that opens a session again, until it is answered.
-const Reopening = struct {
+pub const Reopening = struct {
     /// Its id is null until it is sent.
     ask: Peer.Ask = .{ .answeredFn = answered },
     /// Where its answer is told: the queue's once it is.
