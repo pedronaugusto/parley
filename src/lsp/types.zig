@@ -1232,13 +1232,13 @@ pub const InitializeParams = struct {
     /// The rootPath of the workspace. Is null
     /// if no folder is open.
     ///
-    /// Deprecated: in favour of rootUri.
+    /// The protocol has deprecated it: in favour of rootUri.
     root_path: ??[]const u8 = null,
     /// The rootUri of the workspace. Is null if no
     /// folder is open. If both `rootPath` and `rootUri` are set
     /// `rootUri` wins.
     ///
-    /// Deprecated: in favour of workspaceFolders.
+    /// The protocol has deprecated it: in favour of workspaceFolders.
     root_uri: ?DocumentUri,
     /// The capabilities provided by the client (editor or tool)
     capabilities: ClientCapabilities,
@@ -1540,7 +1540,7 @@ pub const CompletionItem = struct {
     /// A human-readable string that represents a doc-comment.
     documentation: ?CompletionItemDocumentation = null,
     /// Indicates if this item is deprecated.
-    /// Deprecated: Use `tags` instead.
+    /// The protocol has deprecated it: Use `tags` instead.
     deprecated: ?bool = null,
     /// Select this item when showing.
     ///
@@ -1968,7 +1968,7 @@ pub const DocumentSymbolParams = struct {
 pub const SymbolInformation = struct {
     /// Indicates if this symbol is deprecated.
     ///
-    /// Deprecated: Use tags instead
+    /// The protocol has deprecated it: Use tags instead
     deprecated: ?bool = null,
     /// The location of this symbol. The location's range is used by a tool
     /// to reveal the location in the editor. If the symbol is selected in the
@@ -2011,7 +2011,7 @@ pub const DocumentSymbol = struct {
     tags: ?[]const SymbolTag = null,
     /// Indicates if this symbol is deprecated.
     ///
-    /// Deprecated: Use tags instead
+    /// The protocol has deprecated it: Use tags instead
     deprecated: ?bool = null,
     /// The range enclosing this symbol not including leading/trailing whitespace but everything else
     /// like comments. This information is typically used to determine if the clients cursor is
@@ -4615,7 +4615,7 @@ pub const TextDocumentContentChangePartial = struct {
     range: Range,
     /// The optional length of the range that got replaced.
     ///
-    /// Deprecated: use range instead.
+    /// The protocol has deprecated it: use range instead.
     range_length: ?u32 = null,
     /// The new text for the provided range.
     text: []const u8,
@@ -4667,7 +4667,7 @@ pub const ServerCompletionItemOptions = struct {
     pub const strand = .{ .rename_all = .camel_case };
 };
 
-/// Deprecated: use MarkupContent instead.
+/// The protocol has deprecated it: use MarkupContent instead.
 pub const MarkedStringWithLanguage = struct {
     language: []const u8,
     value: []const u8,
@@ -6257,7 +6257,7 @@ pub const TextDocumentContentChangeEvent = union(enum) {
 /// ```
 ///
 /// Note that markdown strings will be sanitized - that means html will be escaped.
-/// Deprecated: use MarkupContent instead.
+/// The protocol has deprecated it: use MarkupContent instead.
 pub const MarkedString = union(enum) {
     string: []const u8,
     marked_string_with_language: MarkedStringWithLanguage,
@@ -8050,15 +8050,15 @@ pub const WorkspaceSymbolRequest = struct {
 };
 
 pub const WorkspaceSymbolRequestPartialResult = union(enum) {
-    symbol_information_array: []const SymbolInformation,
     workspace_symbol_array: []const WorkspaceSymbol,
+    symbol_information_array: []const SymbolInformation,
 
     pub const strand = .{ .untagged = true };
 };
 
 pub const WorkspaceSymbolRequestResult = union(enum) {
-    symbol_information_array: []const SymbolInformation,
     workspace_symbol_array: []const WorkspaceSymbol,
+    symbol_information_array: []const SymbolInformation,
 
     pub const strand = .{ .untagged = true };
 };
