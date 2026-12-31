@@ -348,7 +348,7 @@ const Generator = struct {
         const name = try g.arena.print("{s}{s}", .{ if (d.by[0] == '_') d.by[1..] else d.by, try pascal(g.arena, p.name) });
         // The choice of an extended type's member is written with that type.
         const is_new = d.by[0] == '_' or std.mem.eql(u8, d.by, of);
-        const whole, const nullable = withoutNull(p.type);
+        const whole, const nullable = withoutNull(&p.type);
         const inner = try g.spelled(whole, name, is_new);
         // A type that is in itself is behind a pointer.
         const held = if (whole.len == 1 and whole[0] == .reference and std.mem.eql(u8, whole[0].reference.name, of)) try g.arena.print("*const {s}", .{inner}) else inner;
@@ -364,8 +364,9 @@ const Generator = struct {
     }
 
     /// The choices of a type without null among them, and whether it was.
-    fn withoutNull(t: Type) struct { []const Type, bool } {
-        if (t != .@"or") return .{ &.{t}, false };
+    /// They are `t`'s, or `t` itself, and live as long.
+    fn withoutNull(t: *const Type) struct { []const Type, bool } {
+        if (t.* != .@"or") return .{ t[0..1], false };
         const items = t.@"or".items;
         const last = items[items.len - 1];
         if (last == .base and std.mem.eql(u8, last.base.name, "null")) return .{ items[0 .. items.len - 1], true };
@@ -389,7 +390,7 @@ const Generator = struct {
             .array => |a| try g.arena.print("[]const {s}", .{try g.typeOf(a.element.*, name, is_new)}),
             .map => |m| try g.arena.print("Pairs({s}, {s})", .{ try g.typeOf(m.key.*, name, is_new), try g.typeOf(m.value.*, name, is_new) }),
             .@"or" => {
-                const items, const nullable = withoutNull(t);
+                const items, const nullable = withoutNull(&t);
                 if (nullable) return refuse(name, t);
                 return g.spelled(items, name, is_new);
             },
@@ -655,7 +656,7 @@ const Generator = struct {
         const t: Type = given orelse .{ .base = .{ .name = "null" } };
         // Nothing, or null alone.
         if (t == .base and std.mem.eql(u8, t.base.name, "null")) return w.print("pub const {s} = void;\n", .{name});
-        const items, const nullable = withoutNull(t);
+        const items, const nullable = withoutNull(&t);
         const type_name = try g.arena.print("{s}{s}", .{ of, name });
         try w.print("pub const {s} = {s}{s};\n", .{ name, if (nullable) "?" else "", try g.spelled(items, type_name, true) });
     }
