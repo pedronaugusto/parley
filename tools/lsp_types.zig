@@ -16,8 +16,9 @@
 //! - A type has the members of those it extends as its own.
 //! - A member that may be left out is null then. One that has to be there and
 //!   may be null is written so, and one that may be either is null twice over.
-//! - A choice is read as the first arm that fits. The arm that asks for more
-//!   stands first, and one that another holds whole is left out.
+//! - A choice is read as the first arm that fits. The arm that asks for more,
+//!   or for a member another has not, stands first, and one that another holds
+//!   whole is left out.
 //! - Every set of words or numbers is open: what a later version adds is kept.
 const std = @import("std");
 const aegis = @import("aegis");
@@ -477,9 +478,31 @@ const Generator = struct {
         return true;
     }
 
+    /// Whether `t` is read before `other`: against each type `other` may be,
+    /// each that `t` may be asks for more.
     fn asksMore(g: *Generator, t: Type, other: Type) Error!bool {
-        const mine = try g.membersOf(t) orelse return false;
-        const theirs = try g.membersOf(other) orelse return false;
+        const mine = try g.shapesOf(t);
+        const theirs = try g.shapesOf(other);
+        for (mine) |a| for (theirs) |b| if (!asksMoreThan(a, b)) return false;
+        return mine.len != 0 and theirs.len != 0;
+    }
+
+    /// The members of each type a value of `t` may be; none where one of them
+    /// has none.
+    fn shapesOf(g: *Generator, t: Type) Error![]const []const Declared {
+        if (try g.membersOf(t)) |all| return g.arena.dupe([]const Declared, &.{all});
+        if (t != .reference) return &.{};
+        const named = g.aliasOf(t.reference.name) orelse return &.{};
+        if (named.type != .@"or") return &.{};
+        var shapes: std.ArrayList([]const Declared) = .empty;
+        for (named.type.@"or".items) |item| try shapes.append(g.arena, try g.membersOf(item) orelse return &.{});
+        return shapes.items;
+    }
+
+    /// What `mine` asks for is all `theirs` does and more, or a member that
+    /// `theirs` has not, which would be lost in it, and not the other way.
+    fn asksMoreThan(mine: []const Declared, theirs: []const Declared) bool {
+        if (asksUnknown(mine, theirs)) return !asksUnknown(theirs, mine);
         for (theirs) |d| if (asksFor(d.property)) {
             const same = find(mine, d.property.name) orelse return false;
             if (!asksFor(same)) return false;
@@ -488,6 +511,11 @@ const Generator = struct {
             const same = find(theirs, d.property.name) orelse return true;
             if (!asksFor(same)) return true;
         };
+        return false;
+    }
+
+    fn asksUnknown(mine: []const Declared, theirs: []const Declared) bool {
+        for (mine) |d| if (asksFor(d.property) and find(theirs, d.property.name) == null) return true;
         return false;
     }
 

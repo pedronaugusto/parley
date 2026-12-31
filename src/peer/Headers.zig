@@ -174,7 +174,7 @@ const Stepped = struct {
     fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
         const s: *Stepped = @alignCast(@fieldParentPtr("interface", r));
         if (s.rest.len == 0) return error.EndOfStream;
-        const n = try w.write(limit.slice(s.rest[0..@min(s.step, s.rest.len)]));
+        const n = try w.write(limit.sliceConst(s.rest[0..@min(s.step, s.rest.len)]));
         s.rest = s.rest[n..];
         return n;
     }

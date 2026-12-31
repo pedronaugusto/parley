@@ -500,7 +500,7 @@ test "messages framed by their length are read and answered so, one too long and
     // Its length is counted, and nothing of it kept.
     try requests[0].answerWith(io, Crossing.Echo{ .params = "[1,\"é\"]" });
     try requests[1].answer(io, .{});
-    try testing.expectEqualStrings(headed("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":[1,\"é\"]}") ++
+    try testing.expectEqualStrings(comptime headed("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":[1,\"é\"]}") ++
         headed("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{}}"), desk.out.written());
 }
 
