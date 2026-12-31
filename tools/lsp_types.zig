@@ -300,8 +300,8 @@ const Generator = struct {
             } else try all.append(g.arena, .{ .by = s.name, .property = p });
         }
         for ([_][]const Type{ s.extends, s.mixins }) |bases| for (bases) |extended| {
-            if (extended != .reference) return error.Unsupported;
-            try g.collect(all, g.structureOf(extended.reference.name) orelse return error.Unsupported);
+            if (extended != .reference) return refuse(s.name, extended);
+            try g.collect(all, g.structureOf(extended.reference.name) orelse return refuse(s.name, extended));
         };
     }
 
@@ -384,23 +384,34 @@ const Generator = struct {
 
     fn typeOf(g: *Generator, t: Type, name: []const u8, is_new: bool) Error![]const u8 {
         return switch (t) {
-            .base => |b| base(b.name) orelse error.Unsupported,
+            .base => |b| base(b.name) orelse refuse(name, t),
             .reference => |r| r.name,
             .array => |a| try g.arena.print("[]const {s}", .{try g.typeOf(a.element.*, name, is_new)}),
             .map => |m| try g.arena.print("Pairs({s}, {s})", .{ try g.typeOf(m.key.*, name, is_new), try g.typeOf(m.value.*, name, is_new) }),
             .@"or" => {
                 const items, const nullable = withoutNull(t);
-                if (nullable) return error.Unsupported;
+                if (nullable) return refuse(name, t);
                 return g.spelled(items, name, is_new);
             },
             .tuple => |tuple| {
                 const first = try g.typeOf(tuple.items[0], name, is_new);
-                for (tuple.items[1..]) |item| if (!std.mem.eql(u8, first, try g.typeOf(item, name, is_new))) return error.Unsupported;
+                for (tuple.items[1..]) |item| if (!std.mem.eql(u8, first, try g.typeOf(item, name, is_new))) return refuse(name, t);
                 return try g.arena.print("[{d}]{s}", .{ tuple.items.len, first });
             },
-            .literal => |l| if (l.value.properties.len == 0) "struct {}" else error.Unsupported,
-            .@"and", .stringLiteral => error.Unsupported,
+            .literal => |l| if (l.value.properties.len == 0) "struct {}" else refuse(name, t),
+            .@"and", .stringLiteral => refuse(name, t),
         };
+    }
+
+    /// A type of the model that has no spelling here, and where it is.
+    fn refuse(name: []const u8, t: Type) error{Unsupported} {
+        const what = switch (t) {
+            .base => |b| b.name,
+            .reference => |r| r.name,
+            else => "of no name",
+        };
+        std.log.err("{s}: a type of the kind {t} ({s}), which the generator does not spell", .{ name, t, what });
+        return error.Unsupported;
     }
 
     fn base(name: []const u8) ?[]const u8 {
@@ -522,7 +533,7 @@ const Generator = struct {
             .tuple => "tuple",
             .map => "map",
             .literal => "empty",
-            .@"or", .@"and", .stringLiteral => error.Unsupported,
+            .@"or", .@"and", .stringLiteral => refuse("an arm", t),
         };
     }
 
