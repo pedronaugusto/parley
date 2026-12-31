@@ -171,7 +171,7 @@ fn generate(arena: Allocator, model: Model) ![]const u8 {
     var g: Generator = .{ .arena = arena, .model = model, .out = .init(arena) };
     try g.write();
     const source = try arena.dupeSentinel(u8, g.out.written(), 0);
-    const tree = try std.zig.Ast.parse(arena, source, .zig);
+    const tree = try std.zig.Ast.parse(arena, source, .{});
     if (tree.errors.len != 0) {
         std.log.err("what the generator wrote is not Zig, at byte {d}", .{tree.tokenStart(tree.errors[0].token)});
         return error.NotZig;
