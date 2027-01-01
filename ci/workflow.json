@@ -6,7 +6,11 @@
   "compile_timeout_minutes": 19,
   "compile_jobs": {
     "linux": {
-      "ReleaseFast": 2
+      "ReleaseFast": 2,
+      "ReleaseSafe": 2
+    },
+    "riscv64": {
+      "ReleaseSafe": 2
     },
     "macos": {
       "Debug": 2,

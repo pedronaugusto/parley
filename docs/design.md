@@ -113,20 +113,31 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   choice the protocol leaves unnamed has its type's and its member's (`HoverContents`). Members are in this
   language's case. One left out is null, and one that may be null besides is an optional of an optional. Sets of
   words and numbers are open. In a choice between records the one that asks for more is tried first, and the one that
-  asks for less refuses a value with a member of the other's: an edit whose range does not read is no whole text. The
-  tests read and write back whatever the model allows, and the same with one value wrong, which is refused or kept.
+  asks for less refuses a value with a member of the other's: an edit whose range does not read is no whole text. It
+  does not where what the other asks for is of another kind in it: a code action's `command` is an object and a
+  command's a string, so a code action may have an `arguments` of its own. The model is added to in one place: a
+  `DocumentFilter` may be a string, which it calls deprecated and servers still send. The tests read and write back
+  whatever the model allows, and the same with one value wrong, which is refused or kept.
 - **An edit counted in a text nobody has is not applied**: after a change that could not be read a document's text is
   null until the client gives it whole. A guess would put the next edit in another place. A notification has nobody
   waiting to hear that it was lost, so `Peer.Handler.strayFn` hears of every message that names no request and was
   not read, whether or not the other side is told, and `lsp.loseNamed` and `Documents.loseAll` are what to do then.
 - **A text has as many UTF-16 units as the client's.** An edit that begins or ends inside a surrogate pair leaves the
   other half, as U+FFFD: half a pair has no UTF-8. Two halves that one edit brings together are the character they
-  are. A question about such a place is answered for the character.
-- **A position is looked up, not looked for**: a document keeps where its lines start, and where each kibibyte of a
-  long one does, and a change moves them. What a message of many edits costs grows with the edits and the text, and
-  not with the one times the other.
-- **Nesting** is read to 128 deep, strand's bound for a message, and written to 512: an honest answer may nest as
-  deep as the program it is about, and a value that holds itself ends.
+  are. A question about such a place is answered for the character. Halves that come together later are a character to
+  the client, and here stay two: which half a U+FFFD was is not kept. So a text that had one says that it may differ
+  (`Document.mayDiffer`, `text.Lines.may_differ`), from the edit that left it, or the text that came with it, until
+  the client gives the text whole and without one. Every place in it is still where the client has it.
+- **A position is looked up, not looked for**: a document keeps where about each kibibyte of it starts, with its line
+  and character, and a change moves them. Each edit of a message looks at the blocks those are kept in, 64 to 128 to
+  a block, and into the one or two it is in: of a text of 16 MiB at some hundred places, not at 16 thousand.
+- **A document has a greatest length**, `Documents.longest`, 32 MiB unless it is set: a message has a bound, and a text
+  that grows with each has none. A longer one is not kept, as one that was lost. How many documents are open nothing
+  bounds: the client started the server, and says.
+- **Nesting** is read to 128 deep, strand's bound for a message. A request or a notification is written no deeper, and
+  its sender is told at once (`NotJson`): the other side would lose it. An answer is written to 512: an honest one
+  may nest as deep as the program it is about, some readers take it, and a value that holds itself ends. A request
+  too deep to read is refused under its id.
 - **Not built:** ACP version 2, its agent side, files, terminals and elicitation for an agent, `session/fork` (all but
   the agent side reachable by `Client.request` and `Client.Handlers`); HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).

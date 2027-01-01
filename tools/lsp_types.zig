@@ -22,6 +22,8 @@
 //!   same, the one with a member the other has not. One that another holds whole
 //!   is left out.
 //! - Every set of words or numbers is open: what a later version adds is kept.
+//! - A `DocumentFilter` may be a string besides, the language's name, which the
+//!   model describes as deprecated and does not list: servers still send it.
 const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
@@ -500,7 +502,7 @@ const Generator = struct {
         for (items[0..at]) |before| {
             if ((before == .array) != (items[at] == .array)) continue;
             for (try g.recordsOf(before)) |earlier| for (mine) |later| {
-                if (!mayPassFor(earlier, later)) continue;
+                if (!g.mayPassFor(earlier, later)) continue;
                 const asks_more = asksUnknown(earlier, later);
                 for (earlier) |d| {
                     const p = d.property;
@@ -522,16 +524,39 @@ const Generator = struct {
 
     /// Whether a value of `earlier` that does not read as it may read as
     /// `later`, which has not all of its members: `later` asks for nothing that
-    /// `earlier` has not, and no word tells them apart.
-    fn mayPassFor(earlier: []const Declared, later: []const Declared) bool {
+    /// `earlier` has not, and neither a word nor what `earlier` asks for tells
+    /// them apart.
+    fn mayPassFor(g: *const Generator, earlier: []const Declared, later: []const Declared) bool {
         for (later) |d| {
             const same = find(earlier, d.property.name) orelse {
                 if (asksFor(d.property)) return false;
                 continue;
             };
             if (same.type == .stringLiteral and d.property.type == .stringLiteral and !isSame(same.type, d.property.type)) return false;
+            // A `command` that is a string, or an object.
+            if (!asksFor(same)) continue;
+            const one = g.jsonOf(same.type) orelse continue;
+            const other = g.jsonOf(d.property.type) orelse continue;
+            if (one != other) return false;
         }
         return true;
+    }
+
+    /// The one kind of JSON that every value of `t` is; null where there are
+    /// several, or the generator does not say.
+    fn jsonOf(g: *const Generator, t: Type) ?enum { string, number, boolean, object, array } {
+        return switch (t) {
+            .base => |b| {
+                const spelling = base(b.name) orelse return null;
+                if (std.mem.eql(u8, spelling, "bool")) return .boolean;
+                return if (std.ascii.isDigit(spelling[spelling.len - 1])) .number else .string;
+            },
+            .reference => |r| if (g.structureOf(r.name) != null) .object else null,
+            .array, .tuple => .array,
+            .map, .literal => .object,
+            .stringLiteral => .string,
+            .@"or", .@"and" => null,
+        };
     }
 
     /// A type that every value reads as.
@@ -713,7 +738,9 @@ const Generator = struct {
             return;
         }
         if (a.type == .@"or") {
-            try g.choice(a.name, a.documentation, try g.arms(a.type.@"or".items));
+            const is_filter = std.mem.eql(u8, a.name, "DocumentFilter");
+            const more: []const Type = if (is_filter) &.{.{ .base = .{ .name = "string" } }} else &.{};
+            try g.choice(a.name, a.documentation, try g.arms(try std.mem.concat(g.arena, Type, &.{ a.type.@"or".items, more })));
             return g.choices();
         }
         const as = try g.typeOf(a.type, a.name, true);

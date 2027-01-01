@@ -1,5 +1,9 @@
 //! A document is named by a URI, and a file by its path: a `file:` URI turned
 //! into the absolute path it names, and back, percent-escapes read and written.
+//!
+//! A document's name is the client's URI for it, letter for letter: one made of
+//! its path may be spelled another way (`file:///c%3A/a`, `file:///C:/a`), and
+//! the client would take that for another document.
 const std = @import("std");
 const builtin = @import("builtin");
 

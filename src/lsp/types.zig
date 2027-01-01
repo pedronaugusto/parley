@@ -6460,6 +6460,7 @@ pub const LspObject = Raw;
 pub const DocumentFilter = union(enum) {
     notebook_cell_text_document_filter: NotebookCellTextDocumentFilter,
     text_document_filter: TextDocumentFilter,
+    string: []const u8,
 
     pub const strand = .{ .untagged = true };
     pub const strandDeserialize = fields.Choice(@This(), Read).read;
@@ -6468,6 +6469,7 @@ pub const DocumentFilter = union(enum) {
         notebook_cell_text_document_filter: NotebookCellTextDocumentFilter,
         not_notebook: fields.Has("notebook"),
         text_document_filter: TextDocumentFilter,
+        string: []const u8,
 
         pub const strand = .{ .untagged = true };
     };
@@ -8210,16 +8212,6 @@ pub const CodeActionRequestPartialResult = union(enum) {
     code_action: CodeAction,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
-    const Read = union(enum) {
-        command: Command,
-        not_tooltip: fields.Has("tooltip"),
-        not_arguments: fields.Has("arguments"),
-        code_action: CodeAction,
-
-        pub const strand = .{ .untagged = true };
-    };
 };
 
 pub const CodeActionRequestResult = union(enum) {
@@ -8227,16 +8219,6 @@ pub const CodeActionRequestResult = union(enum) {
     code_action: CodeAction,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
-    const Read = union(enum) {
-        command: Command,
-        not_tooltip: fields.Has("tooltip"),
-        not_arguments: fields.Has("arguments"),
-        code_action: CodeAction,
-
-        pub const strand = .{ .untagged = true };
-    };
 };
 
 /// Request to resolve additional information for a given code action.The request's

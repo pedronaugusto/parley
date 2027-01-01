@@ -326,6 +326,83 @@ test "an answer that is none settles the request it names, and a request with th
     }
 }
 
+/// Arrays in one another, `n` of them.
+fn nested(comptime n: usize) []const u8 {
+    return &(@as([n]u8, @splat('[')) ++ @as([n]u8, @splat(']')));
+}
+
+test "a request nested deeper than is read is refused under its id, and only what names none is a stray" {
+    const io = testing.io;
+    for ([_]Peer.Stray{ .refused, .passed_over }) |stray| {
+        var desk: Desk = .{};
+        desk.open(.{ .stray = stray });
+        defer desk.close(io);
+        desk.ear.handler.strayFn = Ear.strayed;
+        for ([_][]const u8{
+            "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"m\",\"params\":" ++ comptime nested(200) ++ "}",
+            // Wherever its id stands.
+            "{\"method\":\"m\",\"params\":" ++ comptime nested(200) ++ ",\"id\":2,\"jsonrpc\":\"2.0\"}",
+        }) |message| try take(&desk.peer, io, &desk.ear, message);
+        try testing.expectEqualStrings("", desk.ear.log.written());
+        try desk.peer.flush(io);
+        var lines = std.mem.splitScalar(u8, desk.out.written(), '\n');
+        try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"error\":{\"code\":-32600,");
+        try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32600,");
+        try testing.expectEqualStrings("", lines.next().?);
+        desk.out.clearRetainingCapacity();
+        const named_none = [_][]const u8{
+            "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":" ++ comptime nested(200) ++ "}",
+            // Which of the two its sender waits under is not known.
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"method\":\"m\",\"params\":" ++ comptime nested(200) ++ "}",
+        };
+        for (named_none) |message| try take(&desk.peer, io, &desk.ear, message);
+        try testing.expectEqualStrings(named_none[0] ++ " " ++ named_none[1] ++ " ", desk.ear.log.written());
+        try desk.peer.flush(io);
+        try testing.expectEqual(if (stray == .refused) named_none.len else 0, std.mem.count(u8, desk.out.written(), "\"id\":null"));
+    }
+}
+
+test "a call is written as deep as the other side reads, and its sender is told of a deeper one" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{});
+    defer desk.close(io);
+    var deep: Noted = .{ .ear = &desk.ear };
+    const too_deep: strand.json.Raw = .{ .bytes = comptime nested(128) };
+    try expect.failure(error.NotJson, desk.peer.notify(io, "n", too_deep));
+    try expect.failure(error.NotJson, desk.peer.begin(io, &deep.ask, "m", too_deep));
+    try desk.expectWritten(io, "");
+    try expect.equal(@as(usize, 0), desk.peer.asks.count(io));
+    // What is written is read, by a peer that takes what the first one sends.
+    try desk.peer.notify(io, "n", strand.json.Raw{ .bytes = comptime nested(127) });
+    var other: Desk = .{};
+    other.open(.{});
+    defer other.close(io);
+    try take(&other.peer, io, &other.ear, std.mem.trimEnd(u8, desk.out.written(), "\n"));
+    try testing.expectEqualStrings("n ", other.ear.log.written());
+}
+
+test "a request too deep for the other side ends as a failure" {
+    const io = testing.io;
+    var desk: Desk = .{};
+    desk.open(.{});
+    defer desk.close(io);
+    var other: Desk = .{};
+    other.open(.{ .stray = .passed_over });
+    defer other.close(io);
+    var deep: Noted = .{ .ear = &desk.ear };
+    deep.ask.id = .{ .integer = 1 };
+    // Written by the program itself, which a peer's `begin` would not.
+    const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\",\"params\":" ++ comptime nested(200) ++ "}";
+    try desk.peer.beginWritten(io, &deep.ask, request);
+    try take(&other.peer, io, &other.ear, request);
+    try other.peer.flush(io);
+    try take(&desk.peer, io, &desk.ear, std.mem.trimEnd(u8, other.out.written(), "\n"));
+    try testing.expect(desk.ear.log.written().len != 0);
+    try testing.expect(!std.mem.eql(u8, desk.ear.log.written(), "malformed "));
+    try expect.equal(@as(usize, 0), desk.peer.asks.count(io));
+}
+
 fn askInVain(peer: *Peer, io: Io) Peer.AskError!void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

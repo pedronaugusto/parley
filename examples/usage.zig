@@ -354,7 +354,8 @@ const LineServer = struct {
         // Null where it is not open, or a change to it was lost.
         const document = server.documents.get(params.text_document.uri);
         const text = (if (document) |it| it.text else null) orelse return request.answerLater(io, @as(Hover.Result, null));
-        const said = try arena.allocator().print("line {d} of {d}", .{ params.position.line + 1, std.mem.countScalar(u8, text, '\n') + 1 });
+        const said = arena.allocator().print("line {d} of {d}", .{ params.position.line + 1, std.mem.countScalar(u8, text, '\n') + 1 }) catch
+            return request.refuse(io, .internal_error, "out of memory", null);
         return request.answerLater(io, lsp.types.Hover{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = said } } });
     }
 

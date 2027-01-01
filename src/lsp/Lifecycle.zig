@@ -6,7 +6,7 @@
 //! or a lock is held.
 //!
 //!     switch (lifecycle.request(q.method)) {
-//!         .initialize => ..., // answer, then `started`; or refuse, then `notStarted`
+//!         .initialize => ..., // `started`, then answer; or `notStarted`, then refuse
 //!         .shutdown => ...,   // stop, and answer null
 //!         .other => ...,      // the server's own to answer
 //!         .refused => |why| try q.refuse(io, why.code, why.message, null),
@@ -38,8 +38,9 @@ pub const State = enum {
 
 /// What becomes of a request.
 pub const Step = union(enum) {
-    /// The server's to answer, and then to say `started`; or to refuse, and then
-    /// to say `notStarted`: the client may ask again.
+    /// The server's to say `started` and answer, or to say `notStarted` and
+    /// refuse: the client may ask again. Said first, as the client's next
+    /// message may come as soon as the answer is out.
     initialize,
     /// The server's to answer, with null. What it has not answered before stays
     /// its own to answer.

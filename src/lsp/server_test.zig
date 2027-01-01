@@ -119,6 +119,8 @@ const Server = struct {
     peer: Peer,
     lifecycle: Lifecycle = .{},
     documents: Documents,
+    /// What the peer's memory comes of, where one allocation of it fails.
+    failing: ?*testing.FailingAllocator = null,
 
     fn asked(h: *Peer.Handler, io: Io, q: *Peer.Incoming) Peer.Handler.Error!void {
         const s: *Server = @alignCast(@fieldParentPtr("handler", h));
@@ -185,6 +187,13 @@ const Server = struct {
     fn strayed(h: *Peer.Handler, _: Io, _: ?[]const u8) Peer.Handler.Error!void {
         const s: *Server = @alignCast(@fieldParentPtr("handler", h));
         s.documents.loseAll();
+    }
+
+    fn losing(h: *Peer.Handler, _: Io) Peer.Handler.Error!void {
+        const s: *Server = @alignCast(@fieldParentPtr("handler", h));
+        s.documents.loseAll();
+        // There is memory again for what comes next.
+        if (s.failing) |failing| failing.fail_index = std.math.maxInt(usize);
     }
 
     fn serve(s: *Server, io: Io, in: aegis.io.ReadEnd) Peer.RunError!void {
@@ -286,6 +295,102 @@ test "a notification that does not read loses the document it names, and every o
     }
 }
 
+/// An edit of the first line from one character to another.
+fn edited(from: u32, to: u32, text: []const u8) types.TextDocumentContentChangeEvent {
+    return .{ .text_document_content_change_partial = .{ .range = .{ .start = .{ .line = 0, .character = from }, .end = .{ .line = 0, .character = to } }, .text = text } };
+}
+
+fn inWhole(text: []const u8) types.TextDocumentContentChangeEvent {
+    return .{ .text_document_content_change_whole_document = .{ .text = text } };
+}
+
+fn outgrow(gpa: std.mem.Allocator) !void {
+    var documents: Documents = .init(gpa, .utf_16);
+    defer documents.deinit();
+    documents.longest = .fromRaw(4);
+    const long = try documents.open(opened("a", 1, "five!"));
+    try testing.expect(long.text == null and long.lines == null);
+    try testing.expectEqualStrings("four", (try documents.open(opened("a", 1, "four"))).text.?);
+    for ([_]struct { types.TextDocumentContentChangeEvent, ?[]const u8 }{
+        .{ edited(0, 1, "4"), "4our" },
+        .{ edited(0, 0, "x"), null },
+        // Shorter again, by an edit counted in a text that is not kept.
+        .{ edited(0, 2, ""), null },
+        .{ inWhole("five!"), null },
+        .{ inWhole("four"), "four" },
+    }, 2..) |case, version| {
+        const change, const wanted = case;
+        const document = (try documents.change(changeOf("a", @intCast(version), &.{change}))).?;
+        try testing.expectEqual(wanted == null, document.lines == null);
+        if (wanted) |text| try testing.expectEqualStrings(text, document.text.?) else try testing.expect(document.text == null);
+    }
+}
+
+test "a document longer than is kept is not known until it is given whole, and short enough" {
+    try outgrow(testing.allocator);
+    try testing.checkAllAllocationFailures(testing.allocator, outgrow, .{});
+}
+
+test "a document says whether its text may not be the client's, until it is given whole" {
+    var documents: Documents = .init(testing.allocator, .utf_16);
+    defer documents.deinit();
+    try testing.expect(!(try documents.open(opened("a", 1, "\u{1f600}x"))).mayDiffer());
+    for ([_]struct { types.TextDocumentContentChangeEvent, bool }{
+        .{ edited(2, 3, "y"), false },
+        .{ edited(1, 2, ""), true },
+        .{ edited(0, 1, "plain"), true },
+        .{ inWhole("plain"), false },
+        .{ edited(0, 1, "\u{fffd}"), true },
+        .{ inWhole("\u{fffd}"), true },
+    }, 2..) |case, version| {
+        const change, const may_differ = case;
+        const document = (try documents.change(changeOf("a", @intCast(version), &.{change}))).?;
+        try testing.expectEqual(may_differ, document.mayDiffer());
+    }
+    _ = try documents.change(changeOf("a", 9, &.{inWhole("plain")}));
+    try testing.expect(documents.lose("a", 10));
+    try testing.expect(documents.get("a").?.mayDiffer());
+}
+
+test "whichever allocation fails as messages are taken, a document is as the client has it or not known" {
+    const io = testing.io;
+    const messages = [_][]const u8{
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"a","languageId":"river","version":1,"text":"one"}}}
+        ,
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"a","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"text":"O"}]}}
+        ,
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"a","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"text":"2"}]}}
+        ,
+    };
+    var sent: Io.Writer.Allocating = .init(testing.allocator);
+    defer sent.deinit();
+    for (messages) |message| try sent.writer.print("Content-Length: {d}\r\n\r\n{s}", .{ message.len, message });
+    var lost: usize = 0;
+    for (0..1000) |index| {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index });
+        var in: Io.Reader = .fixed(sent.written());
+        var out: Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        var server: Server = .{
+            .peer = .initStream(failing.allocator(), .causeless(&out.writer), lsp.peer_options),
+            .lifecycle = .{ .state = .running },
+            .documents = .init(testing.allocator, .utf_16),
+            .failing = &failing,
+        };
+        defer server.documents.deinit();
+        defer server.peer.deinit(io);
+        server.handler.lostFn = Server.losing;
+        try server.serve(io, .causeless(&in));
+        const text = if (server.documents.get("a")) |document| document.text else null;
+        if (!failing.has_induced_failure) {
+            try testing.expectEqualStrings("O2e", text.?);
+            return testing.expect(lost != 0);
+        }
+        if (text) |known| try testing.expectEqualStrings("O2e", known) else lost += 1;
+    }
+    return error.NeverWhole;
+}
+
 test "a value too large to read is told from one that is not its type's" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -302,7 +407,7 @@ test "a value too large to read is told from one that is not its type's" {
     try expect.failure(error.Malformed, lsp.read([]const types.CompletionItem, a, "[{}]", .literal("1KiB")));
 }
 
-test "a value is written however deep an honest one nests" {
+test "an answer is written however deep an honest one nests, and a request or a notification no deeper than is read" {
     const io = testing.io;
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
@@ -310,6 +415,9 @@ test "a value is written however deep an honest one nests" {
     defer peer.deinit(io);
     var ranges: [400]types.SelectionRange = undefined;
     for (&ranges, 0..) |*range, i| range.* = .{ .range = first_character, .parent = if (i == 0) null else &ranges[i - 1] };
-    try peer.notify(io, "deep", ranges[ranges.len - 1]);
+    try expect.failure(error.NotJson, peer.notify(io, "deep", ranges[ranges.len - 1]));
+    try testing.expectEqualStrings("", out.written());
+    const asked = try peer.admit(io, .{ .id = .{ .integer = 1 }, .method = types.SelectionRangeRequest.method, .params = null });
+    try asked.answer(io, ranges[ranges.len - 1 ..]);
     try testing.expectEqual(ranges.len, std.mem.count(u8, out.written(), "\"range\""));
 }

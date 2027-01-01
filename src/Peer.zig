@@ -40,7 +40,9 @@ pub const limitsFor = @import("peer/Lines.zig").limitsFor;
 pub const Options = struct {
     /// How `run` finds the messages in a stream, and `initStream` writes them.
     framing: Framing = .lines,
-    /// The longest message read.
+    /// The longest message read. Nested deeper than 128 none is, whatever this
+    /// says, its own object counted: a request is refused, and an answer is
+    /// `.malformed`.
     message: aegis.units.Bytes(u32) = .literal("16MiB"),
     /// The other side's requests in flight at once; one past it is refused
     /// as busy.
@@ -154,8 +156,10 @@ pub const TakeError = Handler.Error || error{ReadFailed};
 /// `Closed`: the conversation is over, `stopSending` came first, or what is
 /// written to broke. `Canceled`: the task sending was.
 pub const SendError = error{ Closed, Canceled, OutOfMemory };
-/// A value that is not JSON: text in it is not UTF-8, or a raw value does not
-/// read.
+/// A value that is not sent as JSON: text in it is not UTF-8, a raw value does
+/// not read, or it nests too deep. Params may nest 127 deep, which with the
+/// message about them is as deep as a peer reads; an answer's result, which a
+/// reader of another make may take deeper, 512.
 pub const ValueError = error{NotJson};
 pub const AskError = SendError || ValueError || error{ TimedOut, TooLong, Malformed, ConcurrencyUnavailable };
 
@@ -457,29 +461,31 @@ fn dispatch(p: *Peer, io: Io, line: Line, handler: *Handler) Handler.Error!void 
 /// `kept` is its own from here, as `line` is.
 fn notRead(p: *Peer, io: Io, kept: std.heap.ArenaAllocator, line: Line, handler: *Handler, why: jsonrpc.DecodeError, fault: jsonrpc.Diagnostics) Handler.Error!void {
     var arena = kept;
-    const answers: Allocator.Error!?jsonrpc.Id = switch (why) {
+    const known: Allocator.Error!Named = switch (why) {
         error.OutOfMemory => error.OutOfMemory,
         // What is not JSON names nothing.
-        error.Malformed => null,
-        error.Invalid => p.answersTo(arena.allocator(), line.text),
+        error.Malformed => .{},
+        error.Invalid => p.namedIn(arena.allocator(), line.text),
     };
-    const id = answers catch |err| {
+    const named = known catch |err| {
         arena.deinit();
         line.free(p.gpa);
         p.asks.settleAll(io, .out_of_memory);
         return err;
     };
-    if (id) |ours| if (p.settledBadly(io, handler, ours)) {
+    if (named.id) |id| if (!named.has_method and p.settledBadly(io, handler, id)) {
         arena.deinit();
         line.free(p.gpa);
         return;
     };
+    // Whoever sent a request waits for its answer, whatever did not read.
+    const request = fault.id orelse if (named.has_method) named.id else null;
     // Told first: refused, the line is another task's.
-    const heard: Handler.Error!void = if (fault.id == null) strays(io, handler, line.text) else {};
-    if (fault.id == null and p.options.stray == .passed_over) {
+    const heard: Handler.Error!void = if (request == null) strays(io, handler, line.text) else {};
+    if (request == null and p.options.stray == .passed_over) {
         arena.deinit();
         line.free(p.gpa);
-    } else try p.refuseLater(io, try p.hold(arena, line, fault.id), fault.code, fault.reason);
+    } else try p.refuseLater(io, try p.hold(arena, line, request), fault.code, fault.reason);
     return heard;
 }
 
@@ -493,26 +499,34 @@ fn settledBadly(p: *Peer, io: Io, handler: *Handler, id: jsonrpc.Id) bool {
     return answerFn(handler, io, id, .malformed);
 }
 
-/// The id in `text`, JSON that is no message, where it would be an answer's:
-/// one with a method is a request, whose ids are the other side's own.
-fn answersTo(p: *const Peer, arena: Allocator, text: []const u8) Allocator.Error!?jsonrpc.Id {
+/// What JSON that is no message has of one: an id, of a request where there is
+/// a method and of an answer where there is none.
+const Named = struct { id: ?jsonrpc.Id = null, has_method: bool = false };
+
+/// What `text`, JSON that is no message, names as far as it reads.
+fn namedIn(p: *const Peer, arena: Allocator, text: []const u8) Allocator.Error!Named {
     const limits = limitsFor(p.options.message);
     var members: strand.json.Members = undefined;
-    // What is past a limit still says which request it answers.
+    // What is past a limit still says which request it is, or answers.
     members.init(text, .{ .limits = limits, .raw = .syntax, .invalid_unicode = p.options.invalid_unicode, .gpa = arena });
-    var id: ?jsonrpc.Id = null;
+    var named: Named = .{};
+    var ids: usize = 0;
     while (members.next() catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return id,
+        else => null,
     }) |member| {
-        if (member.is("method")) return null;
-        if (id != null or !member.is("id")) continue;
-        id = jsonrpc.idFrom(arena, member.value, limits) catch |err| switch (err) {
+        if (member.is("method")) named.has_method = true;
+        if (!member.is("id")) continue;
+        ids += 1;
+        if (named.id != null) continue;
+        named.id = jsonrpc.idFrom(arena, member.value, limits) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => null,
         };
     }
-    return id;
+    // Of two ids it is not known which its sender waits under.
+    if (named.has_method and ids > 1) named.id = null;
+    return named;
 }
 
 /// An answer: to the ask it is of, or to who else may have asked. One nobody
@@ -1058,7 +1072,9 @@ fn sendAndTell(p: *Peer, io: Io, message: []const u8, written: *aegis.Signal(boo
 }
 
 /// A notification with `params` as JSON, an object or an array: none for
-/// `null`, and `{}` for `.{}`.
+/// `null`, and `{}` for `.{}`. `NotJson`, here and wherever a request or a
+/// notification is written: nothing is sent, also where `params` nest deeper
+/// than 127, which the other side would not read.
 pub fn notify(p: *Peer, io: Io, method: []const u8, params: anytype) (SendError || ValueError)!void {
     var out: Writer.Allocating = .init(p.gpa);
     defer out.deinit();
@@ -1222,7 +1238,7 @@ pub const Reply = union(enum) {
 /// Sends the request and waits, the reply on `arena`. Canceled or out of
 /// time, it is given up first, and the other side told. `TooLong`: the answer
 /// was longer than `Options.message`. `Malformed`: what came under its id is no
-/// answer. `ConcurrencyUnavailable`: the `Io` has no task to send it on, and
+/// answer, or one nested deeper than 128. `ConcurrencyUnavailable`: the `Io` has no task to send it on, and
 /// nothing is sent.
 pub fn ask(p: *Peer, io: Io, arena: Allocator, method: []const u8, params: anytype, wait: Wait) AskError!Reply {
     const timeout: Io.Timeout = if (wait.timeout) |span| .{ .duration = .{ .raw = aegis.units.clampSpan(span), .clock = .awake } } else .none;
@@ -1338,26 +1354,29 @@ fn writeCall(p: *const Peer, out: *Writer.Allocating, id: ?jsonrpc.Id, method: [
     // written once, however long.
     out.shrinkRetainingCapacity(out.written().len - 1);
     w.writeAll(",\"params\":") catch return error.OutOfMemory;
-    try p.writeValue(w, params);
+    // No deeper than is read, this message's own object counted: the sender
+    // learns here what the other side could only refuse, or pass over.
+    try p.writeValue(w, params, limitsFor(p.options.message).depth - 1);
     w.writeByte('}') catch return error.OutOfMemory;
 }
 
 fn writeResult(p: *const Peer, w: *Writer, id: jsonrpc.Id, result: anytype) (Allocator.Error || ValueError)!void {
     jsonrpc.beginResult(w, id, .{ .version = p.options.version.write }) catch return error.OutOfMemory;
-    try p.writeValue(w, result);
+    // Deeper than this side reads, as another reader may: the most a value that
+    // holds itself is written.
+    try p.writeValue(w, result, 512);
     jsonrpc.endResult(w) catch return error.OutOfMemory;
 }
 
 /// `value` as JSON, its absent optionals left out. An empty literal is `{}`,
-/// which strand takes for an empty array, and a `void` is null. No limit of the peer's holds it: how
-/// much the other side reads is its own to say.
-fn writeValue(p: *const Peer, w: *Writer, value: anytype) (Allocator.Error || ValueError)!void {
+/// which strand takes for an empty array, and a `void` is null. Beside `depth`
+/// no limit holds it: how much the other side reads is its own to say.
+fn writeValue(p: *const Peer, w: *Writer, value: anytype, depth: usize) (Allocator.Error || ValueError)!void {
     const T = @TypeOf(value);
     if (T == @TypeOf(null) or T == void) return w.writeAll("null") catch return error.OutOfMemory;
     if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return w.writeAll("{}") catch return error.OutOfMemory;
     var limits = limitsFor(.fromRaw(std.math.maxInt(u32)));
-    // Above what this side reads: a value that holds itself ends here.
-    limits.depth = 512;
+    limits.depth = depth;
     strand.json.write(w, value, .{ .gpa = p.gpa, .nulls = .omit, .limits = limits }) catch |err| return switch (err) {
         error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
         else => error.NotJson,

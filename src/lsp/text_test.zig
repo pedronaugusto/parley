@@ -125,9 +125,13 @@ test "a server takes UTF-8 where it is offered, and a client what the server say
     for (std.enums.values(Encoding)) |encoding| try testing.expectEqual(@as(?Encoding, encoding), Encoding.of(encoding.kind()));
 }
 
-/// A text as a client keeps it, in UTF-16 units, its changes made there.
+/// A text as a client keeps it, in UTF-16 units, its changes made there: also
+/// half of a surrogate pair, which is a character again once the other half
+/// comes to it.
 const Client = struct {
     units: std.ArrayList(u16) = .empty,
+    /// Whether half of a pair ever stood alone in it, or in a change.
+    had_half: bool = false,
 
     fn unitOf(c: *const Client, at: Position) usize {
         var i: usize = 0;
@@ -143,27 +147,50 @@ const Client = struct {
         return i;
     }
 
-    fn change(c: *Client, a: std.mem.Allocator, range: types.Range, new: []const u8) !void {
+    fn change(c: *Client, a: std.mem.Allocator, range: types.Range, new: []const u16) !void {
         const one = c.unitOf(range.start);
         const other = c.unitOf(range.end);
         const start = @min(one, other);
-        try c.units.replaceRange(a, start, @max(one, other) - start, try std.unicode.utf8ToUtf16LeAlloc(a, new));
-        // What UTF-8 cannot say of a pair cut in two; one unit for one.
-        for (c.units.items, 0..) |unit, i| {
-            const has_high = i > 0 and std.unicode.utf16IsHighSurrogate(c.units.items[i - 1]);
-            const has_low = i + 1 < c.units.items.len and std.unicode.utf16IsLowSurrogate(c.units.items[i + 1]);
-            if ((std.unicode.utf16IsHighSurrogate(unit) and !has_low) or (std.unicode.utf16IsLowSurrogate(unit) and !has_high)) c.units.items[i] = 0xfffd;
-        }
+        try c.units.replaceRange(a, start, @max(one, other) - start, new);
+        if (!c.had_half) c.had_half = (try sent(a, c.units.items)).has_half or (try sent(a, new)).has_half;
     }
 };
 
-fn drawUnicode(case: *shakedown.Case, most: u8) ![]const u8 {
-    const pieces = [_][]const u8{ "a", "bc", "\n", "\r", "\r\n", "\u{e9}", "\u{4e2d}", "\u{1f600}", "\u{1f600}\u{10ffff}" };
-    var out: std.ArrayList(u8) = .empty;
+/// What a server reads of `units` out of a message: characters, and U+FFFD for
+/// each half of a pair that stands alone.
+fn sent(a: std.mem.Allocator, units: []const u16) !struct { text: []const u8, has_half: bool } {
+    var out: std.ArrayList(u8) = try .initCapacity(a, units.len);
+    var has_half = false;
+    var i: usize = 0;
+    while (i < units.len) {
+        const is_pair = i + 1 < units.len and std.unicode.utf16IsHighSurrogate(units[i]) and std.unicode.utf16IsLowSurrogate(units[i + 1]);
+        const is_half = !is_pair and std.unicode.isSurrogateCodepoint(units[i]);
+        has_half = has_half or is_half;
+        const character: u21 = if (is_pair) try std.unicode.utf16DecodeSurrogatePair(units[i..][0..2]) else if (is_half) 0xfffd else units[i];
+        var bytes: [4]u8 = undefined;
+        try out.appendSlice(a, bytes[0..try std.unicode.utf8Encode(character, &bytes)]);
+        i += if (is_pair) 2 else 1;
+    }
+    return .{ .text = out.items, .has_half = has_half };
+}
+
+/// How a text is drawn, as the client has it.
+const Drawn = struct {
+    /// How often a piece is repeated, now and then: enough to be in several
+    /// pieces of a text, or in several blocks of them.
+    times: usize,
+};
+
+fn drawUnits(case: *shakedown.Case, drawn: Drawn, most: u8, with_halves: bool) ![]const u16 {
+    const lit = std.unicode.utf8ToUtf16LeStringLiteral;
+    const whole = [_][]const u16{ lit("a"), lit("bc"), lit("\n"), lit("\r"), lit("\r\n"), lit("\u{e9}"), lit("\u{4e2d}"), lit("\u{1f600}"), lit("\u{1f600}\u{10ffff}") };
+    // The first half of one pair, and the second of another.
+    const halves = [_][]const u16{ &.{0xd83d}, &.{0xde01} };
+    var out: std.ArrayList(u16) = .empty;
     for (0..gen.intRange(case.source, u8, 0, most)) |_| {
-        const piece = gen.oneOf(case.source, []const u8, &pieces);
-        // Now and then enough of it to be in several pieces of a text.
-        const times: usize = if (gen.intRange(case.source, u8, 0, 15) == 0) 900 else 1;
+        const is_half = with_halves and gen.intRange(case.source, u8, 0, 3) == 0;
+        const piece = gen.oneOf(case.source, []const u16, if (is_half) &halves else &whole);
+        const times: usize = if (gen.intRange(case.source, u8, 0, 15) == 0) drawn.times else 1;
         for (0..times) |_| try out.appendSlice(case.gpa, piece);
     }
     return out.items;
@@ -177,22 +204,26 @@ fn drawRange(case: *shakedown.Case, units: usize) types.Range {
     return .{ .start = ends[0], .end = ends[1] };
 }
 
-fn clientsChanges(_: void, case: *shakedown.Case) !void {
+fn clientsChanges(drawn: Drawn, case: *shakedown.Case) !void {
     const a = case.gpa;
-    const before = try drawUnicode(case, 16);
+    const with_halves = gen.boolean(case.source);
+    const before = try drawUnits(case, drawn, 16, with_halves);
     var client: Client = .{};
     try client.change(a, within(0, 0, 0), before);
-    var lines: text.Lines = try .init(a, before, .utf_16);
+    var lines: text.Lines = try .init(a, (try sent(a, before)).text, .utf_16);
     for (0..3) |_| {
         const changes = try a.alloc(types.TextDocumentContentChangeEvent, gen.intRange(case.source, u8, 0, 5));
         for (changes) |*each| {
             const range = drawRange(case, client.units.items.len);
-            const new = try drawUnicode(case, 2);
-            each.* = .{ .text_document_content_change_partial = .{ .range = range, .text = new } };
+            const new = try drawUnits(case, drawn, 2, with_halves);
+            each.* = .{ .text_document_content_change_partial = .{ .range = range, .text = (try sent(a, new)).text } };
             try client.change(a, range, new);
         }
         lines = (try text.changedLines(a, &lines, changes, .utf_16)).?;
-        try testing.expectEqualStrings(try std.unicode.utf16LeToUtf8Alloc(a, client.units.items), lines.text);
+        // Every place is where the client has it, whatever came.
+        try testing.expectEqual(client.units.items.len, try std.unicode.calcUtf16LeLen(lines.text));
+        try testing.expectEqual(client.had_half, lines.may_differ);
+        if (!lines.may_differ) try testing.expectEqualStrings((try sent(a, client.units.items)).text, lines.text);
         try expectMarksNear(&lines);
         // The table is the text's, as if it were made of it anew.
         const end: Position = text.position(lines.text, lines.text.len, .utf_16);
@@ -202,8 +233,42 @@ fn clientsChanges(_: void, case: *shakedown.Case) !void {
     }
 }
 
-test "after any changes the text is the client's, unit for unit, and its table is the text's" {
-    try shakedown.check(testing.allocator, {}, clientsChanges, .{ .cases = 1000 });
+test "after any changes the text is the client's, or says that it may not be, and its table is the text's" {
+    try shakedown.check(testing.allocator, Drawn{ .times = 900 }, clientsChanges, .{ .cases = 1000 });
+    // In more pieces than a block has.
+    try shakedown.check(testing.allocator, Drawn{ .times = 20_000 }, clientsChanges, .{ .cases = 40 });
+}
+
+test "halves that come to stand together are one character to the client alone, until the text comes whole" {
+    const gpa = testing.allocator;
+    const edit = struct {
+        fn of(range: types.Range, new: []const u8) types.TextDocumentContentChangeEvent {
+            return .{ .text_document_content_change_partial = .{ .range = range, .text = new } };
+        }
+    }.of;
+    const whole: types.TextDocumentContentChangeEvent = .{ .text_document_content_change_whole_document = .{ .text = "\u{1f601}x" } };
+    for ([_]struct { []const types.TextDocumentContentChangeEvent, []const u8, bool }{
+        // A half in the change itself: the client has U+1F601 then.
+        .{ &.{edit(within(0, 1, 2), "\u{fffd}")}, "\u{fffd}\u{fffd}x", true },
+        // Halves that two edits bring together.
+        .{ &.{ edit(within(0, 1, 1), "-"), edit(within(0, 1, 2), "") }, "\u{fffd}\u{fffd}x", true },
+        // One in a text that had nothing.
+        .{ &.{ edit(within(0, 0, 3), ""), edit(within(0, 0, 0), "\u{fffd}") }, "\u{fffd}", true },
+        // Also where nothing is left of them.
+        .{ &.{ edit(within(0, 1, 2), ""), edit(within(0, 0, 1), "") }, "x", true },
+        .{ &.{edit(within(0, 2, 3), "y")}, "\u{1f600}y", false },
+        .{ &.{ edit(within(0, 1, 2), "\u{fffd}"), whole }, "\u{1f601}x", false },
+        .{ &.{ edit(within(0, 1, 2), "\u{fffd}"), whole, edit(within(0, 1, 2), "") }, "\u{fffd}x", true },
+    }) |case| {
+        const changes, const wanted, const may_differ = case;
+        var before: text.Lines = try .init(gpa, "\u{1f600}x", .utf_16);
+        defer before.deinit(gpa);
+        var after = (try text.changedLines(gpa, &before, changes, .utf_16)).?;
+        defer after.deinit(gpa);
+        defer gpa.free(after.text);
+        try testing.expectEqualStrings(wanted, after.text);
+        try testing.expectEqual(may_differ, after.may_differ);
+    }
 }
 
 test "a surrogate pair cut in two keeps the half outside the edit, as U+FFFD" {
@@ -306,6 +371,25 @@ fn applyAll(gpa: std.mem.Allocator) !void {
     defer gpa.free(edits);
 }
 
+/// Edits of a text in several blocks: one that goes over pieces, one whose own
+/// text is several, one of a single place, and the whole of it.
+fn applyToBlocks(gpa: std.mem.Allocator, long: []const u8) !void {
+    const after = (try text.changed(gpa, long, &.{
+        .{ .text_document_content_change_partial = .{ .range = within(0, 1000, 90_000), .text = "-" } },
+        .{ .text_document_content_change_partial = .{ .range = within(0, 50, 50), .text = long[0..5000] } },
+        .{ .text_document_content_change_partial = .{ .range = within(0, 70_000, 70_001), .text = "" } },
+    }, .utf_16)).?;
+    defer gpa.free(after);
+    try testing.expectEqual(long.len - 89_000 + 1 + 5000 - 1, after.len);
+    const none = (try text.changed(gpa, long, &.{
+        .{ .text_document_content_change_partial = .{ .range = within(0, 0, 200_000), .text = "" } },
+        .{ .text_document_content_change_partial = .{ .range = within(0, 0, 0), .text = "again" } },
+    }, .utf_16)).?;
+    defer gpa.free(none);
+    try testing.expectEqualStrings("again", none);
+}
+
 test "with no memory, whichever allocation fails, nothing leaks" {
     try testing.checkAllAllocationFailures(testing.allocator, applyAll, .{});
+    try testing.checkAllAllocationFailures(testing.allocator, applyToBlocks, .{&@as([180_000]u8, @splat('x'))});
 }

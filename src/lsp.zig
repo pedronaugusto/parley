@@ -52,6 +52,10 @@ pub const ReadError = error{ Malformed, TooLarge, OutOfMemory };
 /// was a document's change, the next one counts from a text the server has not
 /// got: it calls `loseNamed` then, and `Documents.loseAll` in its
 /// `Peer.Handler.strayFn` and `Peer.Handler.lostFn`.
+///
+/// A message nested deeper than 128 does not get as far as this
+/// (`Peer.Options.message`), as the answer that holds 125 selection ranges,
+/// each the parent of the one before.
 pub fn read(comptime T: type, arena: Allocator, value: ?[]const u8, longest: aegis.units.Bytes(u32)) ReadError!T {
     if (T == void) return;
     var limits = Peer.limitsFor(longest);
@@ -95,7 +99,8 @@ pub fn Reply(comptime Request: type) type {
 
 /// Asks the other side `Request`, one of `types`, and waits: `Peer.ask` with its
 /// types. `Malformed` is also an answer that is not the request's, and
-/// `TooLarge` one that `read` does not read.
+/// `TooLarge` one that `read` does not read. An honest answer nested deeper
+/// than 128 is `Malformed` too: `Peer` does not read it.
 ///
 ///     const reply = try lsp.ask(&peer, io, arena, lsp.types.HoverRequest, params, .{});
 pub fn ask(p: *Peer, io: Io, arena: Allocator, comptime Request: type, params: Request.Params, wait: Peer.Wait) (Peer.AskError || ReadError)!Reply(Request) {
@@ -110,7 +115,7 @@ pub fn ask(p: *Peer, io: Io, arena: Allocator, comptime Request: type, params: R
 }
 
 /// Tells the other side `Notification`, one of `types`: `Peer.notify` with its
-/// types.
+/// types, and its limit on how deep params nest.
 pub fn tell(p: *Peer, io: Io, comptime Notification: type, params: Notification.Params) (Peer.SendError || Peer.ValueError)!void {
     return if (Notification.Params == void)
         p.notify(io, Notification.method, null)

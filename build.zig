@@ -129,6 +129,9 @@ pub fn validation(dep: *std.Build.Dependency) ?*std.Build.Module {
     });
 }
 
+/// How many programs test the messages of the Language Server Protocol.
+const lsp_groups = 6;
+
 /// parley's development: its tests, its properties, the example and the
 /// benchmarks, under preflight's gate. Run through bay.
 pub fn dev(b: *std.Build, tools: type) void {
@@ -195,9 +198,17 @@ pub fn dev(b: *std.Build, tools: type) void {
     unit.dependOn(&tests_run.step);
     test_step.dependOn(unit);
     check.dependOn(&tests.step);
-    const protocols_tests = protocolsSuite(b, "parley-protocols-tests", target, optimize, filters);
-    unit.dependOn(&b.addRunArtifact(protocols_tests).step);
-    check.dependOn(&protocols_tests.step);
+    // Each protocol that stands on `Peer` alone is a program of its own, and ACP's types another:
+    // one program with them all takes more memory to compile than a small machine has.
+    const protocols_tests: [3]*std.Build.Step.Compile = .{
+        protocolSuite(b, "parley-acp-types-tests", "src/acp_types_test.zig", target, optimize, filters),
+        protocolSuite(b, "parley-acp-tests", "src/acp_test.zig", target, optimize, filters),
+        protocolSuite(b, "parley-lsp-server-tests", "src/lsp_test.zig", target, optimize, filters),
+    };
+    for (protocols_tests) |program| {
+        unit.dependOn(&b.addRunArtifact(program).step);
+        check.dependOn(&program.step);
+    }
 
     // parley.oauth's tests sign tokens with a cloak key: an authorization
     // server, a guarded endpoint and a client signing in, over loopback.
@@ -233,25 +244,36 @@ pub fn dev(b: *std.Build, tools: type) void {
     const http_tests = b.addTest(.{ .name = "parley-http-tests", .filters = filters, .root_module = package.module("parley.http") });
     unit.dependOn(&b.addRunArtifact(http_tests).step);
     check.dependOn(&http_tests.step);
-    // Every message of the Language Server Protocol, read and written: more types than the rest
-    // of parley has, so a program of its own, for the memory its compile takes.
-    const lsp_tests = b.addTest(.{
-        .name = "parley-lsp-tests",
-        .filters = filters,
-        .root_module = b.createModule(.{
-            .root_source_file = p.path("src/lsp/types_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "parley", .module = module },
-                .{ .name = "strand", .module = strand.module("strand") },
-                .{ .name = "shakedown", .module = shakedown },
-                .{ .name = "testdata", .module = module.import_table.get("testdata").? }, // given by `suite`
-            },
-        }),
-    });
-    unit.dependOn(&b.addRunArtifact(lsp_tests).step);
-    check.dependOn(&lsp_tests.step);
+    // The types of the Language Server Protocol are more than the rest of parley has, and each
+    // message's are compiled where it is read: its messages are dealt out to programs of their
+    // own, so that none takes more memory or time to compile than a small machine has.
+    const lsp_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "parley", .module = module },
+        .{ .name = "strand", .module = strand.module("strand") },
+        .{ .name = "shakedown", .module = shakedown },
+        .{ .name = "testdata", .module = module.import_table.get("testdata").? }, // given by `suite`
+    };
+    var lsp_tests: [1 + lsp_groups]*std.Build.Step.Compile = undefined;
+    for (&lsp_tests, 0..) |*program, i| {
+        program.* = b.addTest(.{
+            .name = if (i == 0) "parley-lsp-types-tests" else b.fmt("parley-lsp-messages-{d}-tests", .{i}),
+            .filters = filters,
+            .root_module = b.createModule(.{
+                .root_source_file = p.path(if (i == 0) "src/lsp/types_test.zig" else "src/lsp/messages_test.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = lsp_imports,
+            }),
+        });
+        if (i != 0) {
+            const group = b.addOptions();
+            group.addOption(usize, "count", lsp_groups);
+            group.addOption(usize, "index", i - 1);
+            program.*.root_module.addOptions("group", group);
+        }
+        unit.dependOn(&b.addRunArtifact(program.*).step);
+        check.dependOn(&program.*.step);
+    }
     b.step("fixture-server", "Build the server the process tests launch, into zig-out/bin").dependOn(&b.addInstallArtifact(fixture, .{}).step);
 
     // The properties alone, every test of the binary a property: what the
@@ -266,13 +288,13 @@ pub fn dev(b: *std.Build, tools: type) void {
             .{ .name = "shakedown", .module = shakedown },
         },
     }) });
-    const protocols_properties = protocolsSuite(b, "parley-protocols-properties", target, optimize, &.{"property_test."});
+    const acp_properties = protocolSuite(b, "parley-acp-properties", "src/acp_types_test.zig", target, optimize, &.{"property_test."});
     const properties_step = b.step("properties", "Run the properties alone");
     properties_step.dependOn(&b.addRunArtifact(properties).step);
     properties_step.dependOn(&b.addRunArtifact(http_properties).step);
-    properties_step.dependOn(&b.addRunArtifact(protocols_properties).step);
+    properties_step.dependOn(&b.addRunArtifact(acp_properties).step);
     check.dependOn(&properties.step);
-    check.dependOn(&protocols_properties.step);
+    check.dependOn(&acp_properties.step);
     check.dependOn(&http_properties.step);
 
     // examples/usage.zig is also README.md's Usage blocks (bay docs --
@@ -370,10 +392,10 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
-        // Compiled apart: the three suites start as each compile job does, one to a job where a
-        // leg's compile is split; the programs follow, longest first (ReleaseFast on the hosted
-        // Linux runner: modules 6 min, suite 4, usage and the benchmark 3, fixture server 2).
-        .compiles = .{ .first = &.{ modules_tests, tests, protocols_tests }, .then = &.{ lsp_tests, example, fixture } },
+        // Compiled apart: three suites start as each compile job does, one to a job where a leg's
+        // compile is split; the others follow, the longest first (ReleaseSafe on a Mac: the example
+        // 9 min, the modules 4, the longest of the LSP messages 3, every other 2 or less).
+        .compiles = .{ .first = &.{ modules_tests, tests, protocols_tests[0] }, .then = &([_]*std.Build.Step.Compile{example} ++ protocols_tests[1..].* ++ lsp_tests ++ .{fixture}) },
         // The release tier fuzzes the properties and runs the suite under
         // ThreadSanitizer.
         .hardened = .{ .fuzz_step = "properties", .tsan_step = "unit" },
@@ -404,11 +426,11 @@ fn suite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, opti
     return b.addTest(.{ .name = name, .filters = filters, .root_module = module });
 }
 
-/// The tests that src/protocols_test.zig names, over the sources themselves and
-/// what parley's module imports.
-fn protocolsSuite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, filters: []const []const u8) *std.Build.Step.Compile {
+/// The tests that the file `path` names, over the sources themselves and what
+/// parley's module imports.
+fn protocolSuite(b: *std.Build, name: []const u8, path: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, filters: []const []const u8) *std.Build.Step.Compile {
     const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
-    const root = b.createModule(.{ .root_source_file = package.path("src/protocols_test.zig"), .target = target, .optimize = optimize });
+    const root = b.createModule(.{ .root_source_file = package.path(path), .target = target, .optimize = optimize });
     const given = package.module("parley").import_table; // with the tests' own, by `suite`
     for ([_][]const u8{ "aegis", "almanac", "strand", "shakedown", "testdata" }) |import| root.addImport(import, given.get(import).?);
     return b.addTest(.{ .name = name, .filters = filters, .root_module = root });

@@ -72,6 +72,8 @@ fn step(l: *Long, byte: u8) void {
             if (std.mem.eql(u8, name, "\"method\"")) l.has_method = true;
             l.begin(if (std.mem.eql(u8, name, "\"id\"")) .id else .elsewhere);
         },
+        // Before the part or behind it, a blank is none of it.
+        ' ', '\t', '\r', '\n' => if (l.part_len != 0 and l.part_len != l.part.len) l.keep(byte),
         else => {
             l.quoted = byte == '"';
             l.keep(byte);
@@ -113,6 +115,9 @@ test "an id is found wherever it stands, and a method, however the bytes are cut
         .{ "{\"method\":\"open\",\"params\":\"0123456789\"}", null, true },
         .{ "{\"id\":{\"a\":1},\"result\":1}", null, false },
         .{ "{\"id\":\"" ++ @as([longest_id]u8, @splat('x')) ++ "\",\"result\":1}", null, false },
+        // However it is indented.
+        .{ "{" ++ @as([longest_id]u8, @splat(' ')) ++ "\"id\":" ++ @as([longest_id]u8, @splat('\t')) ++ "7 }", "7", false },
+        .{ "{\"id\":" ++ @as([longest_id]u8, @splat('7')) ++ " \n}", &@as([longest_id]u8, @splat('7')), false },
         .{ "[{\"id\":1,\"method\":\"m\"}]", null, false },
         .{ "not JSON at all, \"id\":4, and long", null, false },
         .{ "}}]]{\"id\":1", null, false },

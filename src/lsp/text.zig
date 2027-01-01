@@ -181,6 +181,15 @@ pub const Lines = struct {
     /// The text's start and its end, and places between them no further apart
     /// than `longest_walk`, in order.
     marks: []const Mark,
+    /// Whether the client's text may have other characters here than this one
+    /// has: one of the two had half of a surrogate pair, which UTF-8 has no
+    /// bytes for and U+FFFD stands for, and two halves that came apart are one
+    /// character to the client. It is as many UTF-16 units all the same, so
+    /// what comes after it is where the client has it. Set where the text that
+    /// was given holds U+FFFD, which may be the client's own, or a change left
+    /// a half; no later change takes it back, and a whole text without U+FFFD
+    /// does.
+    may_differ: bool = false,
 
     /// The most bytes from one mark to the next.
     pub const longest_walk = 3 * stride;
@@ -199,7 +208,7 @@ pub const Lines = struct {
             mark = pieceFrom(text, mark, encoding);
             try marks.append(gpa, mark);
         }
-        return .{ .text = text, .encoding = encoding, .marks = try marks.toOwnedSlice(gpa) };
+        return .{ .text = text, .encoding = encoding, .marks = try marks.toOwnedSlice(gpa), .may_differ = holdsHalf(text) };
     }
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
@@ -260,6 +269,11 @@ fn pieceFrom(text: []const u8, from: Lines.Mark, encoding: Encoding) Lines.Mark 
 /// UTF-16 unit, as the half is.
 const half = "\u{fffd}";
 
+/// Whether `text` has what may stand for one.
+fn holdsHalf(text: []const u8) bool {
+    return std.mem.find(u8, text, half) != null;
+}
+
 /// A text put together of parts, an edge of which may be in the middle of a
 /// surrogate pair: a first half and a second that come to stand together are
 /// the character they are, and one alone is `half`.
@@ -267,6 +281,8 @@ const Joined = struct {
     bytes: std.ArrayList(u8) = .empty,
     /// The character whose first half is the last that was put in.
     first: ?u21 = null,
+    /// Whether one stands alone in it.
+    has_half: bool = false,
 
     fn append(j: *Joined, gpa: Allocator, part: []const u8) Allocator.Error!void {
         if (part.len == 0) return;
@@ -282,7 +298,7 @@ const Joined = struct {
 
     /// The second half of the character that begins `text`.
     fn appendSecond(j: *Joined, gpa: Allocator, text: []const u8) Allocator.Error!void {
-        const first = j.first orelse return j.bytes.appendSlice(gpa, half);
+        const first = j.first orelse return j.appendHalf(gpa);
         // A half is ten bits: the upper ones of a character, and the lower.
         const character = (first & ~@as(u21, 0x3ff)) | (pairOf(text) & 0x3ff);
         var bytes: [4]u8 = undefined;
@@ -294,13 +310,19 @@ const Joined = struct {
     /// What was put in last is the end, or has no second half after it.
     fn end(j: *Joined, gpa: Allocator) Allocator.Error!void {
         if (j.first == null) return;
-        try j.bytes.appendSlice(gpa, half);
+        try j.appendHalf(gpa);
         j.first = null;
+    }
+
+    fn appendHalf(j: *Joined, gpa: Allocator) Allocator.Error!void {
+        j.has_half = true;
+        try j.bytes.appendSlice(gpa, half);
     }
 
     fn clear(j: *Joined) void {
         j.bytes.clearRetainingCapacity();
         j.first = null;
+        j.has_half = false;
     }
 
     /// The character that begins `text`, which a place is in the middle of: one
@@ -310,17 +332,24 @@ const Joined = struct {
     }
 };
 
-/// A text being changed, in pieces: what a change costs is its own length, a
-/// look at each piece, and a walk in the pieces it is in, however long the
-/// text and its lines are. No piece ends within a character or a line's end.
+/// A text being changed, in pieces, and the pieces in blocks: what a change
+/// costs is its own length, a look at each block, one at each piece of those it
+/// is in, and a walk in the pieces it is in, however long the text and its
+/// lines are. No piece ends within a character or a line's end. After an error
+/// there is `deinit` alone.
 const Pieces = struct {
     gpa: Allocator,
     encoding: Encoding,
-    list: std.ArrayList(Piece) = .empty,
+    /// `Lines.may_differ` of the text as it is now.
+    may_differ: bool,
+    blocks: std.ArrayList(Block) = .empty,
     /// What the pieces a change is in become.
     joined: Joined = .{},
     fresh: std.ArrayList(Piece) = .empty,
-    /// The pieces looked at and the bytes walked and copied, for the tests.
+    /// The pieces of the blocks a change is in, as it leaves them.
+    row: std.ArrayList(Piece) = .empty,
+    /// The blocks and pieces looked at and moved, and the bytes walked and
+    /// copied, for the tests.
     work: u64 = 0,
 
     const Piece = struct {
@@ -331,11 +360,33 @@ const Pieces = struct {
         end: Position,
     };
 
+    const Block = struct {
+        /// One at least.
+        pieces: []const Piece,
+        /// The end of the last, counted from the start of the first.
+        end: Position,
+    };
+
+    /// The most pieces in a block: about as many as there are blocks, for a
+    /// text of 16 MiB, so neither is long to look through.
+    const most_in_block = 128;
+
+    /// Which piece.
+    const At = struct {
+        block: usize,
+        piece: usize,
+
+        fn eql(a: At, b: At) bool {
+            return a.block == b.block and a.piece == b.piece;
+        }
+    };
+
     /// The pieces of `lines.text`, which has to stay until `deinit`.
     fn init(gpa: Allocator, lines: *const Lines) Allocator.Error!Pieces {
-        var p: Pieces = .{ .gpa = gpa, .encoding = lines.encoding };
-        try p.list.ensureTotalCapacityPrecise(gpa, lines.marks.len - 1);
-        for (lines.marks[0 .. lines.marks.len - 1], lines.marks[1..]) |from, to| p.list.appendAssumeCapacity(.{
+        var p: Pieces = .{ .gpa = gpa, .encoding = lines.encoding, .may_differ = lines.may_differ };
+        errdefer p.deinit();
+        try p.fresh.ensureTotalCapacityPrecise(gpa, lines.marks.len - 1);
+        for (lines.marks[0 .. lines.marks.len - 1], lines.marks[1..]) |from, to| p.fresh.appendAssumeCapacity(.{
             .bytes = lines.text[from.byte..to.byte],
             .is_owned = false,
             .end = .{
@@ -343,14 +394,19 @@ const Pieces = struct {
                 .character = if (to.at.line == from.at.line) to.at.character - from.at.character else to.at.character,
             },
         });
+        try p.put(null);
         return p;
     }
 
     fn deinit(p: *Pieces) void {
-        p.free(p.list.items);
+        for (p.blocks.items) |block| {
+            p.free(block.pieces);
+            p.gpa.free(block.pieces);
+        }
         p.free(p.fresh.items);
-        p.list.deinit(p.gpa);
+        p.blocks.deinit(p.gpa);
         p.fresh.deinit(p.gpa);
+        p.row.deinit(p.gpa);
         p.joined.bytes.deinit(p.gpa);
     }
 
@@ -362,69 +418,96 @@ const Pieces = struct {
         return .{ .line = at.line +| end.line, .character = if (end.line == 0) at.character +| end.character else end.character };
     }
 
-    /// Which piece, and where in it.
-    const Found = struct { piece: usize, place: Place };
+    fn bytesAt(p: *const Pieces, at: At) []const u8 {
+        return p.blocks.items[at.block].pieces[at.piece].bytes;
+    }
 
-    /// Where `at` is. There is a piece.
-    fn find(p: *Pieces, at: Position) Found {
+    fn pieceBefore(p: *const Pieces, at: At) ?At {
+        if (at.piece > 0) return .{ .block = at.block, .piece = at.piece - 1 };
+        if (at.block == 0) return null;
+        return .{ .block = at.block - 1, .piece = p.blocks.items[at.block - 1].pieces.len - 1 };
+    }
+
+    fn pieceAfter(p: *const Pieces, at: At) ?At {
+        if (at.piece + 1 < p.blocks.items[at.block].pieces.len) return .{ .block = at.block, .piece = at.piece + 1 };
+        return if (at.block + 1 < p.blocks.items.len) .{ .block = at.block + 1, .piece = 0 } else null;
+    }
+
+    /// Which piece, and where in it.
+    const Found = struct { at: At, place: Place };
+
+    /// Where `wanted` is. There is a block.
+    fn find(p: *Pieces, wanted: Position) Found {
         var start: Position = .{ .line = 0, .character = 0 };
-        for (p.list.items, 0..) |piece, i| {
+        for (p.blocks.items, 0..) |block, b| {
             p.work += 1;
-            const end = sum(start, piece.end);
-            if (isBefore(at, end)) {
-                const place = placeFrom(piece.bytes, .{ .at = start }, at, p.encoding);
-                p.work += place.byte;
-                return .{ .piece = i, .place = place };
+            const past = sum(start, block.end);
+            if (!isBefore(wanted, past)) {
+                start = past;
+                continue;
             }
-            start = end;
+            for (block.pieces, 0..) |piece, i| {
+                p.work += 1;
+                const end = sum(start, piece.end);
+                if (isBefore(wanted, end)) {
+                    const place = placeFrom(piece.bytes, .{ .at = start }, wanted, p.encoding);
+                    p.work += place.byte;
+                    return .{ .at = .{ .block = b, .piece = i }, .place = place };
+                }
+                start = end;
+            }
+            aegis.assert.never("a block ends where its last piece does");
         }
-        const last = p.list.items.len - 1;
-        return .{ .piece = last, .place = .{ .byte = p.list.items[last].bytes.len } };
+        const last = p.blocks.items.len - 1;
+        const at: At = .{ .block = last, .piece = p.blocks.items[last].pieces.len - 1 };
+        return .{ .at = at, .place = .{ .byte = p.bytesAt(at).len } };
     }
 
     /// Puts `text` in the place of `range`. Of a surrogate pair that an edge of
     /// it is in the middle of, the half outside stays.
     fn change(p: *Pieces, range: Range, text: []const u8) Allocator.Error!void {
         p.joined.clear();
-        if (p.list.items.len == 0) {
+        p.may_differ = p.may_differ or holdsHalf(text);
+        if (p.blocks.items.len == 0) {
             try p.joined.append(p.gpa, text);
-            return p.replace(0, 0);
+            return p.replace(null);
         }
         const is_reversed = isBefore(range.end, range.start);
         const start = p.find(if (is_reversed) range.end else range.start);
         const end = p.find(if (is_reversed) range.start else range.end);
         // Nothing goes and nothing comes: a pair it is in the middle of is whole.
-        if (text.len == 0 and start.piece == end.piece and start.place.eql(end.place)) return;
-        const first = p.list.items[start.piece].bytes;
+        if (text.len == 0 and start.at.eql(end.at) and start.place.eql(end.place)) return;
+        const first = p.bytesAt(start.at);
         try p.joined.append(p.gpa, first[0..start.place.byte]);
         if (start.place.in_pair) try p.joined.appendFirst(p.gpa, first[start.place.byte..]);
         try p.joined.append(p.gpa, text);
-        const after = p.list.items[end.piece].bytes[end.place.byte..];
-        if (end.place.in_pair) try p.joined.appendSecond(p.gpa, after);
-        try p.joined.append(p.gpa, if (end.place.in_pair) after[characterLength(after)..] else after);
+        const left = p.bytesAt(end.at)[end.place.byte..];
+        if (end.place.in_pair) try p.joined.appendSecond(p.gpa, left);
+        try p.joined.append(p.gpa, if (end.place.in_pair) left[characterLength(left)..] else left);
         try p.joined.end(p.gpa);
-        return p.replace(start.piece, end.piece + 1);
+        p.may_differ = p.may_differ or p.joined.has_half;
+        return p.replace(.{ .first = start.at, .last = end.at });
     }
 
-    /// Puts what is joined in the place of the pieces from `first` to before
-    /// `past`, and with it what it makes one character or one line's end with.
-    fn replace(p: *Pieces, first: usize, past: usize) Allocator.Error!void {
-        var low = first;
-        var high = past;
-        while (low > 0) : (low -= 1) {
-            const next = if (p.joined.bytes.items.len != 0) p.joined.bytes.items else if (high < p.list.items.len) p.list.items[high].bytes else break;
-            const before = p.list.items[low - 1].bytes;
-            if (!mayJoin(before, next)) break;
-            p.work += p.joined.bytes.items.len;
-            try p.joined.bytes.insertSlice(p.gpa, 0, before);
-        }
-        while (high < p.list.items.len and p.joined.bytes.items.len != 0 and mayJoin(p.joined.bytes.items, p.list.items[high].bytes)) : (high += 1) {
-            try p.joined.bytes.appendSlice(p.gpa, p.list.items[high].bytes);
-        }
-        p.fresh.clearRetainingCapacity();
-        errdefer {
-            p.free(p.fresh.items);
-            p.fresh.clearRetainingCapacity();
+    /// Pieces that are changed; null where the text is empty.
+    const Changed = struct { first: At, last: At };
+
+    /// Puts what is joined in the place of `those`, and with it what it makes
+    /// one character or one line's end with.
+    fn replace(p: *Pieces, those: ?Changed) Allocator.Error!void {
+        var wider = those;
+        if (wider) |*w| {
+            const bytes = &p.joined.bytes;
+            while (p.pieceBefore(w.first)) |at| : (w.first = at) {
+                const next = if (bytes.items.len != 0) bytes.items else p.bytesAt(p.pieceAfter(w.last) orelse break);
+                if (!mayJoin(p.bytesAt(at), next)) break;
+                p.work += bytes.items.len;
+                try bytes.insertSlice(p.gpa, 0, p.bytesAt(at));
+            }
+            while (p.pieceAfter(w.last)) |at| : (w.last = at) {
+                if (bytes.items.len == 0 or !mayJoin(bytes.items, p.bytesAt(at))) break;
+                try bytes.appendSlice(p.gpa, p.bytesAt(at));
+            }
         }
         var rest: []const u8 = p.joined.bytes.items;
         while (rest.len != 0) {
@@ -435,11 +518,43 @@ const Pieces = struct {
             rest = rest[end.byte..];
             p.work += 2 * end.byte;
         }
-        try p.list.ensureUnusedCapacity(p.gpa, p.fresh.items.len);
-        p.free(p.list.items[low..high]);
-        p.work += high - low + p.fresh.items.len;
-        if (p.fresh.items.len != high - low) p.work += p.list.items.len - high;
-        p.list.replaceRangeAssumeCapacity(low, high - low, p.fresh.items);
+        return p.put(wider);
+    }
+
+    /// Puts the fresh pieces in the place of `those`, and cuts the blocks they
+    /// are in anew.
+    fn put(p: *Pieces, those: ?Changed) Allocator.Error!void {
+        const old: []const Block = if (those) |t| p.blocks.items[t.first.block .. t.last.block + 1] else &.{};
+        const head: []const Piece = if (those) |t| old[0].pieces[0..t.first.piece] else &.{};
+        const tail: []const Piece = if (those) |t| old[old.len - 1].pieces[t.last.piece + 1 ..] else &.{};
+        p.row.clearRetainingCapacity();
+        for ([_][]const Piece{ head, p.fresh.items, tail }) |some| try p.row.appendSlice(p.gpa, some);
+        var cut: std.ArrayList(Block) = try .initCapacity(p.gpa, p.row.items.len / (most_in_block / 2) + 1);
+        defer cut.deinit(p.gpa);
+        errdefer for (cut.items) |block| p.gpa.free(block.pieces);
+        var rest: []const Piece = p.row.items;
+        while (rest.len != 0) {
+            // Half full, so the next changes there do not cut it again.
+            const n = if (rest.len > most_in_block) most_in_block / 2 else rest.len;
+            var end: Position = .{ .line = 0, .character = 0 };
+            for (rest[0..n]) |piece| end = sum(end, piece.end);
+            cut.appendAssumeCapacity(.{ .pieces = try p.gpa.dupe(Piece, rest[0..n]), .end = end });
+            rest = rest[n..];
+        }
+        try p.blocks.ensureUnusedCapacity(p.gpa, cut.items.len);
+        // Nothing fails from here on. Of the old blocks, what is in neither end
+        // is gone.
+        for (old, 0..) |block, i| {
+            const from = if (i == 0) head.len else 0;
+            const past = block.pieces.len - if (i == old.len - 1) tail.len else 0;
+            p.free(block.pieces[from..past]);
+            p.gpa.free(block.pieces);
+            p.work += block.pieces.len;
+        }
+        const first = if (those) |t| t.first.block else 0;
+        p.work += p.row.items.len + cut.items.len;
+        if (cut.items.len != old.len) p.work += p.blocks.items.len - first;
+        p.blocks.replaceRangeAssumeCapacity(first, old.len, cut.items);
         p.fresh.clearRetainingCapacity();
     }
 
@@ -469,21 +584,25 @@ const Pieces = struct {
     /// The text as it is now, and its table, both on `gpa`.
     fn finish(p: *const Pieces) Allocator.Error!Lines {
         var length: usize = 0;
-        for (p.list.items) |piece| length += piece.bytes.len;
+        var count: usize = 0;
+        for (p.blocks.items) |block| {
+            count += block.pieces.len;
+            for (block.pieces) |piece| length += piece.bytes.len;
+        }
         const text = try p.gpa.alloc(u8, length);
         errdefer p.gpa.free(text);
-        var marks: std.ArrayList(Lines.Mark) = try .initCapacity(p.gpa, p.list.items.len + 1);
+        var marks: std.ArrayList(Lines.Mark) = try .initCapacity(p.gpa, count + 1);
         errdefer marks.deinit(p.gpa);
         var mark: Lines.Mark = .{};
         marks.appendAssumeCapacity(mark);
-        for (p.list.items, 1..) |piece, i| {
+        for (p.blocks.items) |block| for (block.pieces) |piece| {
             @memcpy(text[mark.byte..][0..piece.bytes.len], piece.bytes);
             mark = .{ .byte = mark.byte + piece.bytes.len, .at = sum(mark.at, piece.end) };
             // What a deletion left of a piece is looked up with the next.
-            const is_last = i == p.list.items.len;
+            const is_last = mark.byte == length;
             if (is_last or mark.byte - marks.items[marks.items.len - 1].byte >= stride / 2) marks.appendAssumeCapacity(mark);
-        }
-        return .{ .text = text, .encoding = p.encoding, .marks = try marks.toOwnedSlice(p.gpa) };
+        };
+        return .{ .text = text, .encoding = p.encoding, .marks = try marks.toOwnedSlice(p.gpa), .may_differ = p.may_differ };
     }
 };
 
@@ -492,9 +611,13 @@ const Pieces = struct {
 /// `before` is, and no change gives the whole text: an edit counted in a text
 /// nobody has would land in another place.
 ///
-/// The text has as many UTF-16 units as the client's: an edit that cuts a
-/// surrogate pair in two leaves a U+FFFD where the half is that stays, or the
-/// character that the halves at its two edges come to be.
+/// The text has as many UTF-16 units as the client's, and its characters but
+/// for halves of a surrogate pair. An edit that cuts a pair in two leaves a
+/// U+FFFD where the half is that stays, or the character that the halves at its
+/// two edges come to be. Halves that come together otherwise, by another edit
+/// or out of a change's own text, which JSON has as U+FFFD once it is read, are
+/// a character to the client and stay two U+FFFD here: until the text comes
+/// whole, which `changedLines` says by `Lines.may_differ`.
 pub fn changed(gpa: Allocator, before: ?[]const u8, changes: []const types.TextDocumentContentChangeEvent, encoding: Encoding) Allocator.Error!?[]const u8 {
     var lines: ?Lines = null;
     defer if (lines) |*held| held.deinit(gpa);
@@ -607,13 +730,42 @@ test "what a change costs does not grow with the text before it, nor with the ch
         const character: u32 = @intCast((i % 3) * (length / 2)); // safe: no more than the length
         try pieces.change(.{ .start = .{ .line = 0, .character = character }, .end = .{ .line = 0, .character = character + 1 } }, "yz");
     }
-    // Each looks at every piece once for either edge, and once to put another
-    // in; and walks and copies in those it is in alone.
-    const held = pieces.list.items.len;
-    try std.testing.expect(held <= length / stride + count);
-    try std.testing.expect(pieces.work <= count * (3 * held + 12 * stride));
+    // Each walks and copies in the pieces it is in alone.
+    try std.testing.expect(pieces.work <= count * 12 * stride);
     var after = try pieces.finish();
     defer after.deinit(gpa);
     defer gpa.free(after.text);
     try std.testing.expectEqual(length + count, after.text.len);
+}
+
+test "a change does not look at each piece of the text, wherever it is" {
+    const gpa = std.testing.allocator;
+    // As many pieces as 16 MiB has, each a sixteenth as long.
+    const length = 1 << 20;
+    const apart = stride / 16;
+    const line = try gpa.alloc(u8, length);
+    defer gpa.free(line);
+    @memset(line, 'x');
+    var marks: [length / apart + 1]Lines.Mark = undefined;
+    for (&marks, 0..) |*mark, i| mark.* = .{ .byte = i * apart, .at = .{ .line = 0, .character = @intCast(i * apart) } }; // safe: no more than the length
+    const lines: Lines = .{ .text = line, .encoding = .utf_16, .marks = &marks };
+    var pieces: Pieces = try .init(gpa, &lines);
+    defer pieces.deinit();
+    const begun = pieces.blocks.items.len;
+    pieces.work = 0;
+    const count = 2000;
+    for (0..count) |i| {
+        const character: u32 = @intCast((i % 3) * (length / 2)); // safe: no more than the length
+        try pieces.change(.{ .start = .{ .line = 0, .character = character }, .end = .{ .line = 0, .character = character } }, &@as([apart]u8, @splat('y')));
+        // Past the text's end, and nothing of it.
+        const nowhere: Position = .{ .line = 9, .character = 0 };
+        try pieces.change(.{ .start = nowhere, .end = nowhere }, "");
+    }
+    try std.testing.expect(pieces.work <= count * 12 * stride);
+    // A block more for so many pieces more, and not one for each change.
+    try std.testing.expect(pieces.blocks.items.len <= begun + count * apart / stride);
+    var after = try pieces.finish();
+    defer after.deinit(gpa);
+    defer gpa.free(after.text);
+    try std.testing.expectEqual(length + count * apart, after.text.len);
 }

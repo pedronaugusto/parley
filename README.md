@@ -560,7 +560,8 @@ const LineServer = struct {
         // Null where it is not open, or a change to it was lost.
         const document = server.documents.get(params.text_document.uri);
         const text = (if (document) |it| it.text else null) orelse return request.answerLater(io, @as(Hover.Result, null));
-        const said = try arena.allocator().print("line {d} of {d}", .{ params.position.line + 1, std.mem.countScalar(u8, text, '\n') + 1 });
+        const said = arena.allocator().print("line {d} of {d}", .{ params.position.line + 1, std.mem.countScalar(u8, text, '\n') + 1 }) catch
+            return request.refuse(io, .internal_error, "out of memory", null);
         return request.answerLater(io, lsp.types.Hover{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = said } } });
     }
 
@@ -644,7 +645,10 @@ protocol's own examples and schema.
 LSP 3.18 for either side: every type and message, the conversation over a pair
 of streams, and what a server keeps of a session and its documents. Not built:
 a server that schedules its work, sockets and pipes by name, and notebooks'
-documents kept as text ones are. Its proof is the protocol's own model.
+documents kept as text ones are. A message that comes is read nested up to 128
+deep, and a request or a notification is written no deeper; an answer's result
+may nest to 512, as the ranges of a deep program do. Its proof is the protocol's
+own model.
 
 No 32-bit targets.
 
