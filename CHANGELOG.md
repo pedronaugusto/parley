@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- parley is on strand 0.21, strand-schema 0.5, uplink 0.18, clearance 0.11 and conduit 0.15: a program that uses one of them beside it moves to it.
 - `Peer.initLines` is `Peer.initStream`: it writes lines or headers, as `Peer.Options.framing` says. Migration: the new name; lines are the default.
 - `Peer.RunError` has `Unframed`, which comes of a stream of headers alone. Migration: a switch over every error of `Peer.run` names it.
 
@@ -18,6 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Peer.Options.invalid_unicode`: whether a message with half of a surrogate pair in it is refused or read, as some clients send one.
 - `Peer.Cancel.member`: the member of the canceling notice that names the request, `requestId` unless it is said.
 - `Peer.Out.headFn` and `Peer.Out.Headers`: what goes before each message of an `Out`, which is given the message's length, and the `Out` that writes it as `Content-Length`. `Peer.Out.longest_head` is the most of it.
+
+### Changed
+
+- Pins strand 0.21.0, strand-schema 0.5.0, uplink 0.18.0, clearance 0.11.0 and conduit 0.15.0; development on preflight 0.28.1 and shakedown 0.11.1.
 
 ## [0.14.0] - 2026-12-31
 
