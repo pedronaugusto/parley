@@ -9,6 +9,7 @@
       "ReleaseFast": 2
     },
     "macos": {
+      "Debug": 2,
       "ReleaseSafe": 2
     }
   },

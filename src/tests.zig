@@ -26,4 +26,6 @@ test {
     _ = @import("Cache.zig");
     _ = @import("Subscription.zig");
     _ = @import("peer/Headers.zig");
+    _ = @import("peer/Lines.zig");
+    _ = @import("peer/Long.zig");
 }

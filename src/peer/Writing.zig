@@ -219,8 +219,9 @@ pub fn write(w: *Writing, gpa: Allocator, message: []const u8, after: []const u8
 
 /// Writes the message `what.write(w, id)` writes, straight to the stream: no
 /// copy of it is made. It is written twice where its length goes before it
-/// (`Out.headFn`), the same both times. What is stopped partway cannot be
-/// finished, and nothing is written after it.
+/// (`Out.headFn`), the same both times: where the second is of another length,
+/// it is a write that failed. What is stopped partway cannot be finished, and
+/// nothing is written after it.
 pub fn stream(w: *Writing, gpa: Allocator, what: anytype, id: anytype) Out.Error!void {
     const o = w.out();
     var length: u64 = 0;
@@ -241,7 +242,8 @@ pub fn stream(w: *Writing, gpa: Allocator, what: anytype, id: anytype) Out.Error
         w.torn = true;
         return err;
     };
-    what.write(end.writer(), id) catch |err| {
+    const writing = if (o.headFn == null) what.write(end.writer(), id) else Counted.write(end.writer(), length, what, id);
+    writing catch |err| {
         w.torn = true;
         return end.settle(err);
     };
@@ -250,6 +252,40 @@ pub fn stream(w: *Writing, gpa: Allocator, what: anytype, id: anytype) Out.Error
         return err;
     };
 }
+
+/// What a message is written to after its length: a byte more than that fails.
+const Counted = struct {
+    to: *std.Io.Writer,
+    left: u64,
+    interface: std.Io.Writer,
+
+    /// Writes the message `what.write(w, id)` writes, which is of `length`.
+    fn write(to: *std.Io.Writer, length: u64, what: anytype, id: anytype) std.Io.Writer.Error!void {
+        var buffer: [256]u8 = undefined;
+        var c: Counted = .{ .to = to, .left = length, .interface = .{ .vtable = &.{ .drain = drain }, .buffer = &buffer } };
+        try what.write(&c.interface, id);
+        try c.interface.flush();
+        if (c.left != 0) return error.WriteFailed;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const c: *Counted = @alignCast(@fieldParentPtr("interface", w));
+        try c.pass(w.buffered());
+        w.end = 0;
+        var taken: usize = 0;
+        for (data, 1..) |bytes, nth| for (0..if (nth == data.len) splat else 1) |_| {
+            try c.pass(bytes);
+            taken += bytes.len;
+        };
+        return taken;
+    }
+
+    fn pass(c: *Counted, bytes: []const u8) std.Io.Writer.Error!void {
+        if (bytes.len > c.left) return error.WriteFailed;
+        try c.to.writeAll(bytes);
+        c.left -= bytes.len;
+    }
+};
 
 /// Whether `keepAlive` has anything to write.
 pub fn keepsAlive(w: *Writing) bool {

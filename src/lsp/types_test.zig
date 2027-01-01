@@ -37,6 +37,8 @@ const Sampler = struct {
     /// same, the one read first may lack a member the protocol has deprecated in
     /// the other.
     in_choice: bool = false,
+    /// How many members may still have a value of another type.
+    wrong: u32 = 0,
 
     const Error = Writer.Error || std.mem.Allocator.Error;
 
@@ -82,6 +84,15 @@ const Sampler = struct {
             .literal => try s.w.writeAll("{}"),
             .stringLiteral => try s.w.print("\"{s}\"", .{textOf(t, "value")}),
         }
+    }
+
+    /// A value, or where one is to be wrong, now and then something that no type
+    /// of the model but the one of any value has.
+    fn nearly(s: *Sampler, t: Value) Error!void {
+        const src = s.case.source;
+        if (s.wrong == 0 or gen.intRange(src, u8, 0, 5) != 0) return s.any(t);
+        s.wrong -= 1;
+        try s.w.writeAll(gen.oneOf(src, []const u8, &.{ "-1", "1.5", "4294967296", "[[[[3]]]]", "\"a wrong word\"", "true" }));
     }
 
     fn base(s: *Sampler, name: []const u8) Error!void {
@@ -133,7 +144,7 @@ const Sampler = struct {
             first.* = false;
             try s.w.print("\"{s}\":", .{textOf(property, "name")});
             s.in_choice = false;
-            try s.any(property.get("type").?);
+            try s.nearly(property.get("type").?);
         }
         s.in_choice = in_choice;
         for ([_][]const u8{ "extends", "mixins" }) |how| for (listOf(of, how)) |extended| {
@@ -148,7 +159,12 @@ fn model(arena: std.mem.Allocator) !Value {
 
 /// Reads `bytes` as a `T`, and writes it as a peer does.
 fn there(comptime T: type, gpa: std.mem.Allocator, bytes: []const u8) !void {
+    return thereOr(T, gpa, bytes, false);
+}
+
+fn thereOr(comptime T: type, gpa: std.mem.Allocator, bytes: []const u8, may_be_refused: bool) !void {
     const value = lsp.read(T, gpa, bytes, .literal("1MiB")) catch |err| {
+        if (may_be_refused and err == error.Malformed) return;
         std.log.err("{s} does not read: {s}", .{ @typeName(T), bytes });
         return err;
     };
@@ -181,21 +197,22 @@ fn anyMessage(all: Value, case: *shakedown.Case) !void {
     const t = message.get(@tagName(part)) orelse return;
     if (std.mem.eql(u8, textOf(t, "kind"), "base") and std.mem.eql(u8, textOf(t, "name"), "null")) return;
     var out: Writer.Allocating = .init(case.gpa);
-    var sampler: Sampler = .{ .model = all, .case = case, .w = &out.writer };
+    const is_wrong = gen.boolean(case.source);
+    var sampler: Sampler = .{ .model = all, .case = case, .w = &out.writer, .wrong = if (is_wrong) 1 else 0 };
     try sampler.any(t);
     inline for (types.requests ++ types.notifications) |Message| {
         if (std.mem.eql(u8, Message.method, textOf(message, "method"))) switch (part) {
             inline else => |p| {
                 const T = comptime partOf(Message, p) orelse void;
                 if (T == void) return error.NoSuchPart;
-                return there(T, case.gpa, out.written());
+                return thereOr(T, case.gpa, out.written(), is_wrong);
             },
         };
     }
     return error.NoSuchMessage;
 }
 
-test "whatever a message may be by the protocol's model is read, and written back the same" {
+test "whatever a message may be by the protocol's model is read and written back the same, and with one value wrong it is that or refused" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try shakedown.check(testing.allocator, try model(arena.allocator()), anyMessage, .{ .cases = 5000 });
@@ -236,6 +253,46 @@ test "null is told from nothing where the protocol tells them apart" {
     var out: Writer.Allocating = .init(a);
     try json.write(&out.writer, types.OptionalVersionedTextDocumentIdentifier{ .uri = "u", .version = null }, .{ .nulls = .omit });
     try testing.expectEqualStrings("{\"version\":null,\"uri\":\"u\"}", out.written());
+}
+
+test "an edit whose range does not read is not taken for the whole text" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Change = types.TextDocumentContentChangeEvent;
+    for ([_][]const u8{
+        \\{"range":{"start":{"line":0,"character":-1},"end":{"line":0,"character":1}},"text":"x"}
+        ,
+        \\{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4294967296}},"text":"x"}
+        ,
+        \\{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1.5}},"text":"x"}
+        ,
+        \\{"text":"x","range":{"start":{"line":0,"character":0}}}
+        ,
+        \\{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"rangeLength":-1,"text":"x"}
+        ,
+        \\{"range":7,"text":"x"}
+    }) |bytes| try testing.expectError(error.Malformed, lsp.read(Change, a, bytes, .literal("1KiB")));
+    // Null is nothing, as it is in every member that may be left out.
+    for ([_][]const u8{ "{\"text\":\"x\"}", "{\"range\":null,\"text\":\"x\"}", "{\"text\":\"x\",\"newer\":1}" }) |bytes| {
+        const change = try lsp.read(Change, a, bytes, .literal("1KiB"));
+        try testing.expectEqualStrings("x", change.text_document_content_change_whole_document.text);
+    }
+}
+
+test "a value of one type that does not read is not taken for another that has less" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectError(error.Malformed, lsp.read(types.WorkspaceSymbolLocation, a, "{\"uri\":\"u\",\"range\":{}}", .literal("1KiB")));
+    const range = "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}";
+    try testing.expectError(error.Malformed, lsp.read(types.InlineValue, a, "{" ++ range ++ ",\"text\":1}", .literal("1KiB")));
+    const edit = "{\"textDocument\":{\"uri\":\"u\",\"version\":1},\"edits\":[{" ++ range ++ ",\"newText\":\"x\",\"annotationId\":1}]}";
+    try testing.expectError(error.Malformed, lsp.read(types.TextDocumentEdit, a, edit, .literal("1KiB")));
+    // A null that says something is there too, and an arm of its own word is
+    // never taken for another.
+    const capabilities = "{\"capabilities\":{\"declarationProvider\":{\"documentSelector\":null,\"id\":1}}}";
+    try testing.expectError(error.Malformed, lsp.read(types.InitializeResult, a, capabilities, .literal("1KiB")));
 }
 
 test "a word or a number a later version adds is kept" {

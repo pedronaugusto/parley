@@ -520,11 +520,13 @@ A language server, on `parley.lsp`'s parts:
 ```zig
 const parley = @import("parley");
 
-/// A language server that says of a place in a text which line it is.
+/// A language server that says of a place in a document which of its lines it is.
 const LineServer = struct {
     const lsp = parley.lsp;
+    /// The longest message, and so the longest params.
+    const longest = lsp.peer_options.message;
 
-    handler: parley.Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
+    handler: parley.Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed, .lostFn = lost },
     lifecycle: lsp.Lifecycle = .{},
     documents: lsp.Documents,
 
@@ -553,10 +555,13 @@ const LineServer = struct {
         if (!std.mem.eql(u8, request.method, Hover.method)) return request.refuse(io, .method_not_found, "no such method", null);
         var arena: std.heap.ArenaAllocator = .init(server.documents.gpa);
         defer arena.deinit();
-        const params = lsp.read(Hover.Params, arena.allocator(), request.params, .literal("1MiB")) catch
+        const params = lsp.read(Hover.Params, arena.allocator(), request.params, longest) catch
             return request.refuse(io, .invalid_params, "these are no params of a hover", null);
-        const text = try arena.allocator().print("line {d}", .{params.position.line + 1});
-        return request.answerLater(io, lsp.types.Hover{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = text } } });
+        // Null where it is not open, or a change to it was lost.
+        const document = server.documents.get(params.text_document.uri);
+        const text = (if (document) |it| it.text else null) orelse return request.answerLater(io, @as(Hover.Result, null));
+        const said = try arena.allocator().print("line {d} of {d}", .{ params.position.line + 1, std.mem.countScalar(u8, text, '\n') + 1 });
+        return request.answerLater(io, lsp.types.Hover{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = said } } });
     }
 
     fn told(h: *parley.Peer.Handler, _: Io, arena: std.mem.Allocator, notification: parley.wire.Notification) parley.Peer.Handler.Error!void {
@@ -566,14 +571,36 @@ const LineServer = struct {
             .ignored => return,
             .heard => {},
         }
+        server.follow(arena, notification) catch |err| switch (err) {
+            // Nobody waits to hear of it, and the next change counts from it.
+            error.Malformed, error.TooLarge => return lsp.loseNamed(&server.documents, arena, notification.params, longest),
+            error.OutOfMemory => |e| return e,
+        };
+    }
+
+    fn follow(server: *LineServer, arena: std.mem.Allocator, notification: parley.wire.Notification) lsp.ReadError!void {
+        const Open = lsp.types.DidOpenTextDocumentNotification;
         const Change = lsp.types.DidChangeTextDocumentNotification;
-        if (std.mem.eql(u8, notification.method, Change.method)) {
-            const params = lsp.read(Change.Params, arena, notification.params, .literal("1MiB")) catch |err| switch (err) {
-                error.Malformed => return, // nobody waits to hear of it
-                error.OutOfMemory => |e| return e,
-            };
-            _ = try server.documents.change(params);
+        const Close = lsp.types.DidCloseTextDocumentNotification;
+        if (std.mem.eql(u8, notification.method, Open.method)) {
+            _ = try server.documents.open(try lsp.read(Open.Params, arena, notification.params, longest));
+        } else if (std.mem.eql(u8, notification.method, Change.method)) {
+            _ = try server.documents.change(try lsp.read(Change.Params, arena, notification.params, longest));
+        } else if (std.mem.eql(u8, notification.method, Close.method)) {
+            const params = try lsp.read(Close.Params, arena, notification.params, longest);
+            _ = server.documents.close(params.text_document.uri);
         }
+    }
+
+    /// A message that did not read may have been a change to any document.
+    fn strayed(h: *parley.Peer.Handler, _: Io, _: ?[]const u8) parley.Peer.Handler.Error!void {
+        const server: *LineServer = @alignCast(@fieldParentPtr("handler", h));
+        server.documents.loseAll();
+    }
+
+    /// So may one there was no memory for.
+    fn lost(h: *parley.Peer.Handler, io: Io) parley.Peer.Handler.Error!void {
+        return strayed(h, io, null);
     }
 };
 

@@ -23,6 +23,7 @@ const strand = @import("strand");
 const Writing = @import("peer/Writing.zig");
 const Lines = @import("peer/Lines.zig");
 const Headers = @import("peer/Headers.zig");
+const Long = @import("peer/Long.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -52,7 +53,8 @@ pub const Options = struct {
     invalid_unicode: strand.core.InvalidUnicode = .refuse,
     /// How a request is given up; null where the protocol has no way.
     cancel: ?Cancel = null,
-    /// What becomes of a line that is no message and names no id of a request.
+    /// What becomes of a message that does not read, or is longer than is read,
+    /// and names no id of a request; `Handler.strayFn` hears of it either way.
     stray: Stray = .refused,
     says: Says = .{},
     /// Once nothing more is read: how long the other side has to take a
@@ -90,7 +92,7 @@ pub const Stray = enum {
     /// It is refused under the id null.
     refused,
     /// It is passed over: a program's own output among its messages, which it
-    /// is not told of. `Handler.strayFn` is.
+    /// is not told of.
     passed_over,
 };
 
@@ -128,8 +130,10 @@ pub const Handler = struct {
     /// it lets `run` go on with the next message. Null: `run` ends with
     /// `OutOfMemory`.
     lostFn: ?*const fn (h: *Handler, io: Io) Error!void = null,
-    /// A line passed over (`Stray.passed_over`), valid during the call; null
-    /// for one longer than is read, whose bytes are gone.
+    /// A message that does not read and names no request (`Options.stray`),
+    /// valid during the call; null for one longer than is read, whose bytes are
+    /// gone. It may have been a notification: what the program knew by those of
+    /// its kind may no longer hold, and nobody else says so.
     strayFn: ?*const fn (h: *Handler, io: Io, line: ?[]const u8) Error!void = null,
     /// Nothing more comes, and the asks still waiting are told so next.
     endingFn: ?*const fn (h: *Handler, io: Io) void = null,
@@ -470,15 +474,17 @@ fn notRead(p: *Peer, io: Io, kept: std.heap.ArenaAllocator, line: Line, handler:
         line.free(p.gpa);
         return;
     };
+    // Told first: refused, the line is another task's.
+    const heard: Handler.Error!void = if (fault.id == null) strays(io, handler, line.text) else {};
     if (fault.id == null and p.options.stray == .passed_over) {
-        defer {
-            arena.deinit();
-            line.free(p.gpa);
-        }
-        const stray = handler.strayFn orelse return;
-        return stray(handler, io, line.text);
-    }
-    return p.refuseLater(io, try p.hold(arena, line, fault.id), fault.code, fault.reason);
+        arena.deinit();
+        line.free(p.gpa);
+    } else try p.refuseLater(io, try p.hold(arena, line, fault.id), fault.code, fault.reason);
+    return heard;
+}
+
+fn strays(io: Io, handler: *Handler, line: ?[]const u8) Handler.Error!void {
+    if (handler.strayFn) |strayFn| return strayFn(handler, io, line);
 }
 
 fn settledBadly(p: *Peer, io: Io, handler: *Handler, id: jsonrpc.Id) bool {
@@ -516,10 +522,11 @@ fn answered(p: *Peer, io: Io, handler: *Handler, id: jsonrpc.Id, answer: Answer)
     if (handler.answerFn) |answerFn| _ = answerFn(handler, io, id, answer);
 }
 
-/// A message longer than is read, of which the id is known at most: the answer
-/// to a request of this side's, which is told, or one that is refused under
-/// that id.
-fn passLong(p: *Peer, io: Io, long: *const Lines.TooLong, handler: *Handler) Handler.Error!void {
+/// A message longer than is read, of which its id is known at most and whether
+/// it has a method: an answer to a request of this side's, which is told, or
+/// the other side's request, which is refused under that id. Both sides may
+/// have a request with the same id.
+fn passLong(p: *Peer, io: Io, long: *const Long, handler: *Handler) Handler.Error!void {
     var arena: std.heap.ArenaAllocator = .init(p.gpa);
     var id = p.longId(arena.allocator(), long) catch |err| {
         arena.deinit();
@@ -527,24 +534,25 @@ fn passLong(p: *Peer, io: Io, long: *const Lines.TooLong, handler: *Handler) Han
         p.asks.settleAll(io, .out_of_memory);
         return err;
     };
-    if (id) |named| {
+    if (id) |named| if (!long.has_method) {
         if (p.asks.settle(io, named, .too_long)) {
             arena.deinit();
             return;
         }
-        if (handler.answerFn) |answerFn| if (answerFn(handler, io, named, .too_long)) {
-            id = null;
-        };
-    }
-    if (id == null and p.options.stray == .passed_over) {
-        arena.deinit();
-        const stray = handler.strayFn orelse return;
-        return stray(handler, io, null);
-    }
-    return p.refuseLater(io, try p.hold(arena, .{ .text = "" }, id), .invalid_request, p.options.says.too_long);
+        // One nobody waits for is passed over, as one that is read is.
+        const elsewhere = if (handler.answerFn) |answerFn| answerFn(handler, io, named, .too_long) else false;
+        if (!elsewhere) return arena.deinit();
+        id = null;
+    };
+    const heard: Handler.Error!void = if (id == null) strays(io, handler, null) else {};
+    if (id == null and p.options.stray == .passed_over)
+        arena.deinit()
+    else
+        try p.refuseLater(io, try p.hold(arena, .{ .text = "" }, id), .invalid_request, p.options.says.too_long);
+    return heard;
 }
 
-fn longId(p: *const Peer, arena: Allocator, long: *const Lines.TooLong) Allocator.Error!?jsonrpc.Id {
+fn longId(p: *const Peer, arena: Allocator, long: *const Long) Allocator.Error!?jsonrpc.Id {
     // Copied: the id may be a slice of it.
     const raw = try arena.dupe(u8, long.id() orelse return null);
     return jsonrpc.idFrom(arena, raw, limitsFor(p.options.message)) catch |err| switch (err) {
@@ -678,9 +686,11 @@ pub const Incoming = struct {
     }
 
     /// Answers with the message `what.write(w, id)` writes, whole, straight to
-    /// the stream: a long result is never copied first. Nothing can be written
-    /// after one stopped partway. `Canceled`: the request is dropped, or its
-    /// answer stopped partway.
+    /// the stream: a long result is never copied first. Under
+    /// `Framing.headers` `write` is called twice, first for the length, and
+    /// writes the same both times; the conversation ends where it does not.
+    /// Nothing can be written after one stopped partway. `Canceled`: the
+    /// request is dropped, or its answer stopped partway.
     pub fn answerWith(q: *Incoming, io: Io, what: anytype) SettleError!void {
         if (q.unanswered()) return q.drop(io);
         const p = q.peer;
@@ -1345,7 +1355,9 @@ fn writeValue(p: *const Peer, w: *Writer, value: anytype) (Allocator.Error || Va
     const T = @TypeOf(value);
     if (T == @TypeOf(null) or T == void) return w.writeAll("null") catch return error.OutOfMemory;
     if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return w.writeAll("{}") catch return error.OutOfMemory;
-    const limits = limitsFor(.fromRaw(std.math.maxInt(u32)));
+    var limits = limitsFor(.fromRaw(std.math.maxInt(u32)));
+    // Above what this side reads: a value that holds itself ends here.
+    limits.depth = 512;
     strand.json.write(w, value, .{ .gpa = p.gpa, .nulls = .omit, .limits = limits }) catch |err| return switch (err) {
         error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
         else => error.NotJson,

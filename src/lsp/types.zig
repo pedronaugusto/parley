@@ -2214,6 +2214,15 @@ pub const WorkspaceSymbolLocation = union(enum) {
     location_uri_only: LocationUriOnly,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        location: Location,
+        not_range: fields.Has("range"),
+        location_uri_only: LocationUriOnly,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 /// Registration options for a WorkspaceSymbolRequest.
@@ -2887,10 +2896,20 @@ pub const TextDocumentEdit = struct {
 
 pub const TextDocumentEditEdits = union(enum) {
     annotated_text_edit: AnnotatedTextEdit,
-    text_edit: TextEdit,
     snippet_text_edit: SnippetTextEdit,
+    text_edit: TextEdit,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        annotated_text_edit: AnnotatedTextEdit,
+        snippet_text_edit: SnippetTextEdit,
+        not_annotation_id: fields.Has("annotationId"),
+        text_edit: TextEdit,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 /// Create file operation.
@@ -3513,6 +3532,15 @@ pub const ServerCapabilitiesDiagnosticProvider = union(enum) {
     diagnostic_options: DiagnosticOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        diagnostic_registration_options: DiagnosticRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        diagnostic_options: DiagnosticOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesInlayHintProvider = union(enum) {
@@ -3521,6 +3549,16 @@ pub const ServerCapabilitiesInlayHintProvider = union(enum) {
     inlay_hint_options: InlayHintOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        inlay_hint_registration_options: InlayHintRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        inlay_hint_options: InlayHintOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesInlineValueProvider = union(enum) {
@@ -3529,6 +3567,16 @@ pub const ServerCapabilitiesInlineValueProvider = union(enum) {
     inline_value_options: InlineValueOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        inline_value_registration_options: InlineValueRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        inline_value_options: InlineValueOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesTypeHierarchyProvider = union(enum) {
@@ -3537,6 +3585,16 @@ pub const ServerCapabilitiesTypeHierarchyProvider = union(enum) {
     type_hierarchy_options: TypeHierarchyOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        type_hierarchy_registration_options: TypeHierarchyRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        type_hierarchy_options: TypeHierarchyOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesMonikerProvider = union(enum) {
@@ -3545,6 +3603,16 @@ pub const ServerCapabilitiesMonikerProvider = union(enum) {
     moniker_options: MonikerOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        moniker_registration_options: MonikerRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        moniker_options: MonikerOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesSemanticTokensProvider = union(enum) {
@@ -3552,6 +3620,15 @@ pub const ServerCapabilitiesSemanticTokensProvider = union(enum) {
     semantic_tokens_options: SemanticTokensOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        semantic_tokens_registration_options: SemanticTokensRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        semantic_tokens_options: SemanticTokensOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesLinkedEditingRangeProvider = union(enum) {
@@ -3560,6 +3637,16 @@ pub const ServerCapabilitiesLinkedEditingRangeProvider = union(enum) {
     linked_editing_range_options: LinkedEditingRangeOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        linked_editing_range_registration_options: LinkedEditingRangeRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        linked_editing_range_options: LinkedEditingRangeOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesCallHierarchyProvider = union(enum) {
@@ -3568,6 +3655,16 @@ pub const ServerCapabilitiesCallHierarchyProvider = union(enum) {
     call_hierarchy_options: CallHierarchyOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        call_hierarchy_registration_options: CallHierarchyRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        call_hierarchy_options: CallHierarchyOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesSelectionRangeProvider = union(enum) {
@@ -3576,6 +3673,16 @@ pub const ServerCapabilitiesSelectionRangeProvider = union(enum) {
     selection_range_options: SelectionRangeOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        selection_range_registration_options: SelectionRangeRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        selection_range_options: SelectionRangeOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesFoldingRangeProvider = union(enum) {
@@ -3584,6 +3691,16 @@ pub const ServerCapabilitiesFoldingRangeProvider = union(enum) {
     folding_range_options: FoldingRangeOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        folding_range_registration_options: FoldingRangeRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        folding_range_options: FoldingRangeOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesRenameProvider = union(enum) {
@@ -3620,6 +3737,16 @@ pub const ServerCapabilitiesColorProvider = union(enum) {
     document_color_options: DocumentColorOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        document_color_registration_options: DocumentColorRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        document_color_options: DocumentColorOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesCodeActionProvider = union(enum) {
@@ -3656,6 +3783,16 @@ pub const ServerCapabilitiesImplementationProvider = union(enum) {
     implementation_options: ImplementationOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        implementation_registration_options: ImplementationRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        implementation_options: ImplementationOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesTypeDefinitionProvider = union(enum) {
@@ -3664,6 +3801,16 @@ pub const ServerCapabilitiesTypeDefinitionProvider = union(enum) {
     type_definition_options: TypeDefinitionOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        type_definition_registration_options: TypeDefinitionRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        type_definition_options: TypeDefinitionOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesDefinitionProvider = union(enum) {
@@ -3679,6 +3826,16 @@ pub const ServerCapabilitiesDeclarationProvider = union(enum) {
     declaration_options: DeclarationOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        boolean: bool,
+        declaration_registration_options: DeclarationRegistrationOptions,
+        not_document_selector: fields.HasOrNull("documentSelector"),
+        declaration_options: DeclarationOptions,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const ServerCapabilitiesHoverProvider = union(enum) {
@@ -6170,6 +6327,17 @@ pub const InlineValue = union(enum) {
     inline_value_evaluatable_expression: InlineValueEvaluatableExpression,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        inline_value_text: InlineValueText,
+        inline_value_variable_lookup: InlineValueVariableLookup,
+        not_text: fields.Has("text"),
+        not_case_sensitive_lookup: fields.Has("caseSensitiveLookup"),
+        inline_value_evaluatable_expression: InlineValueEvaluatableExpression,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 /// The result of a document diagnostic pull request. A report can
@@ -6202,6 +6370,16 @@ pub const DocumentDiagnosticReportProgress = union(enum) {
     document_diagnostic_report_partial_result: DocumentDiagnosticReportPartialResult,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        document_diagnostic_report: DocumentDiagnosticReport,
+        not_items: fields.Has("items"),
+        not_result_id: fields.Has("resultId"),
+        document_diagnostic_report_partial_result: DocumentDiagnosticReportPartialResult,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const PrepareRenameResult = union(enum) {
@@ -6244,6 +6422,15 @@ pub const TextDocumentContentChangeEvent = union(enum) {
     text_document_content_change_whole_document: TextDocumentContentChangeWholeDocument,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        text_document_content_change_partial: TextDocumentContentChangePartial,
+        not_range: fields.Has("range"),
+        text_document_content_change_whole_document: TextDocumentContentChangeWholeDocument,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 /// MarkedString can be used to render human readable text. It is either a markdown string
@@ -6275,6 +6462,15 @@ pub const DocumentFilter = union(enum) {
     text_document_filter: TextDocumentFilter,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        notebook_cell_text_document_filter: NotebookCellTextDocumentFilter,
+        not_notebook: fields.Has("notebook"),
+        text_document_filter: TextDocumentFilter,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 /// The glob pattern. Either a string pattern or a relative pattern.
@@ -8014,6 +8210,16 @@ pub const CodeActionRequestPartialResult = union(enum) {
     code_action: CodeAction,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        command: Command,
+        not_tooltip: fields.Has("tooltip"),
+        not_arguments: fields.Has("arguments"),
+        code_action: CodeAction,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 pub const CodeActionRequestResult = union(enum) {
@@ -8021,6 +8227,16 @@ pub const CodeActionRequestResult = union(enum) {
     code_action: CodeAction,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = fields.Choice(@This(), Read).read;
+    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    const Read = union(enum) {
+        command: Command,
+        not_tooltip: fields.Has("tooltip"),
+        not_arguments: fields.Has("arguments"),
+        code_action: CodeAction,
+
+        pub const strand = .{ .untagged = true };
+    };
 };
 
 /// Request to resolve additional information for a given code action.The request's

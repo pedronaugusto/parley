@@ -1,15 +1,16 @@
 //! The messages of a stream that has one a line, each with the memory it was
 //! read into, so it is held once by whoever has it. A line longer than a
-//! message may be goes by unheld, but for its id.
+//! message may be goes by unheld, but for what says whose it is.
 const Lines = @This();
 
 const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
+const Long = @import("Long.zig");
 
 const Allocator = std.mem.Allocator;
 const ReadEnd = aegis.io.ReadEnd;
-const LineReader = strand.jsonl.LineReader;
+const Writer = std.Io.Writer;
 
 /// strand's limits for a message of at most `message` bytes, and for every
 /// read or write of a value within it: the message limit is the one a program
@@ -54,34 +55,19 @@ pub const Line = struct {
         none,
         /// This, on the allocator the line is freed with.
         bytes: []const u8,
-        /// The buffer of the reader that read it.
-        reader: LineReader,
     };
 
     /// Frees what holds the text, on `gpa`.
     pub fn free(line: Line, gpa: Allocator) void {
-        var memory = line.memory;
-        switch (memory) {
+        switch (line.memory) {
             .none => {},
             .bytes => |bytes| gpa.free(bytes),
-            .reader => |*reader| reader.deinit(),
         }
     }
 };
 
-/// What is kept of a line longer than a message may be.
-pub const TooLong = struct {
-    kept: [LineReader.max_oversized_member_bytes]u8 = undefined,
-    len: usize = 0,
-
-    /// The JSON of its `id`; null where it has none, or one too long to keep.
-    pub fn id(t: *const TooLong) ?[]const u8 {
-        return if (t.len == 0) null else t.kept[0..t.len];
-    }
-};
-
 /// What `next` read.
-pub const Read = union(enum) { line: Line, too_long: TooLong };
+pub const Read = union(enum) { line: Line, too_long: Long };
 
 gpa: Allocator,
 in: ReadEnd,
@@ -103,40 +89,120 @@ pub fn next(l: *Lines) error{ ReadFailed, Canceled, OutOfMemory }!?Read {
         };
         l.owed = false;
     }
-    // One reader a line: the line keeps the buffer it was read into, and a
-    // long one is held once.
-    var reader: LineReader = .init(l.gpa, input, .{
-        .max_line_bytes = l.longest.convert(usize),
-        // Refused where the line is decoded, which says what is wrong with it.
-        .reject_control_bytes = false,
-        .skip_bom = false,
-        .oversized_member = "id",
-    });
-    var kept = false;
-    defer if (!kept) reader.deinit();
-    const read = reader.next() catch |err| switch (err) {
-        error.LineTooLong => {
-            var too_long: TooLong = .{};
-            if (reader.oversizedMember()) |id| {
-                @memcpy(too_long.kept[0..id.bytes.len], id.bytes);
-                too_long.len = id.bytes.len;
+    while (true) {
+        const buffered = input.peekGreedy(1) catch |err| switch (err) {
+            error.EndOfStream => return null,
+            error.ReadFailed => return l.in.settle(error.ReadFailed),
+        };
+        const end = std.mem.findScalar(u8, buffered, '\n') orelse return try l.nextInParts() orelse continue;
+        const text = withoutReturn(buffered[0..end]);
+        if (!isBlank(text)) {
+            if (l.isLong(text)) {
+                var long: Long = .{};
+                long.feed(text);
+                input.toss(end + 1);
+                return .{ .too_long = long };
             }
-            return .{ .too_long = too_long };
-        },
+            // A slice of the stream's own buffer, which the next one is read
+            // over.
+            const bytes = l.gpa.dupe(u8, text) catch {
+                l.owed = true;
+                return error.OutOfMemory;
+            };
+            input.toss(end + 1);
+            return .{ .line = .{ .text = bytes, .memory = .{ .bytes = bytes } } };
+        }
+        input.toss(end + 1);
+    }
+}
+
+/// The next line, which the stream's buffer has not whole; null where it is
+/// blank.
+fn nextInParts(l: *Lines) error{ ReadFailed, Canceled, OutOfMemory }!?Read {
+    const input = l.in.reader();
+    var held: Writer.Allocating = .init(l.gpa);
+    defer held.deinit();
+    // A `\r` is none of the line, and one byte past both says it is longer.
+    const most = @as(usize, l.longest.raw()) + 2;
+    _ = input.streamDelimiterLimit(&held.writer, '\n', .limited(most)) catch |err| switch (err) {
         error.ReadFailed => return l.in.settle(error.ReadFailed),
-        error.OutOfMemory => {
+        error.WriteFailed => {
             l.owed = true;
             return error.OutOfMemory;
         },
-        error.ControlByte, error.MissingSeparator => aegis.assert.never("neither is looked for"),
+        error.StreamTooLong => {
+            var long: Long = .{};
+            long.feed(held.written());
+            try l.pass(&long);
+            return .{ .too_long = long };
+        },
     };
-    const text = (read orelse return null).line;
-    // A line whole in the stream's own buffer is a slice of it, which the next
-    // one is read over.
-    if (@intFromPtr(text.ptr) -% @intFromPtr(input.buffer.ptr) < input.buffer.len) {
-        const bytes = try l.gpa.dupe(u8, text);
-        return .{ .line = .{ .text = bytes, .memory = .{ .bytes = bytes } } };
+    const byte = input.peekByte() catch |err| switch (err) {
+        // The last line, which nothing ends.
+        error.EndOfStream => null,
+        error.ReadFailed => return l.in.settle(error.ReadFailed),
+    };
+    if (byte == '\n') input.toss(1);
+    const text = withoutReturn(held.written());
+    if (isBlank(text)) return null;
+    if (l.isLong(text)) {
+        var long: Long = .{};
+        long.feed(text);
+        return .{ .too_long = long };
     }
-    kept = true;
-    return .{ .line = .{ .text = text, .memory = .{ .reader = reader } } };
+    return .{ .line = .{ .text = text, .memory = .{ .bytes = held.toArrayList().allocatedSlice() } } };
+}
+
+/// Passes over the rest of a line, which `long` hears.
+fn pass(l: *Lines, long: *Long) error{ ReadFailed, Canceled }!void {
+    const input = l.in.reader();
+    while (true) {
+        const some = input.peekGreedy(1) catch |err| switch (err) {
+            error.EndOfStream => return,
+            error.ReadFailed => return l.in.settle(error.ReadFailed),
+        };
+        const end = std.mem.findScalar(u8, some, '\n');
+        long.feed(some[0 .. end orelse some.len]);
+        input.toss(if (end) |at| at + 1 else some.len);
+        if (end != null) return;
+    }
+}
+
+fn isLong(l: *const Lines, text: []const u8) bool {
+    return l.longest.convert(usize).compare(.fromRaw(text.len)) == .lt;
+}
+
+fn withoutReturn(line: []const u8) []const u8 {
+    return if (std.mem.endsWith(u8, line, "\r")) line[0 .. line.len - 1] else line;
+}
+
+fn isBlank(line: []const u8) bool {
+    return std.mem.trim(u8, line, " \t\r").len == 0;
+}
+
+test "a line reads the same however the stream is cut, and at the longest there is still one" {
+    const testing = std.testing;
+    const stream = "{\"a\":1}\n\n \r\n12345678\r\n123456789\n{\"method\":\"m\",\"id\":5}\n{\"result\":1,\"id\":6}\r\nlast";
+    for ([_]usize{ 1, 2, 5, 16, 128 }) |room| {
+        var buffer: [128]u8 = undefined;
+        var whole: std.Io.Reader = .fixed(stream);
+        var limited = whole.limited(.unlimited, buffer[0..room]);
+        var lines: Lines = .{ .gpa = testing.allocator, .in = .causeless(&limited.interface), .longest = .literal("8B") };
+        for ([_]?[]const u8{ "{\"a\":1}", "12345678", null, null, null, "last" }, 0..) |wanted, i| {
+            const read = (try lines.next()).?;
+            if (wanted) |text| {
+                defer read.line.free(testing.allocator);
+                try testing.expectEqualStrings(text, read.line.text);
+                continue;
+            }
+            const id: ?[]const u8 = switch (i) {
+                3 => "5",
+                4 => "6",
+                else => null,
+            };
+            if (id) |is| try testing.expectEqualStrings(is, read.too_long.id().?) else try testing.expect(read.too_long.id() == null);
+            try testing.expect(read.too_long.has_method == (i == 3));
+        }
+        try testing.expect(try lines.next() == null);
+    }
 }

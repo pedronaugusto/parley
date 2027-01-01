@@ -78,3 +78,60 @@ pub fn LeftOutOrNull(comptime T: type) type {
         }
     };
 }
+
+/// The reading and writing of `T`, a choice. It is read as `Read`: its arms under their names, and
+/// between them some that only `Has` a member. A value that is one of those is
+/// none of `T`'s: it is an arm's before it, which did not read, and the arms
+/// after it would pass over what shows that.
+pub fn Choice(comptime T: type, comptime Read: type) type {
+    return struct {
+        pub fn read(access: anytype) @TypeOf(access.*).Error!T {
+            switch (try access.read(Read)) {
+                inline else => |value, arm| {
+                    if (comptime !@hasField(T, @tagName(arm))) return error.CustomRejected;
+                    return @unionInit(T, @tagName(arm), value);
+                },
+            }
+        }
+        pub fn write(value: T, access: anytype) @TypeOf(access.*).Error!void {
+            switch (value) {
+                inline else => |one| try access.write(one),
+            }
+        }
+    };
+}
+
+/// A record with a member `name`, whatever is in it: null is as if it were left
+/// out.
+pub fn Has(comptime name: []const u8) type {
+    return Holding(Present, name);
+}
+
+/// A record with a member `name`, be it null.
+pub fn HasOrNull(comptime name: []const u8) type {
+    return Holding(Passed, name);
+}
+
+fn Holding(comptime Member: type, comptime name: []const u8) type {
+    return struct {
+        member: Member,
+
+        pub const strand = .{ .fields = .{ .member = .{ .name = name } } };
+    };
+}
+
+/// Any value, passed over.
+const Passed = struct {
+    pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Passed {
+        try access.skip();
+        return .{};
+    }
+};
+
+/// Any value but null, passed over.
+const Present = struct {
+    pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Present {
+        _ = try access.read(?Passed) orelse return error.CustomRejected;
+        return .{};
+    }
+};

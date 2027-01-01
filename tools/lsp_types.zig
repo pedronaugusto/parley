@@ -459,7 +459,98 @@ const Generator = struct {
             } else ordered.items.len;
             try ordered.insert(g.arena, at, item);
         }
-        return ordered.items;
+        return g.settled(ordered.items);
+    }
+
+    /// `items`, which are in the order they are read, with one that has a
+    /// member another refuses moved before that one.
+    fn settled(g: *Generator, items: []Type) Error![]const Type {
+        // Each move settles one of them for good, or it does not end.
+        for (0..items.len * items.len + 1) |_| {
+            const from, const to = try g.unsettled(items) orelse return items;
+            for (items[to..from]) |between| if (try g.asksMore(between, items[from])) return refuse("a choice of no order", items[from]);
+            std.mem.rotate(Type, items[to .. from + 1], from - to);
+        }
+        return refuse("a choice of no order", items[0]);
+    }
+
+    /// An item that has a member one before it refuses, and that one.
+    fn unsettled(g: *Generator, items: []const Type) Error!?struct { usize, usize } {
+        for (items, 0..) |_, to| for (try g.refusals(items, to)) |refused| {
+            for (items[to + 1 ..], to + 1..) |later, from| for (try g.recordsOf(later)) |record| {
+                if (find(record, refused.name) != null) return .{ from, to };
+            };
+        };
+        return null;
+    }
+
+    const Refusal = struct {
+        name: []const u8,
+        /// Whether a null there says something: else it is as if left out.
+        nullable: bool,
+    };
+
+    /// The members `items[at]` has not that show a value to be one of those
+    /// before it, which did not read: taken for this one it would lose them.
+    /// Such a member is one the earlier type asks for, or has where it asks
+    /// for nothing that this one does not.
+    fn refusals(g: *Generator, items: []const Type, at: usize) Error![]const Refusal {
+        var all: std.ArrayList(Refusal) = .empty;
+        const mine = try g.recordsOf(items[at]);
+        for (items[0..at]) |before| {
+            if ((before == .array) != (items[at] == .array)) continue;
+            for (try g.recordsOf(before)) |earlier| for (mine) |later| {
+                if (!mayPassFor(earlier, later)) continue;
+                const asks_more = asksUnknown(earlier, later);
+                for (earlier) |d| {
+                    const p = d.property;
+                    if (if (asks_more) !asksFor(p) else isAny(p.type)) continue;
+                    for (mine) |record| {
+                        if (find(record, p.name) != null) break;
+                    } else for (all.items) |have| {
+                        if (std.mem.eql(u8, have.name, p.name)) break;
+                    } else {
+                        _, const nullable = withoutNull(&p.type);
+                        try all.append(g.arena, .{ .name = p.name, .nullable = nullable and !p.optional });
+                    }
+                }
+            };
+        }
+        if (all.items.len != 0 and items[at] == .array) return refuse("a choice of arrays, told apart by what is in them", items[at]);
+        return all.items;
+    }
+
+    /// Whether a value of `earlier` that does not read as it may read as
+    /// `later`, which has not all of its members: `later` asks for nothing that
+    /// `earlier` has not, and no word tells them apart.
+    fn mayPassFor(earlier: []const Declared, later: []const Declared) bool {
+        for (later) |d| {
+            const same = find(earlier, d.property.name) orelse {
+                if (asksFor(d.property)) return false;
+                continue;
+            };
+            if (same.type == .stringLiteral and d.property.type == .stringLiteral and !isSame(same.type, d.property.type)) return false;
+        }
+        return true;
+    }
+
+    /// A type that every value reads as.
+    fn isAny(t: Type) bool {
+        return t == .reference and std.mem.eql(u8, t.reference.name, "LSPAny");
+    }
+
+    /// The members of each record a value of `t`, or of what is in it where it
+    /// is an array, may be.
+    fn recordsOf(g: *Generator, t: Type) Error![]const []const Declared {
+        var all: std.ArrayList([]const Declared) = .empty;
+        try g.collectRecords(&all, if (t == .array) t.array.element.* else t);
+        return all.items;
+    }
+
+    fn collectRecords(g: *Generator, all: *std.ArrayList([]const Declared), t: Type) Error!void {
+        if (try g.membersOf(t)) |record| return all.append(g.arena, record);
+        if (t == .@"or") for (t.@"or".items) |item| try g.collectRecords(all, item);
+        if (t == .reference) if (g.aliasOf(t.reference.name)) |named| try g.collectRecords(all, named.type);
     }
 
     fn membersOf(g: *Generator, t: Type) Error!?[]const Declared {
@@ -570,12 +661,35 @@ const Generator = struct {
         const w = &g.out.writer;
         try g.documentation(doc);
         try w.print("pub const {s} = union(enum) {{\n", .{name});
-        for (items) |item| {
+        // The same, and between its arms the members that end the look.
+        var reading: Writer.Allocating = .init(g.arena);
+        var is_plain = true;
+        for (items, 0..) |item, i| {
+            for (try g.refusals(items, i)) |refused| {
+                is_plain = false;
+                try reading.writer.print("not_{s}: fields.{s}(\"{s}\"),\n", .{
+                    try snake(g.arena, refused.name),
+                    if (refused.nullable) "HasOrNull" else "Has",
+                    refused.name,
+                });
+            }
             const arm = try g.armOf(item);
             const inner = try g.arena.print("{s}{s}", .{ name, try pascal(g.arena, try camel(g.arena, arm)) });
-            try w.print("{f}: {s},\n", .{ std.zig.fmtId(arm), try g.typeOf(item, inner, true) });
+            const as = try g.typeOf(item, inner, true);
+            try w.print("{f}: {s},\n", .{ std.zig.fmtId(arm), as });
+            try reading.writer.print("{f}: {s},\n", .{ std.zig.fmtId(arm), as });
         }
-        try w.writeAll("\npub const strand = .{ .untagged = true };\n};\n\n");
+        try w.writeAll("\npub const strand = .{ .untagged = true };\n");
+        if (!is_plain) try w.print(
+            \\pub const strandDeserialize = fields.Choice(@This(), Read).read;
+            \\pub const strandSerialize = fields.Choice(@This(), Read).write;
+            \\const Read = union(enum) {{
+            \\{s}
+            \\pub const strand = .{{ .untagged = true }};
+            \\}};
+            \\
+        , .{reading.written()});
+        try w.writeAll("};\n\n");
     }
 
     fn armOf(g: *Generator, t: Type) Error![]const u8 {

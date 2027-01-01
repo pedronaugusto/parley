@@ -7,7 +7,7 @@
       "name": "ci",
       "dispatch": true,
       "at_once": {
-        "jobs": 5,
+        "jobs": 6,
         "macos": 1
       },
       "jobs": [
@@ -27,9 +27,14 @@
           "work": "432027192e4a766a1cb060866063d89b3837c501a392867952b558a25bb75fa9"
         },
         {
-          "name": "compile (macos-latest, Debug)",
+          "name": "compile (macos-latest, Debug) 1/2",
           "os": "ubuntu-latest",
-          "work": "c525c6d18568a57799ec5e02b35c3e50b1ad6791c7f44e3426fd5f5758d1b333"
+          "work": "ddd94b41b3cd44255cf8067d4ed3dc45a29cd12cc919b94771373f35af497d4c"
+        },
+        {
+          "name": "compile (macos-latest, Debug) 2/2",
+          "os": "ubuntu-latest",
+          "work": "9bc4a061c722ec697a32f76ea774bd892a1b5d4e00b7df2c5e3601c40ec0d5e1"
         },
         {
           "name": "compile (windows-latest, Debug)",
@@ -44,7 +49,7 @@
         {
           "name": "test (macos-latest, Debug)",
           "os": "macos-latest",
-          "work": "e1be1d05317e34fdda1908d678dfe28603cd2f61f4fbe0510b0a03f158cedc75"
+          "work": "0c7441ea5a0cbd80f108a7616771aeb46ba42bd1334bd692d962c4fb6acb8dac"
         },
         {
           "name": "test (windows-latest, Debug)",

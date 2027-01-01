@@ -15,7 +15,8 @@
 //! A client needs none. It asks `initialize` and waits, tells `initialized`,
 //! and asks what it likes of what the answer offers; at the end it asks
 //! `shutdown`, waits, and tells `exit`. Until `initialize` is answered a server
-//! sends it messages to show or log, and progress, alone.
+//! sends it messages to show or log, telemetry and the progress `initialize`
+//! asked for, and asks `window/showMessageRequest`, alone.
 const Lifecycle = @This();
 
 const std = @import("std");

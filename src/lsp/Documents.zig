@@ -6,13 +6,13 @@ const Documents = @This();
 
 const std = @import("std");
 const types = @import("types.zig");
-const text = @import("text.zig");
+const text_positions = @import("text.zig");
 
 const Allocator = std.mem.Allocator;
 
 gpa: Allocator,
 /// What a change's positions count in.
-encoding: text.Encoding,
+encoding: text_positions.Encoding,
 /// Private: by its URI, which the document has.
 open_ones: std.StringHashMapUnmanaged(*Document) = .empty,
 
@@ -20,12 +20,17 @@ pub const Document = struct {
     uri: []const u8,
     /// What language it is in, by the client's word for it.
     language: []const u8,
+    /// The client's number for what the text is now. A change is taken
+    /// whatever number it has, also one it had before: some clients do not
+    /// count, and the order the changes come in is theirs.
     version: i32,
     /// Null where it is not known (`lose`), until a change gives it whole.
     text: ?[]const u8,
+    /// Where each position is in `text`, by lookup; null where that is.
+    lines: ?text_positions.Lines,
 };
 
-pub fn init(gpa: Allocator, encoding: text.Encoding) Documents {
+pub fn init(gpa: Allocator, encoding: text_positions.Encoding) Documents {
     return .{ .gpa = gpa, .encoding = encoding };
 }
 
@@ -39,7 +44,7 @@ pub fn deinit(d: *Documents) void {
 fn destroy(d: *Documents, document: *Document) void {
     d.gpa.free(document.uri);
     d.gpa.free(document.language);
-    if (document.text) |held| d.gpa.free(held);
+    d.forget(document);
     d.gpa.destroy(document);
 }
 
@@ -60,9 +65,11 @@ pub fn open(d: *Documents, params: types.DidOpenTextDocumentParams) Allocator.Er
     errdefer d.gpa.free(language);
     const held = try d.gpa.dupe(u8, item.text);
     errdefer d.gpa.free(held);
+    var lines: text_positions.Lines = try .init(d.gpa, held, d.encoding);
+    errdefer lines.deinit(d.gpa);
     try d.open_ones.ensureUnusedCapacity(d.gpa, 1);
     _ = d.close(uri);
-    document.* = .{ .uri = uri, .language = language, .version = item.version, .text = held };
+    document.* = .{ .uri = uri, .language = language, .version = item.version, .text = held, .lines = lines };
     d.open_ones.putAssumeCapacityNoClobber(uri, document);
     return document;
 }
@@ -72,18 +79,21 @@ pub fn open(d: *Documents, params: types.DidOpenTextDocumentParams) Allocator.Er
 pub fn change(d: *Documents, params: types.DidChangeTextDocumentParams) Allocator.Error!?*const Document {
     const document = d.open_ones.get(params.text_document.uri) orelse return null;
     document.version = params.text_document.version;
-    const after = text.changed(d.gpa, document.text, params.content_changes, d.encoding) catch |err| {
+    const before = if (document.lines) |*lines| lines else null;
+    const after = text_positions.changedLines(d.gpa, before, params.content_changes, d.encoding) catch |err| {
         d.forget(document);
         return err;
     };
     d.forget(document);
-    document.text = after;
+    document.lines = after;
+    document.text = if (after) |lines| lines.text else null;
     return document;
 }
 
 /// The document's text is not known any more: a change to it came that could
 /// not be read. `version` is the change's, where it says one. False: it is not
-/// open.
+/// open. Where nothing says which document it was of, `loseAll`; `lsp.loseNamed`
+/// calls the one or the other.
 pub fn lose(d: *Documents, uri: []const u8, version: ?i32) bool {
     const document = d.open_ones.get(uri) orelse return false;
     if (version) |given| document.version = given;
@@ -91,8 +101,17 @@ pub fn lose(d: *Documents, uri: []const u8, version: ?i32) bool {
     return true;
 }
 
+/// No document's text is known any more: a message came that could not be read,
+/// and it may have been a change to any of them.
+pub fn loseAll(d: *Documents) void {
+    var all = d.open_ones.valueIterator();
+    while (all.next()) |document| d.forget(document.*);
+}
+
 fn forget(d: *Documents, document: *Document) void {
+    if (document.lines) |*lines| lines.deinit(d.gpa);
     if (document.text) |held| d.gpa.free(held);
+    document.lines = null;
     document.text = null;
 }
 

@@ -112,10 +112,21 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   `testdata/lsp/metaModel.json`), every one, and `bay test` holds the file to it. A type has the protocol's name; a
   choice the protocol leaves unnamed has its type's and its member's (`HoverContents`). Members are in this
   language's case. One left out is null, and one that may be null besides is an optional of an optional. Sets of
-  words and numbers are open. In a choice between records the one that asks for more is tried first. The tests read
-  and write back whatever the model allows.
+  words and numbers are open. In a choice between records the one that asks for more is tried first, and the one that
+  asks for less refuses a value with a member of the other's: an edit whose range does not read is no whole text. The
+  tests read and write back whatever the model allows, and the same with one value wrong, which is refused or kept.
 - **An edit counted in a text nobody has is not applied**: after a change that could not be read a document's text is
-  null until the client gives it whole. A guess would put the next edit in another place.
+  null until the client gives it whole. A guess would put the next edit in another place. A notification has nobody
+  waiting to hear that it was lost, so `Peer.Handler.strayFn` hears of every message that names no request and was
+  not read, whether or not the other side is told, and `lsp.loseNamed` and `Documents.loseAll` are what to do then.
+- **A text has as many UTF-16 units as the client's.** An edit that begins or ends inside a surrogate pair leaves the
+  other half, as U+FFFD: half a pair has no UTF-8. Two halves that one edit brings together are the character they
+  are. A question about such a place is answered for the character.
+- **A position is looked up, not looked for**: a document keeps where its lines start, and where each kibibyte of a
+  long one does, and a change moves them. What a message of many edits costs grows with the edits and the text, and
+  not with the one times the other.
+- **Nesting** is read to 128 deep, strand's bound for a message, and written to 512: an honest answer may nest as
+  deep as the program it is about, and a value that holds itself ends.
 - **Not built:** ACP version 2, its agent side, files, terminals and elicitation for an agent, `session/fork` (all but
   the agent side reachable by `Client.request` and `Client.Handlers`); HTTP+SSE's client side, a legacy server's SSE resumability, 2025-11-25's experimental tasks
   (the tasks extension replaces them), network `$ref`, a WebSocket transport (no spec).

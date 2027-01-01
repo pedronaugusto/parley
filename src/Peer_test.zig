@@ -44,6 +44,11 @@ const Ear = struct {
         e.note(n.method);
     }
 
+    fn strayed(h: *Peer.Handler, _: Io, line: ?[]const u8) Peer.Handler.Error!void {
+        const e: *Ear = @alignCast(@fieldParentPtr("handler", h));
+        e.note(line orelse "stray");
+    }
+
     fn ending(h: *Peer.Handler, _: Io) void {
         const e: *Ear = @alignCast(@fieldParentPtr("handler", h));
         e.note("ending");
@@ -252,13 +257,14 @@ test "a request given up: the other side is told once, and its late answer is pa
     );
 }
 
-test "a message longer than is read: an answer tells its request, a request is refused under its id, wherever the id stands" {
+test "a message longer than is read: an answer tells its request, a request is refused under its id, one without is told to the handler" {
     const io = testing.io;
     const long = "\"" ++ @as([600]u8, @splat('x')) ++ "\"";
     for ([_]Peer.Stray{ .refused, .passed_over }) |stray| {
         var desk: Desk = .{};
         desk.open(.{ .message = .fromRaw(200), .stray = stray });
         defer desk.close(io);
+        desk.ear.handler.strayFn = Ear.strayed;
         var asks: [3]Noted = @splat(.{ .ear = &desk.ear });
         for (&asks) |*a| try desk.peer.begin(io, &a.ask, "m", null);
         desk.out.clearRetainingCapacity();
@@ -266,17 +272,22 @@ test "a message longer than is read: an answer tells its request, a request is r
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" ++ long ++ "}\n" ++
             "{\"jsonrpc\":\"2.0\",\"result\":" ++ long ++ ",\"id\":2}\n" ++
             "{\"jsonrpc\":\"2.0\",\"id\":\"theirs\",\"method\":\"m\",\"params\":[" ++ long ++ "]}\n" ++
+            // The other side's own, with the id of one still waiting.
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"m\",\"params\":[" ++ long ++ "]}\n" ++
+            // An answer nobody waits for.
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":" ++ long ++ "}\n" ++
             "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":[" ++ long ++ "]}\n" ++
-            "not a message\n\n" ++
+            "unread\n\n" ++
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":3}";
         // A stream that holds less than a line, and one that holds them all.
         var storage: [64]u8 = undefined;
         var whole: Io.Reader = .fixed(input);
         var in = whole.limited(.unlimited, &storage);
         try desk.peer.run(io, .causeless(if (stray == .refused) &in.interface else &whole), &desk.ear.handler);
-        try testing.expectEqualStrings("too-long too-long 3 ending end ", desk.ear.log.written());
+        try testing.expectEqualStrings("too-long too-long stray unread 3 ending end ", desk.ear.log.written());
         var lines = std.mem.splitScalar(u8, desk.out.written(), '\n');
         try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":\"theirs\",\"error\":{\"code\":-32600,\"message\":\"the message is longer than is read\"}}", lines.next().?);
+        try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32600,\"message\":\"the message is longer than is read\"}}", lines.next().?);
         if (stray == .refused) {
             try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"the message is longer than is read\"}}", lines.next().?);
             try testing.expectStringStartsWith(lines.next().?, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,");
@@ -290,9 +301,9 @@ test "an answer that is none settles the request it names, and a request with th
     const io = testing.io;
     for ([_]Peer.Stray{ .refused, .passed_over }) |stray| {
         var desk: Desk = .{};
-        desk.open(.{ .message = .fromRaw(200), .stray = stray });
+        desk.open(.{ .message = .fromRaw(400), .stray = stray });
         defer desk.close(io);
-        var asks: [6]Noted = @splat(.{ .ear = &desk.ear });
+        var asks: [7]Noted = @splat(.{ .ear = &desk.ear });
         for (&asks) |*a| try desk.peer.begin(io, &a.ask, "m", null);
         desk.out.clearRetainingCapacity();
         for ([_][]const u8{
@@ -302,11 +313,13 @@ test "an answer that is none settles the request it names, and a request with th
             "{\"jsonrpc\":\"2.0\",\"id\":4}",
             // The id of one that gives a member twice is read all the same.
             "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":1,\"result\":2}",
+            // So is that of one nested deeper than is read.
+            "{\"jsonrpc\":\"2.0\",\"result\":" ++ @as([150]u8, @splat('[')) ++ @as([150]u8, @splat(']')) ++ ",\"id\":7}",
             "{\"jsonrpc\":\"2.0\",\"method\":\"after\"}",
             // The other side's own, with the id of one still waiting.
             "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":7}",
         }) |message| try take(&desk.peer, io, &desk.ear, message);
-        try testing.expectEqualStrings("malformed malformed malformed malformed malformed after ", desk.ear.log.written());
+        try testing.expectEqualStrings("malformed malformed malformed malformed malformed malformed after ", desk.ear.log.written());
         try expect.equal(@as(usize, 1), desk.peer.asks.count(io));
         try desk.expectWritten(io, "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32600,\"message\":\"the method is not a string\"}}\n");
         try take(&desk.peer, io, &desk.ear, "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":6}");
@@ -446,6 +459,34 @@ test "nothing is written after an answer written straight to the stream and stop
     try expect.failure(error.Canceled, ear.requests.items[0].answerWith(io, Crossing.Echo{ .params = "[1,2,3]" }));
     try expect.failure(error.Closed, peer.notify(io, "next", null));
     try testing.expectEqualStrings("{\"jsonrpc\"", cutting.taken.items);
+}
+
+/// Writes another number of bytes the second time.
+const Changing = struct {
+    sizes: [2]u32,
+    times: *u32,
+
+    pub fn write(c: Changing, w: *Io.Writer, _: jsonrpc.Id) Io.Writer.Error!void {
+        defer c.times.* += 1;
+        try w.splatByteAll('x', c.sizes[c.times.*]);
+    }
+};
+
+test "an answer that is not as long as it was counted ends the conversation" {
+    const io = testing.io;
+    for ([_][2]u32{ .{ 7, 6 }, .{ 7, 8 }, .{ 0, 1 }, .{ 1000, 999 }, .{ 1000, 1001 } }) |sizes| {
+        var desk: Desk = .{};
+        desk.open(.{ .framing = .headers });
+        defer desk.close(io);
+        try take(&desk.peer, io, &desk.ear, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\"}");
+        var times: u32 = 0;
+        try expect.failure(error.WriteFailed, desk.ear.requests.items[0].answerWith(io, Changing{ .sizes = sizes, .times = &times }));
+        // No byte past the length given is there to be read as a message.
+        const header, const body = std.mem.cut(u8, desk.out.written(), "\r\n\r\n").?;
+        try testing.expectEqual(sizes[0], try std.fmt.parseInt(u32, header["Content-Length: ".len..], 10));
+        try testing.expect(body.len <= sizes[0]);
+        try expect.failure(error.Closed, desk.peer.notify(io, "next", null));
+    }
 }
 
 /// `message` after its length.

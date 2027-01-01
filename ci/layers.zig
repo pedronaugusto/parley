@@ -7,6 +7,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/peer/Lines.zig",
         "src/peer/Asks.zig",
         "src/peer/Headers.zig",
+        "src/peer/Long.zig",
     } },
     .{ .name = "a conversation", .patterns = &.{"src/Peer.zig"} },
     .{ .name = "protocol", .patterns = &.{

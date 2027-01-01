@@ -82,6 +82,8 @@ pub const Decoder = struct {
             .line = std.math.add(u32, d.last.line, down) catch return error.Malformed,
             .character = if (down == 0) std.math.add(u32, d.last.character, along) catch return error.Malformed else along,
         };
+        // Where it ends is a place too.
+        _ = std.math.add(u32, start.character, length) catch return error.Malformed;
         d.data = d.data[5..];
         d.last = start;
         return .{ .start = start, .length = length, .kind = kind, .modifiers = modifiers };

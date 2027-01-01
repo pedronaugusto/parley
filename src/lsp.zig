@@ -8,7 +8,8 @@
 //! - `types`: every type and message of the protocol, under its name.
 //! - `read`, `ask` and `tell`: a message's params and answer as their types.
 //! - `Lifecycle`: what a server may do before `initialize` and after `shutdown`.
-//! - `Documents`: the open documents' texts, as the client's changes leave them.
+//! - `Documents`: the open documents' texts, as the client's changes leave
+//!   them; `read` says what to do about a change that is lost.
 //! - `text`: positions and byte offsets, and edits applied.
 //! - `tokens`: semantic tokens, written and read.
 //! - `uri`: a file's URI and its path.
@@ -36,24 +37,55 @@ pub const peer_options: Peer.Options = .{
     .invalid_unicode = .replace,
 };
 
-/// `Malformed`: the value is not what its type says.
-pub const ReadError = error{ Malformed, OutOfMemory };
+/// `Malformed`: the value is not what its type says. `TooLarge`: it may be, and
+/// takes more to read than `read` gives it.
+pub const ReadError = error{ Malformed, TooLarge, OutOfMemory };
 
 /// `value`, a message's params or an answer's result, as a `T`, which points
 /// into `value` and `arena`. Members `T` does not name are passed over. Text
 /// that is not Unicode has U+FFFD in its place: one UTF-16 unit for half of a
 /// surrogate pair, as it was. Params left out are `{}`, and a `T` of `void`
-/// reads nothing. `longest` is the peer's `Options.message`.
+/// reads nothing. `longest` is the peer's `Options.message`, and what is
+/// allocated is at most sixteen times that.
+///
+/// A notification that does not read has nobody waiting to hear so. Where it
+/// was a document's change, the next one counts from a text the server has not
+/// got: it calls `loseNamed` then, and `Documents.loseAll` in its
+/// `Peer.Handler.strayFn` and `Peer.Handler.lostFn`.
 pub fn read(comptime T: type, arena: Allocator, value: ?[]const u8, longest: aegis.units.Bytes(u32)) ReadError!T {
     if (T == void) return;
+    var limits = Peer.limitsFor(longest);
+    // A list of short items is many times longer as values than as it is written.
+    limits.allocation_bytes = limits.input_bytes.mul(16) catch limits.allocation_bytes;
+    // So is the count of its members, those left out among them: each has a
+    // byte at least of what is allocated, which is the bound.
+    limits.items = limits.allocation_bytes.raw();
     return strand.json.parseLeaky(T, arena, value orelse "{}", .{
-        .limits = Peer.limitsFor(longest),
+        .limits = limits,
         .ignore_unknown_fields = true,
         .invalid_unicode = .replace,
     }) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
+        error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => error.TooLarge,
         else => error.Malformed,
     };
+}
+
+/// A notification of a document that `read` did not read, `params` what it
+/// came with: the document it names is not known any more (`Documents.lose`),
+/// or none is, where not even that reads (`Documents.loseAll`).
+pub fn loseNamed(documents: *Documents, arena: Allocator, params: ?[]const u8, longest: aegis.units.Bytes(u32)) Allocator.Error!void {
+    const Named = struct {
+        text_document: struct { uri: []const u8 },
+
+        pub const strand = .{ .rename_all = .camel_case };
+    };
+    const named = read(Named, arena, params, longest) catch |err| return switch (err) {
+        error.OutOfMemory => |e| e,
+        error.Malformed, error.TooLarge => documents.loseAll(),
+    };
+    // One that is not open has no text to lose.
+    _ = documents.lose(named.text_document.uri, null);
 }
 
 /// What `ask` comes back with.
@@ -62,10 +94,11 @@ pub fn Reply(comptime Request: type) type {
 }
 
 /// Asks the other side `Request`, one of `types`, and waits: `Peer.ask` with its
-/// types. `Malformed` is also an answer that is not the request's.
+/// types. `Malformed` is also an answer that is not the request's, and
+/// `TooLarge` one that `read` does not read.
 ///
 ///     const reply = try lsp.ask(&peer, io, arena, lsp.types.HoverRequest, params, .{});
-pub fn ask(p: *Peer, io: Io, arena: Allocator, comptime Request: type, params: Request.Params, wait: Peer.Wait) Peer.AskError!Reply(Request) {
+pub fn ask(p: *Peer, io: Io, arena: Allocator, comptime Request: type, params: Request.Params, wait: Peer.Wait) (Peer.AskError || ReadError)!Reply(Request) {
     const reply = if (Request.Params == void)
         try p.ask(io, arena, Request.method, null, wait)
     else

@@ -93,7 +93,13 @@ fn follow(gpa: std.mem.Allocator) !void {
     try testing.expect(documents.close("a"));
     try testing.expect(!documents.close("a"));
     try testing.expect(documents.get("a") == null);
-    try testing.expectEqualStrings("two", documents.get("b").?.text.?);
+    const b = documents.get("b").?;
+    try testing.expectEqualStrings("two", b.text.?);
+    try testing.expectEqual(@as(usize, 2), b.lines.?.offset(.{ .line = 0, .character = 2 }));
+    // A change came and nothing says of which: none of them is known.
+    documents.loseAll();
+    try testing.expect(b.text == null and b.lines == null);
+    try testing.expect((try documents.change(changeOf("b", 2, &.{part}))).?.text == null);
 }
 
 test "a document is as the client's changes leave it, and lost until it is given whole" {
@@ -107,7 +113,9 @@ test "with no memory, whichever allocation fails, no document leaks" {
 /// A server that says of a word where it stands, answering on the task that
 /// reads.
 const Server = struct {
-    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told },
+    const longest = lsp.peer_options.message;
+
+    handler: Peer.Handler = .{ .requestFn = asked, .notificationFn = told, .strayFn = strayed },
     peer: Peer,
     lifecycle: Lifecycle = .{},
     documents: Documents,
@@ -129,7 +137,7 @@ const Server = struct {
     fn begin(s: *Server, io: Io, q: *Peer.Incoming) !void {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        const params = lsp.read(types.InitializeParams, arena.allocator(), q.params, .literal("1MiB")) catch {
+        const params = lsp.read(types.InitializeParams, arena.allocator(), q.params, longest) catch {
             s.lifecycle.notStarted();
             return q.refuse(io, .invalid_params, "these are no params of initialize", null);
         };
@@ -146,10 +154,11 @@ const Server = struct {
         if (!std.mem.eql(u8, q.method, types.HoverRequest.method)) return q.refuse(io, .method_not_found, "no such method", null);
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
-        const params = lsp.read(types.HoverParams, arena.allocator(), q.params, .literal("1MiB")) catch
+        const params = lsp.read(types.HoverParams, arena.allocator(), q.params, longest) catch
             return q.refuse(io, .invalid_params, "these are no params of a hover", null);
-        const document = s.documents.get(params.text_document.uri) orelse return q.answerLater(io, @as(types.HoverRequest.Result, null));
-        return q.answerLater(io, @as(types.HoverRequest.Result, .{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = document.text.? } } }));
+        const document = s.documents.get(params.text_document.uri);
+        const text = (if (document) |it| it.text else null) orelse return q.answerLater(io, @as(types.HoverRequest.Result, null));
+        return q.answerLater(io, @as(types.HoverRequest.Result, .{ .contents = .{ .markup_content = .{ .kind = .plaintext, .value = text } } }));
     }
 
     fn told(h: *Peer.Handler, _: Io, arena: std.mem.Allocator, n: jsonrpc.Notification) Peer.Handler.Error!void {
@@ -159,13 +168,23 @@ const Server = struct {
             .ignored => return,
             .heard => {},
         }
+        s.follow(arena, n) catch |err| switch (err) {
+            error.Malformed, error.TooLarge => return lsp.loseNamed(&s.documents, arena, n.params, longest),
+            error.OutOfMemory => |e| return e,
+        };
+    }
+
+    fn follow(s: *Server, arena: std.mem.Allocator, n: jsonrpc.Notification) lsp.ReadError!void {
         if (std.mem.eql(u8, n.method, types.DidOpenTextDocumentNotification.method)) {
-            const params = lsp.read(types.DidOpenTextDocumentParams, arena, n.params, .literal("1MiB")) catch return;
-            _ = try s.documents.open(params);
+            _ = try s.documents.open(try lsp.read(types.DidOpenTextDocumentParams, arena, n.params, longest));
         } else if (std.mem.eql(u8, n.method, types.DidChangeTextDocumentNotification.method)) {
-            const params = lsp.read(types.DidChangeTextDocumentParams, arena, n.params, .literal("1MiB")) catch return;
-            _ = try s.documents.change(params);
+            _ = try s.documents.change(try lsp.read(types.DidChangeTextDocumentParams, arena, n.params, longest));
         }
+    }
+
+    fn strayed(h: *Peer.Handler, _: Io, _: ?[]const u8) Peer.Handler.Error!void {
+        const s: *Server = @alignCast(@fieldParentPtr("handler", h));
+        s.documents.loseAll();
     }
 
     fn serve(s: *Server, io: Io, in: aegis.io.ReadEnd) Peer.RunError!void {
@@ -223,6 +242,22 @@ fn talk(io: Io) !void {
     );
     const said = try lsp.ask(&client, io, a, types.HoverRequest, place, .{});
     try testing.expectEqualStrings("\u{fffd}ne", said.result.?.contents.markup_content.value);
+    // A change that does not read, whether as params or as a message: what the
+    // next one counts from is not known, and it is not put anywhere.
+    for ([_][]const u8{
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":-1},"end":{"line":0,"character":1}},"text":"x"}]}}
+        ,
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":3},"contentChanges":[{"text":"x"}]}
+    }) |unread| {
+        try client.send(io, unread);
+        const part: types.TextDocumentContentChangeEvent = .{ .text_document_content_change_partial = .{ .range = first_character, .text = "O" } };
+        try lsp.tell(&client, io, types.DidChangeTextDocumentNotification, changeOf("file:///a", 4, &.{part}));
+        try testing.expectEqual(@as(types.HoverRequest.Result, null), (try lsp.ask(&client, io, a, types.HoverRequest, place, .{})).result);
+        const whole: types.TextDocumentContentChangeEvent = .{ .text_document_content_change_whole_document = .{ .text = "one" } };
+        try lsp.tell(&client, io, types.DidChangeTextDocumentNotification, changeOf("file:///a", 5, &.{whole}));
+        const again = try lsp.ask(&client, io, a, types.HoverRequest, place, .{});
+        try testing.expectEqualStrings("one", again.result.?.contents.markup_content.value);
+    }
     try testing.expect(try lsp.ask(&client, io, a, types.ShutdownRequest, {}, .{}) == .result);
     try lsp.tell(&client, io, types.ExitNotification, {});
     try serving.await(io);
@@ -231,4 +266,50 @@ fn talk(io: Io) !void {
 
 test "a client and a server speak from initialize to exit" {
     try talk(testing.io);
+}
+
+test "a notification that does not read loses the document it names, and every one where it names none" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { ?[]const u8, [2]bool }{
+        .{ "{\"contentChanges\":7,\"textDocument\":{\"version\":\"x\",\"uri\":\"a\"}}", .{ false, true } },
+        .{ "{\"textDocument\":{\"uri\":\"c\"}}", .{ true, true } },
+        .{ "{\"textDocument\":{\"uri\":1}}", .{ false, false } },
+        .{ null, .{ false, false } },
+    }) |case| {
+        const params, const known = case;
+        var documents: Documents = .init(testing.allocator, .utf_16);
+        defer documents.deinit();
+        for ([_][]const u8{ "a", "b" }) |uri| _ = try documents.open(opened(uri, 1, "text"));
+        try lsp.loseNamed(&documents, arena.allocator(), params, .literal("1KiB"));
+        for ([_][]const u8{ "a", "b" }, known) |uri, is_known| try testing.expectEqual(is_known, documents.get(uri).?.text != null);
+    }
+}
+
+test "a value too large to read is told from one that is not its type's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Values are many times longer than they are written.
+    const item = "{\"label\":\"a completion of some length\"}";
+    var long: Io.Writer.Allocating = .init(a);
+    try long.writer.writeAll("[" ++ item);
+    for (0..1000) |_| try long.writer.writeAll("," ++ item);
+    try long.writer.writeByte(']');
+    const many = try lsp.read([]const types.CompletionItem, a, long.written(), .fromRaw(@intCast(long.written().len)));
+    try testing.expectEqual(@as(usize, 1001), many.len);
+    try expect.failure(error.TooLarge, lsp.read([]const types.CompletionItem, a, long.written(), .literal("1KiB")));
+    try expect.failure(error.Malformed, lsp.read([]const types.CompletionItem, a, "[{}]", .literal("1KiB")));
+}
+
+test "a value is written however deep an honest one nests" {
+    const io = testing.io;
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var peer: Peer = .initStream(testing.allocator, .causeless(&out.writer), .{});
+    defer peer.deinit(io);
+    var ranges: [400]types.SelectionRange = undefined;
+    for (&ranges, 0..) |*range, i| range.* = .{ .range = first_character, .parent = if (i == 0) null else &ranges[i - 1] };
+    try peer.notify(io, "deep", ranges[ranges.len - 1]);
+    try testing.expectEqual(ranges.len, std.mem.count(u8, out.written(), "\"range\""));
 }

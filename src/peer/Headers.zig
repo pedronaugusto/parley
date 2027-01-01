@@ -1,16 +1,16 @@
 //! The messages of a stream that says each one's length before it: header
 //! lines, `Content-Length` among them, an empty line, and that many bytes. A
-//! message longer than may be held goes by unheld, but for its id.
+//! message longer than may be held goes by unheld, but for what says whose it
+//! is.
 const Headers = @This();
 
 const std = @import("std");
 const aegis = @import("aegis");
-const strand = @import("strand");
 const Lines = @import("Lines.zig");
+const Long = @import("Long.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const LineReader = strand.jsonl.LineReader;
 
 /// The longest header part read, its line breaks counted: the protocols that
 /// frame so have two short headers.
@@ -93,67 +93,22 @@ fn count(value: []const u8) ?u64 {
     return std.fmt.parseInt(u64, value, 10) catch null;
 }
 
-/// Passes over the message of `length` bytes that comes next, for its id.
-fn pass(h: *Headers, bytes: u64) Error!Lines.TooLong {
-    var buffer: [512]u8 = undefined;
-    var body: OneLine = .init(h.in.reader(), bytes, &buffer);
-    // The reader that finds the id in a line too long to hold: every message
-    // is one here.
-    var reader: LineReader = .init(h.gpa, &body.interface, .{
-        .max_line_bytes = .fromRaw(1),
-        .reject_control_bytes = false,
-        .skip_bom = false,
-        .oversized_member = "id",
-    });
-    defer reader.deinit();
-    var too_long: Lines.TooLong = .{};
-    _ = reader.next() catch |err| switch (err) {
-        error.LineTooLong => if (reader.oversizedMember()) |id| {
-            @memcpy(too_long.kept[0..id.bytes.len], id.bytes);
-            too_long.len = id.bytes.len;
-        },
-        error.ReadFailed => return h.in.settle(error.ReadFailed),
-        error.OutOfMemory => {
-            h.owed = body.left;
-            return error.OutOfMemory;
-        },
-        error.ControlByte, error.MissingSeparator => aegis.assert.never("neither is looked for"),
-    };
-    // Nothing is left but of a message that is all white space.
-    h.in.reader().discardAll64(body.left) catch |err| return h.failed(err);
-    return too_long;
+/// Passes over the message of `length` bytes that comes next, for what is kept
+/// of it.
+fn pass(h: *Headers, length: u64) Error!Long {
+    const input = h.in.reader();
+    var long: Long = .{};
+    // Counted down, and nothing added to it: it may be the most a u64 holds.
+    var left = length;
+    while (left != 0) {
+        const some = input.peekGreedy(1) catch |err| return h.failed(err);
+        const n = @min(left, some.len);
+        long.feed(some[0..n]);
+        input.toss(n);
+        left -= n;
+    }
+    return long;
 }
-
-/// The next `left` bytes of `from`, on one line: a line break in JSON is white
-/// space, and is read as a space.
-const OneLine = struct {
-    from: *Io.Reader,
-    left: u64,
-    interface: Io.Reader,
-
-    fn init(from: *Io.Reader, left: u64, buffer: []u8) OneLine {
-        return .{ .from = from, .left = left, .interface = .{
-            .vtable = &.{ .stream = stream },
-            .buffer = buffer,
-            .seek = 0,
-            .end = 0,
-        } };
-    }
-
-    fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
-        const o: *OneLine = @alignCast(@fieldParentPtr("interface", r));
-        if (o.left == 0) return error.EndOfStream;
-        const most = limit.min(.limited64(o.left));
-        const have = most.slice(try o.from.peekGreedy(1));
-        const room = try w.writableSliceGreedy(1);
-        const n = @min(have.len, room.len);
-        for (room[0..n], have[0..n]) |*to, byte| to.* = if (byte == '\n') ' ' else byte;
-        w.advance(n);
-        o.from.toss(n);
-        o.left -= n;
-        return n;
-    }
-};
 
 const testing = std.testing;
 
@@ -235,6 +190,8 @@ test "a stream that does not say where a message ends is not read on" {
         "Content-Length: +2\r\n\r\n{}",
         "Content-Length: 1_0\r\n\r\n0123456789",
         "Content-Length: 99999999999999999999\r\n\r\n{}",
+        // The most a u64 holds.
+        "Content-Length: 18446744073709551615\r\n\r\n{",
         "Content-Length: 2\r\nContent-Length: 3\r\n\r\n{} ",
         // The stream ends inside the header part, the message or a long one.
         "Content-Le",

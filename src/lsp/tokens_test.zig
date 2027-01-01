@@ -42,6 +42,7 @@ test "numbers that are no tokens are refused" {
         &.{ 0, 0, 1, 0 },
         &.{ 1, 0, 1, 0, 0, std.math.maxInt(u32), 0, 1, 0, 0 },
         &.{ 0, 1, 1, 0, 0, 0, std.math.maxInt(u32), 1, 0, 0 },
+        &.{ 0, std.math.maxInt(u32), 1, 0, 0 },
     }) |data| {
         var decoder: tokens.Decoder = .init(data);
         const last = while (decoder.next()) |token| {
