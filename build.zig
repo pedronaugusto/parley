@@ -233,6 +233,25 @@ pub fn dev(b: *std.Build, tools: type) void {
     const http_tests = b.addTest(.{ .name = "parley-http-tests", .filters = filters, .root_module = package.module("parley.http") });
     unit.dependOn(&b.addRunArtifact(http_tests).step);
     check.dependOn(&http_tests.step);
+    // Every message of the Language Server Protocol, read and written: more types than the rest
+    // of parley has, so a program of its own, for the memory its compile takes.
+    const lsp_tests = b.addTest(.{
+        .name = "parley-lsp-tests",
+        .filters = filters,
+        .root_module = b.createModule(.{
+            .root_source_file = p.path("src/lsp/types_test.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "parley", .module = module },
+                .{ .name = "strand", .module = strand.module("strand") },
+                .{ .name = "shakedown", .module = shakedown },
+                .{ .name = "testdata", .module = module.import_table.get("testdata").? }, // given by `suite`
+            },
+        }),
+    });
+    unit.dependOn(&b.addRunArtifact(lsp_tests).step);
+    check.dependOn(&lsp_tests.step);
     b.step("fixture-server", "Build the server the process tests launch, into zig-out/bin").dependOn(&b.addInstallArtifact(fixture, .{}).step);
 
     // The properties alone, every test of the binary a property: what the
@@ -354,7 +373,7 @@ pub fn dev(b: *std.Build, tools: type) void {
         // Compiled apart: the three suites start as each compile job does, one to a job where a
         // leg's compile is split; the programs follow, longest first (ReleaseFast on the hosted
         // Linux runner: modules 6 min, suite 4, usage and the benchmark 3, fixture server 2).
-        .compiles = .{ .first = &.{ modules_tests, tests, protocols_tests }, .then = &.{ example, fixture } },
+        .compiles = .{ .first = &.{ modules_tests, tests, protocols_tests }, .then = &.{ lsp_tests, example, fixture } },
         // The release tier fuzzes the properties and runs the suite under
         // ThreadSanitizer.
         .hardened = .{ .fuzz_step = "properties", .tsan_step = "unit" },

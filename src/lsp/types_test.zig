@@ -5,8 +5,8 @@ const std = @import("std");
 const strand = @import("strand");
 const shakedown = @import("shakedown");
 const testdata = @import("testdata");
-const lsp = @import("../lsp.zig");
-const types = @import("types.zig");
+const lsp = @import("parley").lsp;
+const types = lsp.types;
 
 const testing = std.testing;
 const json = strand.json;

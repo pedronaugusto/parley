@@ -26,5 +26,4 @@ test {
     _ = @import("Cache.zig");
     _ = @import("Subscription.zig");
     _ = @import("peer/Headers.zig");
-    _ = @import("lsp/types_test.zig");
 }
