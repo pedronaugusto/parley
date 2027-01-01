@@ -161,6 +161,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     unit.dependOn(&tests_run.step);
     test_step.dependOn(unit);
     check.dependOn(&tests.step);
+    const protocols_tests = protocolsSuite(b, "parley-protocols-tests", target, optimize, filters);
+    unit.dependOn(&b.addRunArtifact(protocols_tests).step);
+    check.dependOn(&protocols_tests.step);
 
     // parley.oauth's tests sign tokens with a cloak key: an authorization
     // server, a guarded endpoint and a client signing in, over loopback.
@@ -210,10 +213,13 @@ pub fn dev(b: *std.Build, tools: type) void {
             .{ .name = "shakedown", .module = shakedown },
         },
     }) });
+    const protocols_properties = protocolsSuite(b, "parley-protocols-properties", target, optimize, &.{"property_test."});
     const properties_step = b.step("properties", "Run the properties alone");
     properties_step.dependOn(&b.addRunArtifact(properties).step);
     properties_step.dependOn(&b.addRunArtifact(http_properties).step);
+    properties_step.dependOn(&b.addRunArtifact(protocols_properties).step);
     check.dependOn(&properties.step);
+    check.dependOn(&protocols_properties.step);
     check.dependOn(&http_properties.step);
 
     // examples/usage.zig is also README.md's Usage blocks (bay docs --
@@ -311,10 +317,10 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
-        // Compiled apart: the two suites start as each compile job does, one to a job where a
+        // Compiled apart: the three suites start as each compile job does, one to a job where a
         // leg's compile is split; the programs follow, longest first (ReleaseFast on the hosted
         // Linux runner: modules 6 min, suite 4, usage and the benchmark 3, fixture server 2).
-        .compiles = .{ .first = &.{ modules_tests, tests }, .then = &.{ example, fixture } },
+        .compiles = .{ .first = &.{ modules_tests, tests, protocols_tests }, .then = &.{ example, fixture } },
         // The release tier fuzzes the properties and runs the suite under
         // ThreadSanitizer.
         .hardened = .{ .fuzz_step = "properties", .tsan_step = "unit" },
@@ -343,6 +349,16 @@ fn suite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, opti
         module.addImport("testdata", b.createModule(.{ .root_source_file = package.path("testdata/root.zig") }));
     }
     return b.addTest(.{ .name = name, .filters = filters, .root_module = module });
+}
+
+/// The tests that src/protocols_test.zig names, over the sources themselves and
+/// what parley's module imports.
+fn protocolsSuite(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, filters: []const []const u8) *std.Build.Step.Compile {
+    const package = b.dependency("parley", .{ .target = target, .optimize = optimize });
+    const root = b.createModule(.{ .root_source_file = package.path("src/protocols_test.zig"), .target = target, .optimize = optimize });
+    const given = package.module("parley").import_table; // with the tests' own, by `suite`
+    for ([_][]const u8{ "aegis", "almanac", "strand", "shakedown", "testdata" }) |import| root.addImport(import, given.get(import).?);
+    return b.addTest(.{ .name = name, .filters = filters, .root_module = root });
 }
 
 /// The server the process tests and the benchmarks launch

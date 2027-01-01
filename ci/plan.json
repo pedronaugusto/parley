@@ -77,9 +77,14 @@
           "work": "432027192e4a766a1cb060866063d89b3837c501a392867952b558a25bb75fa9"
         },
         {
-          "name": "compile (macos-latest, ReleaseSafe)",
+          "name": "compile (macos-latest, ReleaseSafe) 1/2",
           "os": "ubuntu-latest",
-          "work": "e56f4174b6b3cb0fe8b714c2b0600a119ba98ad0f866560938f6e8a337222649"
+          "work": "1c07f71a75117555eb536c6afa7f80b1be4f63628c776171d7986a23eb8c11ee"
+        },
+        {
+          "name": "compile (macos-latest, ReleaseSafe) 2/2",
+          "os": "ubuntu-latest",
+          "work": "29883c9f8d28cc1fb168e9bd6726e05300e25be0326a84ebfeb3bae2a2a96194"
         },
         {
           "name": "compile (windows-latest, ReleaseSafe)",
@@ -114,7 +119,7 @@
         {
           "name": "test (macos-latest, ReleaseSafe)",
           "os": "macos-latest",
-          "work": "6092b7875587c621a531ec9916b0c27070397e7e7fa87069ae2ec02b248a6d23"
+          "work": "c32dbd1b3cc3c0ca58398e830f64c91f5da599775be2d189c1a6c19f988b88b4"
         },
         {
           "name": "test (windows-latest, ReleaseSafe)",
@@ -152,7 +157,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 16,
+        "jobs": 17,
         "macos": 1
       },
       "jobs": [
@@ -187,9 +192,14 @@
           "work": "6876dc53f61cbcf591ed62a92fa8bd89d5a1e433ec847f3d8a9dcdf08ea59f55"
         },
         {
-          "name": "compile (macos-latest, ReleaseSafe)",
+          "name": "compile (macos-latest, ReleaseSafe) 1/2",
           "os": "ubuntu-latest",
-          "work": "e56f4174b6b3cb0fe8b714c2b0600a119ba98ad0f866560938f6e8a337222649"
+          "work": "1c07f71a75117555eb536c6afa7f80b1be4f63628c776171d7986a23eb8c11ee"
+        },
+        {
+          "name": "compile (macos-latest, ReleaseSafe) 2/2",
+          "os": "ubuntu-latest",
+          "work": "29883c9f8d28cc1fb168e9bd6726e05300e25be0326a84ebfeb3bae2a2a96194"
         },
         {
           "name": "compile (windows-latest, ReleaseSafe)",
@@ -244,7 +254,7 @@
         {
           "name": "test (macos-latest, ReleaseSafe)",
           "os": "macos-latest",
-          "work": "6092b7875587c621a531ec9916b0c27070397e7e7fa87069ae2ec02b248a6d23"
+          "work": "c32dbd1b3cc3c0ca58398e830f64c91f5da599775be2d189c1a6c19f988b88b4"
         },
         {
           "name": "test (windows-latest, ReleaseSafe)",

@@ -1,4 +1,5 @@
-//! Every test of parley, reached from here.
+//! The tests of parley, reached from here, but for those of the protocol that
+//! stands on `Peer` alone: protocols_test.zig has them.
 test {
     _ = @import("Peer_test.zig");
     _ = @import("wire_test.zig");
@@ -24,13 +25,4 @@ test {
     _ = @import("around.zig");
     _ = @import("Cache.zig");
     _ = @import("Subscription.zig");
-    _ = @import("acp/types_test.zig");
-    _ = @import("acp/show_test.zig");
-    _ = @import("acp/v1_test.zig");
-    _ = @import("acp/v1_schema_test.zig");
-    _ = @import("acp/property_test.zig");
-    _ = @import("acp/queue_test.zig");
-    _ = @import("acp/agent_test.zig");
-    _ = @import("acp/client_test.zig");
-    _ = @import("acp/session_test.zig");
 }

@@ -7,6 +7,9 @@
   "compile_jobs": {
     "linux": {
       "ReleaseFast": 2
+    },
+    "macos": {
+      "ReleaseSafe": 2
     }
   },
   "targets": [
