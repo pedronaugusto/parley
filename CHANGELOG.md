@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.0] - 2027-01-02
+
 ### Breaking
 
 - parley is on strand 0.21, strand-schema 0.6, uplink 0.19, clearance 0.12 and conduit 0.15: a program that uses one of them beside it moves to it.
@@ -506,7 +508,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `wire`: JSON-RPC 2.0 as MCP speaks it. `decode` reads a message's envelope and tells a request, a notification, a result and an error apart, leaving `params` and `result` as their bytes; a refusal names its code and, when it could be read, the id. `writeRequest`, `writeNotification`, `writeResult` (and `beginResult`/`endResult` around a result written in place) and `writeFailure`.
 - `Revision`: the protocol revisions parley speaks.
 
-[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/parley/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/pedronaugusto/parley/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/pedronaugusto/parley/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/pedronaugusto/parley/compare/v0.12.0...v0.13.0
 [0.8.1]: https://github.com/pedronaugusto/parley/compare/v0.8.0...v0.8.1
