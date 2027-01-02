@@ -7,6 +7,7 @@ const shakedown = @import("shakedown");
 const described = @import("described.zig");
 
 const testing = std.testing;
+const debug = @import("builtin").optimize == .debug;
 const json = strand.json;
 const Pairs = strand.core.Pairs;
 const gen = shakedown.gen;
@@ -476,11 +477,11 @@ const both_tapes = [_][]const u8{
 };
 
 test "a type is read and written by its description as strand reads and writes it" {
-    try shakedown.check(testing.allocator, {}, Comparison(Node, Described(Node)).any, .{ .cases = 1000, .regressions = &node_tapes });
+    try shakedown.check(testing.allocator, {}, Comparison(Node, Described(Node)).any, .{ .cases = if (debug) 1_000 else 10_000, .regressions = &node_tapes });
 }
 
 test "two records are read and written by their description as strand does one in the other" {
-    try shakedown.check(testing.allocator, {}, Comparison(Both, Joined).any, .{ .cases = 500, .regressions = &both_tapes });
+    try shakedown.check(testing.allocator, {}, Comparison(Both, Joined).any, .{ .cases = if (debug) 500 else 5_000, .regressions = &both_tapes });
 }
 
 test "each value of each member is read by a description as strand reads it, whatever little a limit leaves" {
