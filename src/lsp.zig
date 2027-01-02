@@ -17,6 +17,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
 const Peer = @import("Peer.zig");
+const described = @import("described.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -64,11 +65,12 @@ pub fn read(comptime T: type, arena: Allocator, value: ?[]const u8, longest: aeg
     // So is the count of its members, those left out among them: each has a
     // byte at least of what is allocated, which is the bound.
     limits.items = limits.allocation_bytes.raw();
-    return strand.json.parseLeaky(T, arena, value orelse "{}", .{
-        .limits = limits,
-        .ignore_unknown_fields = true,
-        .invalid_unicode = .replace,
-    }) catch |err| switch (err) {
+    const given = value orelse "{}";
+    const options: strand.json.ParseOptions = .{ .limits = limits, .ignore_unknown_fields = true, .invalid_unicode = .replace };
+    return (if (comptime described.isDescribed(T))
+        described.parseLeaky(T, arena, given, options)
+    else
+        strand.json.parseLeaky(T, arena, given, options)) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.InputLimit, error.DepthLimit, error.ItemLimit, error.LengthLimit, error.AllocationLimit, error.WorkLimit => error.TooLarge,
         else => error.Malformed,
@@ -131,6 +133,8 @@ pub fn With(comptime Base: type, comptime Own: type) type {
         base: Base,
         own: Own,
 
-        pub const strand = .{ .fields = .{ .base = .{ .flatten = true }, .own = .{ .flatten = true } } };
+        pub const strand_form: described.Form = .joined;
+        pub const strandDeserialize = described.Hooks(@This()).read;
+        pub const strandSerialize = described.Hooks(@This()).write;
     };
 }

@@ -3,7 +3,8 @@
 const std = @import("std");
 const strand = @import("strand");
 const testdata = @import("testdata");
-const lsp = @import("parley").lsp;
+const described = @import("../described.zig");
+const lsp = @import("../lsp.zig");
 
 const json = strand.json;
 const Value = json.Value;
@@ -38,7 +39,8 @@ pub fn thereOr(comptime T: type, gpa: std.mem.Allocator, bytes: []const u8, may_
         return err;
     };
     var out: Writer.Allocating = .init(gpa);
-    try json.write(&out.writer, value, .{ .nulls = .omit });
+    const options: json.WriteOptions = .{ .nulls = .omit };
+    try if (comptime described.isDescribed(T)) json.write(&out.writer, described.Value.of(&value), options) else json.write(&out.writer, value, options);
     const before = try json.parseLeaky(Value, gpa, bytes, .{});
     const after = try json.parseLeaky(Value, gpa, out.written(), .{});
     if (before.eql(after)) return;

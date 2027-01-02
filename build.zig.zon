@@ -31,20 +31,20 @@
         },
 
         .strand_schema = .{
-            .url = "git+https://github.com/pedronaugusto/strand-schema?ref=v0.5.0#65e7d8a388e2009931ccb8e61ee6d7fd3f25209f",
-            .hash = "strand_schema-0.5.0-_ZWmI1pPCwDWt4d17Ws3ou069LQz_D_6Ux3vUMSpNJBv",
+            .url = "git+https://github.com/pedronaugusto/strand-schema?ref=v0.6.0#a8802e9871dfd908ce0b5da7c10c5f53c89318ca",
+            .hash = "strand_schema-0.6.0-_ZWmIyFQCwC_FiAygtpTp3_NU2hD3JNQMAjSJacLIZ_Q",
             .lazy = true,
         },
 
         .uplink = .{
-            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.18.0#dfd801d465ab762e6740fbedb57b539690df4603",
-            .hash = "uplink-0.18.0-0eVSJmphQwBejamIimWDsaGgdSY9C12ZzE-fdvMt0WoJ",
+            .url = "git+https://github.com/pedronaugusto/uplink?ref=v0.19.0#bd0dd7128d7322ad46407aa33a7724542845bdd8",
+            .hash = "uplink-0.19.0-0eVSJpcRRQDeHgQXfpNh5AzgzrNziafRsaLfhdSYjfcR",
             .lazy = true,
         },
 
         .clearance = .{
-            .url = "git+https://github.com/pedronaugusto/clearance?ref=v0.11.0#116bc302a27cee1a5243a8e0b6093d54d0a607b5",
-            .hash = "clearance-0.11.0--QKm-Nw4EwAsc7xWvzHoRbrMf6WoDzMQ9d4CwVz_tPw6",
+            .url = "git+https://github.com/pedronaugusto/clearance?ref=v0.12.0#2bc09ad4d3c929046605328e0d8385e1d30f82ee",
+            .hash = "clearance-0.12.0--QKm-D46EwDi2lKTp1dNn3ONjjGHU2eJ5YUFbsAaY31s",
             .lazy = true,
         },
 
@@ -56,8 +56,8 @@
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.11.1#45d549f6bdcd0cd3dee449fc81463c0097022162",
-            .hash = "shakedown-0.11.1-BR8U46RYKQDpyMmTZqdEyzToplQBkpSJou8hAzCmpspZ",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.11.2#21f675ef427a42f4f8a1961afebc635cc287f200",
+            .hash = "shakedown-0.11.2-BR8U4255KQBIMW40ha94QPJgEEpcxR_Ry2GtkN6imOfp",
         },
     },
     .tools = .{

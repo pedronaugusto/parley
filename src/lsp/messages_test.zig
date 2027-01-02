@@ -1,15 +1,11 @@
 //! The types held to the protocol's model of itself: whatever a message may
 //! be by the model reads as its type here, and is written back with nothing
-//! lost and nothing more. The messages are dealt out to several programs, each
-//! with every so manyth of them (`group`): one program with them all takes
-//! more memory to compile than most machines have to spare.
+//! lost and nothing more.
 const std = @import("std");
 const strand = @import("strand");
 const shakedown = @import("shakedown");
-const group = @import("group");
-const parley = @import("parley");
 const model_test = @import("model_test.zig");
-const types = parley.lsp.types;
+const types = @import("types.zig");
 
 const testing = std.testing;
 const gen = shakedown.gen;
@@ -21,15 +17,6 @@ const named = model_test.named;
 
 /// Every message, the requests first.
 const all_messages = types.requests ++ types.notifications;
-
-/// Where this program's messages stand among them.
-const mine = blk: {
-    var places: []const usize = &.{};
-    for (0..all_messages.len) |i| {
-        if (i % group.count == group.index) places = places ++ .{i};
-    }
-    break :blk places;
-};
 
 /// Writes JSON the model allows.
 const Sampler = struct {
@@ -171,7 +158,7 @@ fn partOf(comptime Message: type, comptime part: Part) ?type {
 }
 
 fn anyMessage(all: Value, case: *shakedown.Case) !void {
-    const place = gen.oneOf(case.source, usize, mine);
+    const place = gen.intRange(case.source, usize, 0, all_messages.len - 1);
     const part = gen.enumValue(case.source, Part);
     const requests = listOf(all, "requests");
     const message = if (place < requests.len) requests[place] else listOf(all, "notifications")[place - requests.len];
@@ -181,22 +168,22 @@ fn anyMessage(all: Value, case: *shakedown.Case) !void {
     const is_wrong = gen.boolean(case.source);
     var sampler: Sampler = .{ .model = all, .case = case, .w = &out.writer, .wrong = if (is_wrong) 1 else 0 };
     try sampler.any(t);
-    inline for (mine) |i| {
-        if (i == place) switch (part) {
+    switch (place) {
+        inline 0...all_messages.len - 1 => |i| switch (part) {
             inline else => |p| {
                 const T = comptime partOf(all_messages[i], p) orelse void;
                 if (T == void) return error.NoSuchPart;
                 return model_test.thereOr(T, case.gpa, out.written(), is_wrong);
             },
-        };
+        },
+        else => return error.NoSuchMessage,
     }
-    return error.NoSuchMessage;
 }
 
 test "whatever a message may be by the protocol's model is read and written back the same, and with one value wrong it is that or refused" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try shakedown.check(testing.allocator, try model_test.model(arena.allocator()), anyMessage, .{ .cases = 6000 / group.count });
+    try shakedown.check(testing.allocator, try model_test.model(arena.allocator()), anyMessage, .{ .cases = 6000 });
 }
 
 test "every message of the model is here, under its name" {

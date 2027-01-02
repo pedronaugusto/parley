@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- parley is on strand 0.21, strand-schema 0.5, uplink 0.18, clearance 0.11 and conduit 0.15: a program that uses one of them beside it moves to it.
+- parley is on strand 0.21, strand-schema 0.6, uplink 0.19, clearance 0.12 and conduit 0.15: a program that uses one of them beside it moves to it.
 - `Peer.initLines` is `Peer.initStream`: it writes lines or headers, as `Peer.Options.framing` says. Migration: the new name; lines are the default.
 - `Peer.Handler.strayFn` hears of every message that does not read, or is longer than is read, and names no request, under `Peer.Stray.refused` too; it was told under `Peer.Stray.passed_over` alone. Migration: a handler with both set that counts what it hears counts the refused ones.
 - `Peer.Line.Memory` is `none` or `bytes`, and `Peer.Line.Memory.reader` is gone: a message a handler is given (`Peer.Handler.batchFn`) is in bytes of its own. Migration: `Peer.Line.free` frees it as before.
@@ -25,7 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Pins strand 0.21.0, strand-schema 0.5.0, uplink 0.18.0, clearance 0.11.0 and conduit 0.15.0; development on preflight 0.28.1 and shakedown 0.11.1.
+- Pins strand 0.21.0, strand-schema 0.6.0, uplink 0.19.0, clearance 0.12.0 and conduit 0.15.0; development on preflight 0.28.1 and shakedown 0.11.2.
 
 ### Fixed
 

@@ -20,6 +20,7 @@ const Peer = @This();
 const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
+const described = @import("described.zig");
 const Writing = @import("peer/Writing.zig");
 const Lines = @import("peer/Lines.zig");
 const Headers = @import("peer/Headers.zig");
@@ -1377,7 +1378,11 @@ fn writeValue(p: *const Peer, w: *Writer, value: anytype, depth: usize) (Allocat
     if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".field_names.len == 0) return w.writeAll("{}") catch return error.OutOfMemory;
     var limits = limitsFor(.fromRaw(std.math.maxInt(u32)));
     limits.depth = depth;
-    strand.json.write(w, value, .{ .gpa = p.gpa, .nulls = .omit, .limits = limits }) catch |err| return switch (err) {
+    const options: strand.json.WriteOptions = .{ .gpa = p.gpa, .nulls = .omit, .limits = limits };
+    (if (comptime described.isDescribed(T))
+        strand.json.write(w, described.Value.of(&value), options)
+    else
+        strand.json.write(w, value, options)) catch |err| return switch (err) {
         error.OutOfMemory, error.WriteFailed => error.OutOfMemory,
         else => error.NotJson,
     };

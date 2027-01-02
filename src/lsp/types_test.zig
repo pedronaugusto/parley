@@ -3,7 +3,7 @@
 //! held to the protocol's model by messages_test.zig.
 const std = @import("std");
 const strand = @import("strand");
-const lsp = @import("parley").lsp;
+const lsp = @import("../lsp.zig");
 const model_test = @import("model_test.zig");
 const types = lsp.types;
 

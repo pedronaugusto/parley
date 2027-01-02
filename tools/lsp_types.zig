@@ -205,6 +205,13 @@ const Member = struct {
     omit_if: ?[]const u8 = null,
 };
 
+/// What each type is read and written by.
+const hooks =
+    \\pub const strandDeserialize = described.Hooks(@This()).read;
+    \\pub const strandSerialize = described.Hooks(@This()).write;
+    \\
+;
+
 const Generator = struct {
     arena: Allocator,
     model: Model,
@@ -247,6 +254,7 @@ const Generator = struct {
             \\//! CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
             \\const strand = @import("strand");
             \\const fields = @import("fields.zig");
+            \\const described = @import("../described.zig");
             \\
             \\const Pairs = strand.core.Pairs;
             \\const Code = strand.jsonrpc.Code;
@@ -347,7 +355,7 @@ const Generator = struct {
             if (options.written().len != 0) try w.print(", .fields = .{{ {s} }}", .{options.written()});
             try w.writeAll(" };\n");
         }
-        try w.writeAll("};\n\n");
+        try w.writeAll(hooks ++ "};\n\n");
         try g.choices();
     }
 
@@ -374,7 +382,7 @@ const Generator = struct {
             .codec = try g.arena.print("fields.LeftOutOrNull({s})", .{held}),
             .omit_if = try g.arena.print("fields.LeftOutOrNull({s}).isLeftOut", .{held}),
         };
-        if (nullable) return .{ .type = try g.arena.print("?{s}", .{held}), .codec = try g.arena.print("fields.OrNull({s})", .{held}) };
+        if (nullable) return .{ .type = try g.arena.print("?{s}", .{held}), .codec = "fields.OrNull" };
         if (p.optional) return .{ .type = try g.arena.print("?{s}", .{held}), .default = "null" };
         return .{ .type = held };
     }
@@ -704,10 +712,9 @@ const Generator = struct {
             try w.print("{f}: {s},\n", .{ std.zig.fmtId(arm), as });
             try reading.writer.print("{f}: {s},\n", .{ std.zig.fmtId(arm), as });
         }
-        try w.writeAll("\npub const strand = .{ .untagged = true };\n");
+        try w.writeAll("\npub const strand = .{ .untagged = true };\n" ++ hooks);
         if (!is_plain) try w.print(
-            \\pub const strandDeserialize = fields.Choice(@This(), Read).read;
-            \\pub const strandSerialize = fields.Choice(@This(), Read).write;
+            \\pub const strand_form: described.Form = .{{ .choice = Read }};
             \\const Read = union(enum) {{
             \\{s}
             \\pub const strand = .{{ .untagged = true }};
@@ -770,12 +777,11 @@ const Generator = struct {
             return w.print(
                 \\_,
                 \\
-                \\pub const strandDeserialize = fields.Number({0s}).read;
-                \\pub const strandSerialize = fields.Number({0s}).write;
-                \\}};
+                \\pub const strand_form: described.Form = .number;
+                \\{s}}};
                 \\
                 \\
-            , .{e.name});
+            , .{hooks});
         }
         try w.print("pub const {s} = union(enum) {{\n", .{e.name});
         var words: Writer.Allocating = .init(g.arena);
@@ -799,12 +805,11 @@ const Generator = struct {
             \\pub const of = spelled.of;
             \\/// The word as the wire has it.
             \\pub const text = spelled.text;
-            \\pub const strandDeserialize = spelled.read;
-            \\pub const strandSerialize = spelled.write;
-            \\}};
+            \\pub const strand_form: described.Form = .words;
+            \\{2s}}};
             \\
             \\
-        , .{ e.name, words.written() });
+        , .{ e.name, words.written(), hooks });
     }
 
     fn message(g: *Generator, m: Message, is_request: bool) Error!void {

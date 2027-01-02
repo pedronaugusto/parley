@@ -1,6 +1,11 @@
-//! The tests of the two sides of the Agent Client Protocol and of a session
-//! between them, which need nothing of parley above `Peer`.
+//! The tests of the Agent Client Protocol, which needs nothing of parley above
+//! `Peer`.
 test {
+    _ = @import("acp/types_test.zig");
+    _ = @import("acp/show_test.zig");
+    _ = @import("acp/v1_test.zig");
+    _ = @import("acp/v1_schema_test.zig");
+    _ = @import("acp/property_test.zig");
     _ = @import("acp/queue_test.zig");
     _ = @import("acp/agent_test.zig");
     _ = @import("acp/client_test.zig");

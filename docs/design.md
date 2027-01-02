@@ -118,6 +118,13 @@ The design as built: how parley serves and speaks MCP, and why. The API and usag
   command's a string, so a code action may have an `arguments` of its own. The model is added to in one place: a
   `DocumentFilter` may be a string, which it calls deprecated and servers still send. The tests read and write back
   whatever the model allows, and the same with one value wrong, which is refused or kept.
+- **LSP's types are read and written by one reader and one writer** (`described.zig`), which go over a description of
+  a type: its members, their names, where each lies in memory and what it holds, made from the type when the program is
+  compiled. With code of its own for each type, `InitializeParams` and what it holds took an optimised build two
+  minutes of one core and 3.7 GB. A type of a program's own, and one of MCP's or ACP's, is
+  read by code of its own as before, and may hold one of LSP's or stand in one (`lsp.With`). Limits, errors and what
+  is kept are those of `strand.json` either way, and the tests hold one against the other. The bytes of a place become the
+  value in `places.zig` alone, by steps that hold them to its size and alignment in a safe build.
 - **An edit counted in a text nobody has is not applied**: after a change that could not be read a document's text is
   null until the client gives it whole. A guess would put the next edit in another place. A notification has nobody
   waiting to hear that it was lost, so `Peer.Handler.strayFn` hears of every message that names no request and was

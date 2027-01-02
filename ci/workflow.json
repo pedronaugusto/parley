@@ -9,11 +9,10 @@
       "ReleaseFast": 2,
       "ReleaseSafe": 2
     },
-    "riscv64": {
+    "windows": {
       "ReleaseSafe": 2
     },
     "macos": {
-      "Debug": 2,
       "ReleaseSafe": 2
     }
   },

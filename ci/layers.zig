@@ -2,6 +2,7 @@
 const gantry = @import("gantry");
 
 pub const layers: []const gantry.rules.Layer = &.{
+    .{ .name = "types by their description", .patterns = &.{ "src/places.zig", "src/described.zig" } },
     .{ .name = "a conversation's parts", .patterns = &.{
         "src/peer/Writing.zig",
         "src/peer/Lines.zig",
@@ -116,7 +117,6 @@ const package_references = [_]gantry.rules.ReferenceRule{
         "conduit",
         "shakedown",
         "testdata",
-        "group",
         "parley",
         "parley.http",
         "parley.validation",

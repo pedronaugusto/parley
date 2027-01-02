@@ -1,7 +1,7 @@
 //! The tests of parley, reached from here, but for those of the two protocols
-//! that stand on `Peer` alone: lsp_test.zig, acp_test.zig and acp_types_test.zig
-//! have them.
+//! that stand on `Peer` alone: lsp_test.zig and acp_test.zig have them.
 test {
+    _ = @import("described_test.zig");
     _ = @import("Peer_test.zig");
     _ = @import("wire_test.zig");
     _ = @import("server_test.zig");

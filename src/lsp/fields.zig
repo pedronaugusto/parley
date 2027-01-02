@@ -2,6 +2,7 @@
 //! say it: sets of words and numbers that may grow, and null where it is not
 //! the same as nothing.
 const std = @import("std");
+const Form = @import("../described.zig").Form;
 
 /// The reading and writing of `Set`, an open set of words: a union with an arm
 /// for each of `words`, in their order, and last an arm `other` that keeps the
@@ -24,79 +25,22 @@ pub fn Words(comptime Set: type, comptime words: []const []const u8) type {
                 inline else => |_, tag| words[@backingInt(tag)],
             };
         }
-        pub fn read(access: anytype) @TypeOf(access.*).Error!Set {
-            return of(try access.read([]const u8));
-        }
-        pub fn write(value: Set, access: anytype) @TypeOf(access.*).Error!void {
-            try access.write(text(value));
-        }
-    };
-}
-
-/// The reading and writing of `Set`, an open enum of numbers, as its number.
-pub fn Number(comptime Set: type) type {
-    return struct {
-        pub fn read(access: anytype) @TypeOf(access.*).Error!Set {
-            const number = try access.read(u32);
-            // safe: the enum is open, so each u32 is one of its values.
-            return @fromBackingInt(number);
-        }
-        pub fn write(value: Set, access: anytype) @TypeOf(access.*).Error!void {
-            const number: u32 = @backingInt(value);
-            try access.write(number);
-        }
     };
 }
 
 /// The codec of a member that is always there, and may be null: written so
 /// where every other null is left out.
-pub fn OrNull(comptime T: type) type {
-    return struct {
-        pub fn decode(access: anytype) @TypeOf(access.*).Error!?T {
-            return access.read(?T);
-        }
-        pub fn encode(value: ?T, access: anytype) @TypeOf(access.*).Error!void {
-            try access.write(value);
-        }
-    };
-}
+pub const OrNull = struct {
+    pub const strand_form: Form = .or_null;
+};
 
 /// The codec of a member that may be left out, or be null, which says
 /// something else: null, or a null in it.
 pub fn LeftOutOrNull(comptime T: type) type {
     return struct {
-        pub fn decode(access: anytype) @TypeOf(access.*).Error!??T {
-            const value: ?T = try access.read(?T);
-            return value;
-        }
-        pub fn encode(value: ??T, access: anytype) @TypeOf(access.*).Error!void {
-            const given: ?T = value orelse null;
-            try access.write(given);
-        }
+        pub const strand_form: Form = .left_out_or_null;
         pub fn isLeftOut(value: ??T) bool {
             return value == null;
-        }
-    };
-}
-
-/// The reading and writing of `T`, a choice. It is read as `Read`: its arms under their names, and
-/// between them some that only `Has` a member. A value that is one of those is
-/// none of `T`'s: it is an arm's before it, which did not read, and the arms
-/// after it would pass over what shows that.
-pub fn Choice(comptime T: type, comptime Read: type) type {
-    return struct {
-        pub fn read(access: anytype) @TypeOf(access.*).Error!T {
-            switch (try access.read(Read)) {
-                inline else => |value, arm| {
-                    if (comptime !@hasField(T, @tagName(arm))) return error.CustomRejected;
-                    return @unionInit(T, @tagName(arm), value);
-                },
-            }
-        }
-        pub fn write(value: T, access: anytype) @TypeOf(access.*).Error!void {
-            switch (value) {
-                inline else => |one| try access.write(one),
-            }
         }
     };
 }
@@ -122,16 +66,10 @@ fn Holding(comptime Member: type, comptime name: []const u8) type {
 
 /// Any value, passed over.
 const Passed = struct {
-    pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Passed {
-        try access.skip();
-        return .{};
-    }
+    pub const strand_form: Form = .passed;
 };
 
 /// Any value but null, passed over.
 const Present = struct {
-    pub fn strandDeserialize(access: anytype) @TypeOf(access.*).Error!Present {
-        _ = try access.read(?Passed) orelse return error.CustomRejected;
-        return .{};
-    }
+    pub const strand_form: Form = .present;
 };

@@ -7,6 +7,13 @@
   ],
   "seams": [
     {
+      "file": "src/places.zig",
+      "rules": [
+        "P007"
+      ],
+      "reason": "a value's bytes as the value, for the one reader and writer of described types: three steps, each held to the value's size and alignment in a safe build"
+    },
+    {
       "file": "src/process.zig",
       "rules": [
         "A009"

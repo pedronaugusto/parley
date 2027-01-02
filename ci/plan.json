@@ -7,7 +7,7 @@
       "name": "ci",
       "dispatch": true,
       "at_once": {
-        "jobs": 6,
+        "jobs": 5,
         "macos": 1
       },
       "jobs": [
@@ -27,14 +27,9 @@
           "work": "432027192e4a766a1cb060866063d89b3837c501a392867952b558a25bb75fa9"
         },
         {
-          "name": "compile (macos-latest, Debug) 1/2",
+          "name": "compile (macos-latest, Debug)",
           "os": "ubuntu-latest",
-          "work": "ddd94b41b3cd44255cf8067d4ed3dc45a29cd12cc919b94771373f35af497d4c"
-        },
-        {
-          "name": "compile (macos-latest, Debug) 2/2",
-          "os": "ubuntu-latest",
-          "work": "9bc4a061c722ec697a32f76ea774bd892a1b5d4e00b7df2c5e3601c40ec0d5e1"
+          "work": "c525c6d18568a57799ec5e02b35c3e50b1ad6791c7f44e3426fd5f5758d1b333"
         },
         {
           "name": "compile (windows-latest, Debug)",
@@ -49,7 +44,7 @@
         {
           "name": "test (macos-latest, Debug)",
           "os": "macos-latest",
-          "work": "0c7441ea5a0cbd80f108a7616771aeb46ba42bd1334bd692d962c4fb6acb8dac"
+          "work": "e1be1d05317e34fdda1908d678dfe28603cd2f61f4fbe0510b0a03f158cedc75"
         },
         {
           "name": "test (windows-latest, Debug)",
@@ -62,7 +57,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 11,
+        "jobs": 12,
         "macos": 1
       },
       "jobs": [
@@ -92,9 +87,14 @@
           "work": "29883c9f8d28cc1fb168e9bd6726e05300e25be0326a84ebfeb3bae2a2a96194"
         },
         {
-          "name": "compile (windows-latest, ReleaseSafe)",
+          "name": "compile (windows-latest, ReleaseSafe) 1/2",
           "os": "windows-latest",
-          "work": "573b1349e2777d8a40b3b666f243426af44d90986a0f4f11a55735313b2b52d9"
+          "work": "d100e939e54724cb1654be5d348edcaea942c1ac6911f60269a159fe329d90d7"
+        },
+        {
+          "name": "compile (windows-latest, ReleaseSafe) 2/2",
+          "os": "windows-latest",
+          "work": "c0434ac7dd7dc91ed109379cc94b230fd9d5801660d8c7d487ff8e22856d5b82"
         },
         {
           "name": "compile Linux release legs (ReleaseSafe, ReleaseFast, hardened) 1/5 (ci-test -Doptimize=safe -Dci-lint=false -Dcpu=x86_64_v3 -Dci-compile-part=1/2)",
@@ -134,7 +134,7 @@
         {
           "name": "test (windows-latest, ReleaseSafe)",
           "os": "windows-latest",
-          "work": "2867ef20c450dceaba9fe16611e49b59c605605d010e4fc3329617901205c9da"
+          "work": "180993a3b4dd2db8db71928780637cd36a94a12cc38a4d6d681a9a6c477cc905"
         },
         {
           "name": "Cross compile",
@@ -217,9 +217,14 @@
           "work": "29883c9f8d28cc1fb168e9bd6726e05300e25be0326a84ebfeb3bae2a2a96194"
         },
         {
-          "name": "compile (windows-latest, ReleaseSafe)",
+          "name": "compile (windows-latest, ReleaseSafe) 1/2",
           "os": "windows-latest",
-          "work": "573b1349e2777d8a40b3b666f243426af44d90986a0f4f11a55735313b2b52d9"
+          "work": "d100e939e54724cb1654be5d348edcaea942c1ac6911f60269a159fe329d90d7"
+        },
+        {
+          "name": "compile (windows-latest, ReleaseSafe) 2/2",
+          "os": "windows-latest",
+          "work": "c0434ac7dd7dc91ed109379cc94b230fd9d5801660d8c7d487ff8e22856d5b82"
         },
         {
           "name": "compile (ubuntu-24.04-arm, Debug)",
@@ -237,14 +242,9 @@
           "work": "7bc0a9447f259a723dffd1d8e7674db59488a7067742de9e5d6e391a07cfa6dd"
         },
         {
-          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 1/2",
+          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
           "os": "ubuntu-latest",
-          "work": "a700b2786d71ac8de27c008514650bf720fa6cc4590dda639caddc2fc869be41"
-        },
-        {
-          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 2/2",
-          "os": "ubuntu-latest",
-          "work": "cd2b21a9f9437fa6739a034b105977cb1013f35990e0dfd0b917193c8b7b0e28"
+          "work": "6524eb2bc7a313e86117d2f883f64a88297f759339de987e93161dbb5ff4536c"
         },
         {
           "name": "compile (x86_64-freebsd on its kernel under KVM, Debug)",
@@ -279,7 +279,7 @@
         {
           "name": "test (windows-latest, ReleaseSafe)",
           "os": "windows-latest",
-          "work": "2867ef20c450dceaba9fe16611e49b59c605605d010e4fc3329617901205c9da"
+          "work": "180993a3b4dd2db8db71928780637cd36a94a12cc38a4d6d681a9a6c477cc905"
         },
         {
           "name": "test (ubuntu-24.04-arm, Debug)",
@@ -299,7 +299,7 @@
         {
           "name": "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
           "os": "ubuntu-latest",
-          "work": "718b02c7d1c52376875ed295a2e9631e0ac8c5230a138ae81a8c9fc4c6843bdf"
+          "work": "a9f78c053e628497d7b09e28bf4887de73c081a21a1b74c74fdc6a0f171f0a6f"
         },
         {
           "name": "test (x86_64-freebsd on its kernel under KVM, Debug)",

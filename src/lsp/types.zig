@@ -28,6 +28,7 @@
 //! CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 const strand = @import("strand");
 const fields = @import("fields.zig");
+const described = @import("../described.zig");
 
 const Pairs = strand.core.Pairs;
 const Code = strand.jsonrpc.Code;
@@ -59,6 +60,8 @@ pub const ImplementationParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a location inside a resource, such as a line
@@ -68,6 +71,8 @@ pub const Location = struct {
     range: Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ImplementationRegistrationOptions = struct {
@@ -81,9 +86,11 @@ pub const ImplementationRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TypeDefinitionParams = struct {
@@ -98,6 +105,8 @@ pub const TypeDefinitionParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TypeDefinitionRegistrationOptions = struct {
@@ -111,9 +120,11 @@ pub const TypeDefinitionRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A workspace folder inside a client.
@@ -125,6 +136,8 @@ pub const WorkspaceFolder = struct {
     name: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a `workspace/didChangeWorkspaceFolders` notification.
@@ -133,6 +146,8 @@ pub const DidChangeWorkspaceFoldersParams = struct {
     event: WorkspaceFoldersChangeEvent,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a configuration request.
@@ -140,6 +155,8 @@ pub const ConfigurationParams = struct {
     items: []const ConfigurationItem,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a DocumentColorRequest.
@@ -153,6 +170,8 @@ pub const DocumentColorParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a color range from a document.
@@ -163,6 +182,8 @@ pub const ColorInformation = struct {
     color: Color,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DocumentColorRegistrationOptions = struct {
@@ -176,9 +197,11 @@ pub const DocumentColorRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a ColorPresentationRequest.
@@ -196,6 +219,8 @@ pub const ColorPresentationParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ColorPresentation = struct {
@@ -212,6 +237,8 @@ pub const ColorPresentation = struct {
     additional_text_edits: ?[]const TextEdit = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a FoldingRangeRequest.
@@ -225,6 +252,8 @@ pub const FoldingRangeParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a folding range. To be valid, start and end line must be bigger than zero and smaller
@@ -250,6 +279,8 @@ pub const FoldingRange = struct {
     collapsed_text: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const FoldingRangeRegistrationOptions = struct {
@@ -263,9 +294,11 @@ pub const FoldingRangeRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DeclarationParams = struct {
@@ -280,6 +313,8 @@ pub const DeclarationParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DeclarationRegistrationOptions = struct {
@@ -293,9 +328,11 @@ pub const DeclarationRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A parameter literal used in selection range requests.
@@ -311,6 +348,8 @@ pub const SelectionRangeParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A selection range represents a part of a selection hierarchy. A selection range
@@ -322,6 +361,8 @@ pub const SelectionRange = struct {
     parent: ?*const SelectionRange = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SelectionRangeRegistrationOptions = struct {
@@ -335,9 +376,11 @@ pub const SelectionRangeRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressCreateParams = struct {
@@ -345,6 +388,8 @@ pub const WorkDoneProgressCreateParams = struct {
     token: ProgressToken,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressCancelParams = struct {
@@ -352,6 +397,8 @@ pub const WorkDoneProgressCancelParams = struct {
     token: ProgressToken,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameter of a `textDocument/prepareCallHierarchy` request.
@@ -364,6 +411,8 @@ pub const CallHierarchyPrepareParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents programming constructs like functions or constructors in the context
@@ -389,6 +438,8 @@ pub const CallHierarchyItem = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Call hierarchy options used during static or dynamic registration.
@@ -403,9 +454,11 @@ pub const CallHierarchyRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameter of a `callHierarchy/incomingCalls` request.
@@ -418,6 +471,8 @@ pub const CallHierarchyIncomingCallsParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents an incoming call, e.g. a caller of a method or constructor.
@@ -429,6 +484,8 @@ pub const CallHierarchyIncomingCall = struct {
     from_ranges: []const Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameter of a `callHierarchy/outgoingCalls` request.
@@ -441,6 +498,8 @@ pub const CallHierarchyOutgoingCallsParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents an outgoing call, e.g. calling a getter from a method or a method from a constructor etc.
@@ -453,6 +512,8 @@ pub const CallHierarchyOutgoingCall = struct {
     from_ranges: []const Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensParams = struct {
@@ -465,6 +526,8 @@ pub const SemanticTokensParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokens = struct {
@@ -477,12 +540,16 @@ pub const SemanticTokens = struct {
     data: []const u32,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensPartialResult = struct {
     data: []const u32,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensRegistrationOptions = struct {
@@ -503,9 +570,11 @@ pub const SemanticTokensRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensDeltaParams = struct {
@@ -521,6 +590,8 @@ pub const SemanticTokensDeltaParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensDelta = struct {
@@ -529,12 +600,16 @@ pub const SemanticTokensDelta = struct {
     edits: []const SemanticTokensEdit,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensDeltaPartialResult = struct {
     edits: []const SemanticTokensEdit,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensRangeParams = struct {
@@ -549,6 +624,8 @@ pub const SemanticTokensRangeParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Params to show a resource in the UI.
@@ -571,6 +648,8 @@ pub const ShowDocumentParams = struct {
     selection: ?Range = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The result of a showDocument request.
@@ -579,6 +658,8 @@ pub const ShowDocumentResult = struct {
     success: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const LinkedEditingRangeParams = struct {
@@ -590,6 +671,8 @@ pub const LinkedEditingRangeParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The result of a linked editing range request.
@@ -603,6 +686,8 @@ pub const LinkedEditingRanges = struct {
     word_pattern: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const LinkedEditingRangeRegistrationOptions = struct {
@@ -616,9 +701,11 @@ pub const LinkedEditingRangeRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in notifications/requests for user-initiated creation of
@@ -628,6 +715,8 @@ pub const CreateFilesParams = struct {
     files: []const FileCreate,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A workspace edit represents changes to many resources managed in the workspace. The edit
@@ -663,6 +752,8 @@ pub const WorkspaceEdit = struct {
     change_annotations: ?Pairs(ChangeAnnotationIdentifier, ChangeAnnotation) = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceEditDocumentChanges = union(enum) {
@@ -672,6 +763,8 @@ pub const WorkspaceEditDocumentChanges = union(enum) {
     delete_file: DeleteFile,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The options to register for file operations.
@@ -680,6 +773,8 @@ pub const FileOperationRegistrationOptions = struct {
     filters: []const FileOperationFilter,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in notifications/requests for user-initiated renames of
@@ -690,6 +785,8 @@ pub const RenameFilesParams = struct {
     files: []const FileRename,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in notifications/requests for user-initiated deletes of
@@ -699,6 +796,8 @@ pub const DeleteFilesParams = struct {
     files: []const FileDelete,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const MonikerParams = struct {
@@ -713,6 +812,8 @@ pub const MonikerParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Moniker definition to match LSIF 0.5 moniker definition.
@@ -728,6 +829,8 @@ pub const Moniker = struct {
     kind: ?MonikerKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const MonikerRegistrationOptions = struct {
@@ -738,9 +841,11 @@ pub const MonikerRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameter of a `textDocument/prepareTypeHierarchy` request.
@@ -753,6 +858,8 @@ pub const TypeHierarchyPrepareParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TypeHierarchyItem = struct {
@@ -780,6 +887,8 @@ pub const TypeHierarchyItem = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Type hierarchy options used during static or dynamic registration.
@@ -794,9 +903,11 @@ pub const TypeHierarchyRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameter of a `typeHierarchy/supertypes` request.
@@ -809,6 +920,8 @@ pub const TypeHierarchySupertypesParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameter of a `typeHierarchy/subtypes` request.
@@ -821,6 +934,8 @@ pub const TypeHierarchySubtypesParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A parameter literal used in inline value requests.
@@ -839,6 +954,8 @@ pub const InlineValueParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inline value options used during static or dynamic registration.
@@ -853,9 +970,11 @@ pub const InlineValueRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A parameter literal used in inlay hint requests.
@@ -871,6 +990,8 @@ pub const InlayHintParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inlay hint information.
@@ -913,6 +1034,8 @@ pub const InlayHint = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const InlayHintTooltip = union(enum) {
@@ -920,6 +1043,8 @@ pub const InlayHintTooltip = union(enum) {
     markup_content: MarkupContent,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const InlayHintLabel = union(enum) {
@@ -927,6 +1052,8 @@ pub const InlayHintLabel = union(enum) {
     inlay_hint_label_part_array: []const InlayHintLabelPart,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inlay hint options used during static or dynamic registration.
@@ -944,9 +1071,11 @@ pub const InlayHintRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters of the document diagnostic request.
@@ -964,6 +1093,8 @@ pub const DocumentDiagnosticParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Cancellation data returned from a diagnostic request.
@@ -971,6 +1102,8 @@ pub const DiagnosticServerCancellationData = struct {
     retrigger_request: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Diagnostic registration options.
@@ -995,9 +1128,11 @@ pub const DiagnosticRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters of the workspace diagnostic request.
@@ -1014,6 +1149,8 @@ pub const WorkspaceDiagnosticParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A workspace diagnostic report.
@@ -1021,6 +1158,8 @@ pub const WorkspaceDiagnosticReport = struct {
     items: []const WorkspaceDocumentDiagnosticReport,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A partial result for a workspace diagnostic report.
@@ -1028,6 +1167,8 @@ pub const WorkspaceDiagnosticReportPartialResult = struct {
     items: []const WorkspaceDocumentDiagnosticReport,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The params sent in an open notebook document notification.
@@ -1039,6 +1180,8 @@ pub const DidOpenNotebookDocumentParams = struct {
     cell_text_documents: []const TextDocumentItem,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options specific to a notebook.
@@ -1053,6 +1196,8 @@ pub const NotebookDocumentSyncRegistrationOptions = struct {
     id: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The params sent in a change notebook document notification.
@@ -1078,6 +1223,8 @@ pub const DidChangeNotebookDocumentParams = struct {
     change: NotebookDocumentChangeEvent,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The params sent in a save notebook document notification.
@@ -1086,6 +1233,8 @@ pub const DidSaveNotebookDocumentParams = struct {
     notebook_document: NotebookDocumentIdentifier,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The params sent in a close notebook document notification.
@@ -1097,6 +1246,8 @@ pub const DidCloseNotebookDocumentParams = struct {
     cell_text_documents: []const TextDocumentIdentifier,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A parameter literal used in inline completion requests.
@@ -1115,6 +1266,8 @@ pub const InlineCompletionParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a collection of inline completion items to be presented in the editor.
@@ -1123,6 +1276,8 @@ pub const InlineCompletionList = struct {
     items: []const InlineCompletionItem,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An inline completion item represents a text snippet that is proposed inline to complete text that is being typed.
@@ -1137,6 +1292,8 @@ pub const InlineCompletionItem = struct {
     command: ?Command = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const InlineCompletionItemInsertText = union(enum) {
@@ -1144,6 +1301,8 @@ pub const InlineCompletionItemInsertText = union(enum) {
     string_value: StringValue,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inline completion options used during static or dynamic registration.
@@ -1158,9 +1317,11 @@ pub const InlineCompletionRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for the `workspace/textDocumentContent` request.
@@ -1169,6 +1330,8 @@ pub const TextDocumentContentParams = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Result of the `workspace/textDocumentContent` request.
@@ -1180,6 +1343,8 @@ pub const TextDocumentContentResult = struct {
     text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Text document content provider registration options.
@@ -1191,6 +1356,8 @@ pub const TextDocumentContentRegistrationOptions = struct {
     id: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for the `workspace/textDocumentContent/refresh` request.
@@ -1199,18 +1366,24 @@ pub const TextDocumentContentRefreshParams = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const RegistrationParams = struct {
     registrations: []const Registration,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const UnregistrationParams = struct {
     unregisterations: []const Unregistration,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const InitializeParams = struct {
@@ -1257,20 +1430,22 @@ pub const InitializeParams = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .process_id = .{
-            .codec = fields.OrNull(i32),
+            .codec = fields.OrNull,
         },
         .root_path = .{
             .codec = fields.LeftOutOrNull([]const u8),
             .omit_if = fields.LeftOutOrNull([]const u8).isLeftOut,
         },
         .root_uri = .{
-            .codec = fields.OrNull(DocumentUri),
+            .codec = fields.OrNull,
         },
         .workspace_folders = .{
             .codec = fields.LeftOutOrNull([]const WorkspaceFolder),
             .omit_if = fields.LeftOutOrNull([]const WorkspaceFolder).isLeftOut,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The result returned from an initialize request.
@@ -1281,6 +1456,8 @@ pub const InitializeResult = struct {
     server_info: ?ServerInfo = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The data type of the ResponseError if the
@@ -1293,9 +1470,14 @@ pub const InitializeError = struct {
     retry: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
-pub const InitializedParams = struct {};
+pub const InitializedParams = struct {
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+};
 
 /// The parameters of a change configuration notification.
 pub const DidChangeConfigurationParams = struct {
@@ -1303,12 +1485,16 @@ pub const DidChangeConfigurationParams = struct {
     settings: LspAny,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DidChangeConfigurationRegistrationOptions = struct {
     section: ?DidChangeConfigurationRegistrationOptionsSection = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DidChangeConfigurationRegistrationOptionsSection = union(enum) {
@@ -1316,6 +1502,8 @@ pub const DidChangeConfigurationRegistrationOptionsSection = union(enum) {
     string_array: []const []const u8,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a notification message.
@@ -1326,6 +1514,8 @@ pub const ShowMessageParams = struct {
     message: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ShowMessageRequestParams = struct {
@@ -1337,6 +1527,8 @@ pub const ShowMessageRequestParams = struct {
     actions: ?[]const MessageActionItem = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const MessageActionItem = struct {
@@ -1344,6 +1536,8 @@ pub const MessageActionItem = struct {
     title: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The log message parameters.
@@ -1354,6 +1548,8 @@ pub const LogMessageParams = struct {
     message: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in an open text document notification
@@ -1362,6 +1558,8 @@ pub const DidOpenTextDocumentParams = struct {
     text_document: TextDocumentItem,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// General text document registration options.
@@ -1372,9 +1570,11 @@ pub const TextDocumentRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The change text document notification's parameters.
@@ -1397,6 +1597,8 @@ pub const DidChangeTextDocumentParams = struct {
     content_changes: []const TextDocumentContentChangeEvent,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Describe options to be used when registered for text document change events.
@@ -1409,9 +1611,11 @@ pub const TextDocumentChangeRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in a close text document notification
@@ -1420,6 +1624,8 @@ pub const DidCloseTextDocumentParams = struct {
     text_document: TextDocumentIdentifier,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in a save text document notification
@@ -1431,6 +1637,8 @@ pub const DidSaveTextDocumentParams = struct {
     text: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Save registration options.
@@ -1443,9 +1651,11 @@ pub const TextDocumentSaveRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters sent in a will save text document notification.
@@ -1456,6 +1666,8 @@ pub const WillSaveTextDocumentParams = struct {
     reason: TextDocumentSaveReason,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A text edit applicable to a text document.
@@ -1468,6 +1680,8 @@ pub const TextEdit = struct {
     new_text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The watched files change notification's parameters.
@@ -1476,6 +1690,8 @@ pub const DidChangeWatchedFilesParams = struct {
     changes: []const FileEvent,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Describe options to be used when registered for text document change events.
@@ -1484,6 +1700,8 @@ pub const DidChangeWatchedFilesRegistrationOptions = struct {
     watchers: []const FileSystemWatcher,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The publish diagnostic notification's parameters.
@@ -1496,6 +1714,8 @@ pub const PublishDiagnosticsParams = struct {
     diagnostics: []const Diagnostic,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Completion parameters
@@ -1514,6 +1734,8 @@ pub const CompletionParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A completion item represents a text snippet that is
@@ -1628,6 +1850,8 @@ pub const CompletionItem = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CompletionItemTextEdit = union(enum) {
@@ -1635,6 +1859,8 @@ pub const CompletionItemTextEdit = union(enum) {
     insert_replace_edit: InsertReplaceEdit,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CompletionItemDocumentation = union(enum) {
@@ -1642,6 +1868,8 @@ pub const CompletionItemDocumentation = union(enum) {
     markup_content: MarkupContent,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a collection of completion items to be presented
@@ -1686,6 +1914,8 @@ pub const CompletionList = struct {
     items: []const CompletionItem,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a CompletionRequest.
@@ -1719,9 +1949,11 @@ pub const CompletionRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a HoverRequest.
@@ -1734,6 +1966,8 @@ pub const HoverParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The result of a hover request.
@@ -1745,6 +1979,8 @@ pub const Hover = struct {
     range: ?Range = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const HoverContents = union(enum) {
@@ -1753,6 +1989,8 @@ pub const HoverContents = union(enum) {
     marked_string_array: []const MarkedString,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a HoverRequest.
@@ -1764,9 +2002,11 @@ pub const HoverRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a SignatureHelpRequest.
@@ -1782,6 +2022,8 @@ pub const SignatureHelpParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Signature help represents the signature of something
@@ -1827,6 +2069,8 @@ pub const SignatureHelp = struct {
             .omit_if = fields.LeftOutOrNull(u32).isLeftOut,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a SignatureHelpRequest.
@@ -1845,9 +2089,11 @@ pub const SignatureHelpRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a DefinitionRequest.
@@ -1863,6 +2109,8 @@ pub const DefinitionParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DefinitionRequest.
@@ -1874,9 +2122,11 @@ pub const DefinitionRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a ReferencesRequest.
@@ -1893,6 +2143,8 @@ pub const ReferenceParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a ReferencesRequest.
@@ -1904,9 +2156,11 @@ pub const ReferenceRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a DocumentHighlightRequest.
@@ -1922,6 +2176,8 @@ pub const DocumentHighlightParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document highlight is a range inside a text document which deserves
@@ -1934,6 +2190,8 @@ pub const DocumentHighlight = struct {
     kind: ?DocumentHighlightKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DocumentHighlightRequest.
@@ -1945,9 +2203,11 @@ pub const DocumentHighlightRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Parameters for a DocumentSymbolRequest.
@@ -1961,6 +2221,8 @@ pub const DocumentSymbolParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents information about programming constructs like variables, classes,
@@ -1993,6 +2255,8 @@ pub const SymbolInformation = struct {
     container_name: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents programming constructs like variables, classes, interfaces etc.
@@ -2024,6 +2288,8 @@ pub const DocumentSymbol = struct {
     children: ?[]const DocumentSymbol = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DocumentSymbolRequest.
@@ -2038,9 +2304,11 @@ pub const DocumentSymbolRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a CodeActionRequest.
@@ -2058,6 +2326,8 @@ pub const CodeActionParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a reference to a command. Provides a title which
@@ -2076,6 +2346,8 @@ pub const Command = struct {
     arguments: ?[]const LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A code action represents a change that can be performed in code, e.g. to fix a problem or
@@ -2124,6 +2396,8 @@ pub const CodeAction = struct {
     tags: ?[]const CodeActionTag = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a CodeActionRequest.
@@ -2156,9 +2430,11 @@ pub const CodeActionRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a WorkspaceSymbolRequest.
@@ -2179,6 +2455,8 @@ pub const WorkspaceSymbolParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A special workspace symbol that supports locations without a range.
@@ -2207,6 +2485,8 @@ pub const WorkspaceSymbol = struct {
     container_name: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceSymbolLocation = union(enum) {
@@ -2214,8 +2494,9 @@ pub const WorkspaceSymbolLocation = union(enum) {
     location_uri_only: LocationUriOnly,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         location: Location,
         not_range: fields.Has("range"),
@@ -2233,6 +2514,8 @@ pub const WorkspaceSymbolRegistrationOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a CodeLensRequest.
@@ -2246,6 +2529,8 @@ pub const CodeLensParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A code lens represents a command that should be shown along with
@@ -2263,6 +2548,8 @@ pub const CodeLens = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a CodeLensRequest.
@@ -2276,9 +2563,11 @@ pub const CodeLensRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a DocumentLinkRequest.
@@ -2292,6 +2581,8 @@ pub const DocumentLinkParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document link is a range in a text document that links to an internal or external resource, like another
@@ -2312,6 +2603,8 @@ pub const DocumentLink = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DocumentLinkRequest.
@@ -2325,9 +2618,11 @@ pub const DocumentLinkRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a DocumentFormattingRequest.
@@ -2340,6 +2635,8 @@ pub const DocumentFormattingParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DocumentFormattingRequest.
@@ -2351,9 +2648,11 @@ pub const DocumentFormattingRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a DocumentRangeFormattingRequest.
@@ -2368,6 +2667,8 @@ pub const DocumentRangeFormattingParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DocumentRangeFormattingRequest.
@@ -2381,9 +2682,11 @@ pub const DocumentRangeFormattingRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a DocumentRangesFormattingRequest.
@@ -2398,6 +2701,8 @@ pub const DocumentRangesFormattingParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a DocumentOnTypeFormattingRequest.
@@ -2417,6 +2722,8 @@ pub const DocumentOnTypeFormattingParams = struct {
     options: FormattingOptions,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a DocumentOnTypeFormattingRequest.
@@ -2431,9 +2738,11 @@ pub const DocumentOnTypeFormattingRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a RenameRequest.
@@ -2450,6 +2759,8 @@ pub const RenameParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a RenameRequest.
@@ -2463,9 +2774,11 @@ pub const RenameRegistrationOptions = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .document_selector = .{
-            .codec = fields.OrNull(DocumentSelector),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const PrepareRenameParams = struct {
@@ -2477,6 +2790,8 @@ pub const PrepareRenameParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters of a ExecuteCommandRequest.
@@ -2489,6 +2804,8 @@ pub const ExecuteCommandParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Registration options for a ExecuteCommandRequest.
@@ -2498,6 +2815,8 @@ pub const ExecuteCommandRegistrationOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The parameters passed via an apply workspace edit request.
@@ -2512,6 +2831,8 @@ pub const ApplyWorkspaceEditParams = struct {
     metadata: ?WorkspaceEditMetadata = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The result returned from the apply workspace edit request.
@@ -2528,6 +2849,8 @@ pub const ApplyWorkspaceEditResult = struct {
     failed_change: ?u32 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressBegin = struct {
@@ -2556,6 +2879,8 @@ pub const WorkDoneProgressBegin = struct {
     percentage: ?u32 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressReport = struct {
@@ -2580,6 +2905,8 @@ pub const WorkDoneProgressReport = struct {
     percentage: ?u32 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressEnd = struct {
@@ -2589,12 +2916,16 @@ pub const WorkDoneProgressEnd = struct {
     message: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SetTraceParams = struct {
     value: TraceValue,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const LogTraceParams = struct {
@@ -2602,6 +2933,8 @@ pub const LogTraceParams = struct {
     verbose: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CancelParams = struct {
@@ -2609,6 +2942,8 @@ pub const CancelParams = struct {
     id: CancelParamsId,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CancelParamsId = union(enum) {
@@ -2616,6 +2951,8 @@ pub const CancelParamsId = union(enum) {
     string: []const u8,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ProgressParams = struct {
@@ -2625,6 +2962,8 @@ pub const ProgressParams = struct {
     value: LspAny,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A parameter literal used in requests to pass a text document and a position inside that
@@ -2636,6 +2975,8 @@ pub const TextDocumentPositionParams = struct {
     position: Position,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressParams = struct {
@@ -2643,6 +2984,8 @@ pub const WorkDoneProgressParams = struct {
     work_done_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const PartialResultParams = struct {
@@ -2651,6 +2994,8 @@ pub const PartialResultParams = struct {
     partial_result_token: ?ProgressToken = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents the connection of two locations. Provides additional metadata over normal locations,
@@ -2672,6 +3017,8 @@ pub const LocationLink = struct {
     target_selection_range: Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A range in a text document expressed as (zero-based) start and end positions.
@@ -2692,12 +3039,16 @@ pub const Range = struct {
     end: Position,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ImplementationOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Static registration options to be returned in the initialize
@@ -2708,12 +3059,16 @@ pub const StaticRegistrationOptions = struct {
     id: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TypeDefinitionOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The workspace folder change event.
@@ -2724,6 +3079,8 @@ pub const WorkspaceFoldersChangeEvent = struct {
     removed: []const WorkspaceFolder,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ConfigurationItem = struct {
@@ -2733,6 +3090,8 @@ pub const ConfigurationItem = struct {
     section: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A literal to identify a text document in the client.
@@ -2741,6 +3100,8 @@ pub const TextDocumentIdentifier = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a color in RGBA space.
@@ -2755,24 +3116,32 @@ pub const Color = struct {
     alpha: f64,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DocumentColorOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const FoldingRangeOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DeclarationOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Position in a text document expressed as zero-based line and character
@@ -2810,12 +3179,16 @@ pub const Position = struct {
     character: u32,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SelectionRangeOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Call hierarchy options used during static registration.
@@ -2823,6 +3196,8 @@ pub const CallHierarchyOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensOptions = struct {
@@ -2836,6 +3211,8 @@ pub const SemanticTokensOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensOptionsFull = union(enum) {
@@ -2843,6 +3220,8 @@ pub const SemanticTokensOptionsFull = union(enum) {
     semantic_tokens_full_delta: SemanticTokensFullDelta,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensOptionsRange = union(enum) {
@@ -2850,6 +3229,8 @@ pub const SemanticTokensOptionsRange = union(enum) {
     empty: struct {},
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensEdit = struct {
@@ -2861,12 +3242,16 @@ pub const SemanticTokensEdit = struct {
     data: ?[]const u32 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const LinkedEditingRangeOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents information on a file/folder create.
@@ -2875,6 +3260,8 @@ pub const FileCreate = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Describes textual changes on a text document. A TextDocumentEdit describes all changes
@@ -2892,6 +3279,8 @@ pub const TextDocumentEdit = struct {
     edits: []const TextDocumentEditEdits,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentEditEdits = union(enum) {
@@ -2900,8 +3289,9 @@ pub const TextDocumentEditEdits = union(enum) {
     text_edit: TextEdit,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         annotated_text_edit: AnnotatedTextEdit,
         snippet_text_edit: SnippetTextEdit,
@@ -2924,6 +3314,8 @@ pub const CreateFile = struct {
     annotation_id: ?ChangeAnnotationIdentifier = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Rename file operation
@@ -2940,6 +3332,8 @@ pub const RenameFile = struct {
     annotation_id: ?ChangeAnnotationIdentifier = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Delete file operation
@@ -2954,6 +3348,8 @@ pub const DeleteFile = struct {
     annotation_id: ?ChangeAnnotationIdentifier = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Additional information that describes document changes.
@@ -2969,6 +3365,8 @@ pub const ChangeAnnotation = struct {
     description: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A filter to describe in which file operation requests or notifications
@@ -2980,6 +3378,8 @@ pub const FileOperationFilter = struct {
     pattern: FileOperationPattern,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents information on a file/folder rename.
@@ -2990,6 +3390,8 @@ pub const FileRename = struct {
     new_uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents information on a file/folder delete.
@@ -2998,12 +3400,16 @@ pub const FileDelete = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const MonikerOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Type hierarchy options used during static registration.
@@ -3011,6 +3417,8 @@ pub const TypeHierarchyOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const InlineValueContext = struct {
@@ -3021,6 +3429,8 @@ pub const InlineValueContext = struct {
     stopped_location: Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Returns inline value information as the complete text to be shown.
@@ -3031,6 +3441,8 @@ pub const InlineValueText = struct {
     text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// To compute inline value through a variable lookup.
@@ -3052,6 +3464,8 @@ pub const InlineValueVariableLookup = struct {
     case_sensitive_lookup: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// To compute an inline value through an expression evaluation.
@@ -3071,6 +3485,8 @@ pub const InlineValueEvaluatableExpression = struct {
     expression: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inline value options used during static registration.
@@ -3078,6 +3494,8 @@ pub const InlineValueOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An inlay hint label part allows for interactive and composite labels
@@ -3108,6 +3526,8 @@ pub const InlayHintLabelPart = struct {
     command: ?Command = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const InlayHintLabelPartTooltip = union(enum) {
@@ -3115,6 +3535,8 @@ pub const InlayHintLabelPartTooltip = union(enum) {
     markup_content: MarkupContent,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A `MarkupContent` literal represents a string value which content is interpreted base on its
@@ -3146,6 +3568,8 @@ pub const MarkupContent = struct {
     value: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inlay hint options used during static registration.
@@ -3156,6 +3580,8 @@ pub const InlayHintOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A full diagnostic report with a set of related documents.
@@ -3176,6 +3602,8 @@ pub const RelatedFullDocumentDiagnosticReport = struct {
     items: []const Diagnostic,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const RelatedFullDocumentDiagnosticReportRelatedDocuments = union(enum) {
@@ -3183,6 +3611,8 @@ pub const RelatedFullDocumentDiagnosticReportRelatedDocuments = union(enum) {
     unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An unchanged diagnostic report with a set of related documents.
@@ -3203,6 +3633,8 @@ pub const RelatedUnchangedDocumentDiagnosticReport = struct {
     result_id: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const RelatedUnchangedDocumentDiagnosticReportRelatedDocuments = union(enum) {
@@ -3210,6 +3642,8 @@ pub const RelatedUnchangedDocumentDiagnosticReportRelatedDocuments = union(enum)
     unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A partial result for a document diagnostic report.
@@ -3217,6 +3651,8 @@ pub const DocumentDiagnosticReportPartialResult = struct {
     related_documents: Pairs(DocumentUri, DocumentDiagnosticReportPartialResultRelatedDocuments),
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DocumentDiagnosticReportPartialResultRelatedDocuments = union(enum) {
@@ -3224,6 +3660,8 @@ pub const DocumentDiagnosticReportPartialResultRelatedDocuments = union(enum) {
     unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Diagnostic options.
@@ -3241,6 +3679,8 @@ pub const DiagnosticOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A previous result id in a workspace pull request.
@@ -3252,6 +3692,8 @@ pub const PreviousResultId = struct {
     value: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook document.
@@ -3272,6 +3714,8 @@ pub const NotebookDocument = struct {
     cells: []const NotebookCell,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An item to transfer a text document from the client to the
@@ -3288,6 +3732,8 @@ pub const TextDocumentItem = struct {
     text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Options specific to a notebook plus its cells
@@ -3309,6 +3755,8 @@ pub const NotebookDocumentSyncOptions = struct {
     save: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookDocumentSyncOptionsNotebookSelector = union(enum) {
@@ -3316,6 +3764,8 @@ pub const NotebookDocumentSyncOptionsNotebookSelector = union(enum) {
     notebook_document_filter_with_cells: NotebookDocumentFilterWithCells,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A versioned notebook document identifier.
@@ -3326,6 +3776,8 @@ pub const VersionedNotebookDocumentIdentifier = struct {
     uri: Uri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A change event for a notebook document.
@@ -3338,6 +3790,8 @@ pub const NotebookDocumentChangeEvent = struct {
     cells: ?NotebookDocumentCellChanges = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A literal to identify a notebook document in the client.
@@ -3346,6 +3800,8 @@ pub const NotebookDocumentIdentifier = struct {
     uri: Uri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provides information about the context in which an inline completion was requested.
@@ -3356,6 +3812,8 @@ pub const InlineCompletionContext = struct {
     selected_completion_info: ?SelectedCompletionInfo = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A string value used as a snippet is a template which allows to insert text
@@ -3372,6 +3830,8 @@ pub const StringValue = struct {
     value: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inline completion options used during static registration.
@@ -3379,6 +3839,8 @@ pub const InlineCompletionOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Text document content provider options.
@@ -3387,6 +3849,8 @@ pub const TextDocumentContentOptions = struct {
     schemes: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// General parameters to register for a notification or to register a provider.
@@ -3400,6 +3864,8 @@ pub const Registration = struct {
     register_options: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// General parameters to unregister a request or notification.
@@ -3411,6 +3877,8 @@ pub const Unregistration = struct {
     method: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceFoldersInitializeParams = struct {
@@ -3427,6 +3895,8 @@ pub const WorkspaceFoldersInitializeParams = struct {
             .omit_if = fields.LeftOutOrNull([]const WorkspaceFolder).isLeftOut,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Defines the capabilities provided by a language
@@ -3518,6 +3988,8 @@ pub const ServerCapabilities = struct {
     experimental: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesInlineCompletionProvider = union(enum) {
@@ -3525,6 +3997,8 @@ pub const ServerCapabilitiesInlineCompletionProvider = union(enum) {
     inline_completion_options: InlineCompletionOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesDiagnosticProvider = union(enum) {
@@ -3532,8 +4006,9 @@ pub const ServerCapabilitiesDiagnosticProvider = union(enum) {
     diagnostic_options: DiagnosticOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         diagnostic_registration_options: DiagnosticRegistrationOptions,
         not_document_selector: fields.HasOrNull("documentSelector"),
@@ -3549,8 +4024,9 @@ pub const ServerCapabilitiesInlayHintProvider = union(enum) {
     inlay_hint_options: InlayHintOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         inlay_hint_registration_options: InlayHintRegistrationOptions,
@@ -3567,8 +4043,9 @@ pub const ServerCapabilitiesInlineValueProvider = union(enum) {
     inline_value_options: InlineValueOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         inline_value_registration_options: InlineValueRegistrationOptions,
@@ -3585,8 +4062,9 @@ pub const ServerCapabilitiesTypeHierarchyProvider = union(enum) {
     type_hierarchy_options: TypeHierarchyOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         type_hierarchy_registration_options: TypeHierarchyRegistrationOptions,
@@ -3603,8 +4081,9 @@ pub const ServerCapabilitiesMonikerProvider = union(enum) {
     moniker_options: MonikerOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         moniker_registration_options: MonikerRegistrationOptions,
@@ -3620,8 +4099,9 @@ pub const ServerCapabilitiesSemanticTokensProvider = union(enum) {
     semantic_tokens_options: SemanticTokensOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         semantic_tokens_registration_options: SemanticTokensRegistrationOptions,
         not_document_selector: fields.HasOrNull("documentSelector"),
@@ -3637,8 +4117,9 @@ pub const ServerCapabilitiesLinkedEditingRangeProvider = union(enum) {
     linked_editing_range_options: LinkedEditingRangeOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         linked_editing_range_registration_options: LinkedEditingRangeRegistrationOptions,
@@ -3655,8 +4136,9 @@ pub const ServerCapabilitiesCallHierarchyProvider = union(enum) {
     call_hierarchy_options: CallHierarchyOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         call_hierarchy_registration_options: CallHierarchyRegistrationOptions,
@@ -3673,8 +4155,9 @@ pub const ServerCapabilitiesSelectionRangeProvider = union(enum) {
     selection_range_options: SelectionRangeOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         selection_range_registration_options: SelectionRangeRegistrationOptions,
@@ -3691,8 +4174,9 @@ pub const ServerCapabilitiesFoldingRangeProvider = union(enum) {
     folding_range_options: FoldingRangeOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         folding_range_registration_options: FoldingRangeRegistrationOptions,
@@ -3708,6 +4192,8 @@ pub const ServerCapabilitiesRenameProvider = union(enum) {
     rename_options: RenameOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesDocumentRangeFormattingProvider = union(enum) {
@@ -3715,6 +4201,8 @@ pub const ServerCapabilitiesDocumentRangeFormattingProvider = union(enum) {
     document_range_formatting_options: DocumentRangeFormattingOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesDocumentFormattingProvider = union(enum) {
@@ -3722,6 +4210,8 @@ pub const ServerCapabilitiesDocumentFormattingProvider = union(enum) {
     document_formatting_options: DocumentFormattingOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesWorkspaceSymbolProvider = union(enum) {
@@ -3729,6 +4219,8 @@ pub const ServerCapabilitiesWorkspaceSymbolProvider = union(enum) {
     workspace_symbol_options: WorkspaceSymbolOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesColorProvider = union(enum) {
@@ -3737,8 +4229,9 @@ pub const ServerCapabilitiesColorProvider = union(enum) {
     document_color_options: DocumentColorOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         document_color_registration_options: DocumentColorRegistrationOptions,
@@ -3754,6 +4247,8 @@ pub const ServerCapabilitiesCodeActionProvider = union(enum) {
     code_action_options: CodeActionOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesDocumentSymbolProvider = union(enum) {
@@ -3761,6 +4256,8 @@ pub const ServerCapabilitiesDocumentSymbolProvider = union(enum) {
     document_symbol_options: DocumentSymbolOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesDocumentHighlightProvider = union(enum) {
@@ -3768,6 +4265,8 @@ pub const ServerCapabilitiesDocumentHighlightProvider = union(enum) {
     document_highlight_options: DocumentHighlightOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesReferencesProvider = union(enum) {
@@ -3775,6 +4274,8 @@ pub const ServerCapabilitiesReferencesProvider = union(enum) {
     reference_options: ReferenceOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesImplementationProvider = union(enum) {
@@ -3783,8 +4284,9 @@ pub const ServerCapabilitiesImplementationProvider = union(enum) {
     implementation_options: ImplementationOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         implementation_registration_options: ImplementationRegistrationOptions,
@@ -3801,8 +4303,9 @@ pub const ServerCapabilitiesTypeDefinitionProvider = union(enum) {
     type_definition_options: TypeDefinitionOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         type_definition_registration_options: TypeDefinitionRegistrationOptions,
@@ -3818,6 +4321,8 @@ pub const ServerCapabilitiesDefinitionProvider = union(enum) {
     definition_options: DefinitionOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesDeclarationProvider = union(enum) {
@@ -3826,8 +4331,9 @@ pub const ServerCapabilitiesDeclarationProvider = union(enum) {
     declaration_options: DeclarationOptions,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         boolean: bool,
         declaration_registration_options: DeclarationRegistrationOptions,
@@ -3843,6 +4349,8 @@ pub const ServerCapabilitiesHoverProvider = union(enum) {
     hover_options: HoverOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCapabilitiesTextDocumentSync = union(enum) {
@@ -3850,6 +4358,8 @@ pub const ServerCapabilitiesTextDocumentSync = union(enum) {
     text_document_sync_kind: TextDocumentSyncKind,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Information about the server
@@ -3860,6 +4370,8 @@ pub const ServerInfo = struct {
     version: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A text document identifier to denote a specific version of a text document.
@@ -3870,6 +4382,8 @@ pub const VersionedTextDocumentIdentifier = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Save options.
@@ -3878,6 +4392,8 @@ pub const SaveOptions = struct {
     include_text: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An event describing a file change.
@@ -3888,6 +4404,8 @@ pub const FileEvent = struct {
     type: FileChangeType,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const FileSystemWatcher = struct {
@@ -3899,6 +4417,8 @@ pub const FileSystemWatcher = struct {
     kind: ?WatchKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a diagnostic, such as a compiler error or warning. Diagnostic objects
@@ -3933,6 +4453,8 @@ pub const Diagnostic = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DiagnosticMessage = union(enum) {
@@ -3940,6 +4462,8 @@ pub const DiagnosticMessage = union(enum) {
     markup_content: MarkupContent,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DiagnosticCode = union(enum) {
@@ -3947,6 +4471,8 @@ pub const DiagnosticCode = union(enum) {
     string: []const u8,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Contains additional information about the context in which a completion request is triggered.
@@ -3958,6 +4484,8 @@ pub const CompletionContext = struct {
     trigger_character: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Additional details for a completion item label.
@@ -3970,6 +4498,8 @@ pub const CompletionItemLabelDetails = struct {
     description: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A special text edit to provide an insert and a replace operation.
@@ -3982,6 +4512,8 @@ pub const InsertReplaceEdit = struct {
     replace: Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// In many cases the items of an actual completion result share the same
@@ -4010,6 +4542,8 @@ pub const CompletionItemDefaults = struct {
     data: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CompletionItemDefaultsEditRange = union(enum) {
@@ -4017,6 +4551,8 @@ pub const CompletionItemDefaultsEditRange = union(enum) {
     edit_range_with_insert_replace: EditRangeWithInsertReplace,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Specifies how fields from a completion item should be combined with those
@@ -4072,6 +4608,8 @@ pub const CompletionItemApplyKinds = struct {
     data: ?ApplyKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Completion options.
@@ -4101,6 +4639,8 @@ pub const CompletionOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Hover options.
@@ -4108,6 +4648,8 @@ pub const HoverOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Additional information about the context in which a signature help request was triggered.
@@ -4130,6 +4672,8 @@ pub const SignatureHelpContext = struct {
     active_signature_help: ?SignatureHelp = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents the signature of something callable. A signature
@@ -4161,6 +4705,8 @@ pub const SignatureInformation = struct {
             .omit_if = fields.LeftOutOrNull(u32).isLeftOut,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SignatureInformationDocumentation = union(enum) {
@@ -4168,6 +4714,8 @@ pub const SignatureInformationDocumentation = union(enum) {
     markup_content: MarkupContent,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Server Capabilities for a SignatureHelpRequest.
@@ -4182,6 +4730,8 @@ pub const SignatureHelpOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Server Capabilities for a DefinitionRequest.
@@ -4189,6 +4739,8 @@ pub const DefinitionOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Value-object that contains additional information when
@@ -4198,6 +4750,8 @@ pub const ReferenceContext = struct {
     include_declaration: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Reference options.
@@ -4205,6 +4759,8 @@ pub const ReferenceOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a DocumentHighlightRequest.
@@ -4212,6 +4768,8 @@ pub const DocumentHighlightOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A base for all symbol information.
@@ -4229,6 +4787,8 @@ pub const BaseSymbolInformation = struct {
     container_name: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a DocumentSymbolRequest.
@@ -4239,6 +4799,8 @@ pub const DocumentSymbolOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Contains additional diagnostic information about the context in which
@@ -4259,6 +4821,8 @@ pub const CodeActionContext = struct {
     trigger_kind: ?CodeActionTriggerKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Captures why the code action is currently disabled.
@@ -4269,6 +4833,8 @@ pub const CodeActionDisabled = struct {
     reason: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a CodeActionRequest.
@@ -4297,6 +4863,8 @@ pub const CodeActionOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Location with only uri and does not include range.
@@ -4304,6 +4872,8 @@ pub const LocationUriOnly = struct {
     uri: DocumentUri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Server capabilities for a WorkspaceSymbolRequest.
@@ -4314,6 +4884,8 @@ pub const WorkspaceSymbolOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Code Lens provider options of a CodeLensRequest.
@@ -4323,6 +4895,8 @@ pub const CodeLensOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a DocumentLinkRequest.
@@ -4332,6 +4906,8 @@ pub const DocumentLinkOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Value-object describing what options formatting should use.
@@ -4348,6 +4924,8 @@ pub const FormattingOptions = struct {
     trim_final_newlines: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a DocumentFormattingRequest.
@@ -4355,6 +4933,8 @@ pub const DocumentFormattingOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a DocumentRangeFormattingRequest.
@@ -4364,6 +4944,8 @@ pub const DocumentRangeFormattingOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a DocumentOnTypeFormattingRequest.
@@ -4374,6 +4956,8 @@ pub const DocumentOnTypeFormattingOptions = struct {
     more_trigger_character: ?[]const []const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Provider options for a RenameRequest.
@@ -4383,6 +4967,8 @@ pub const RenameOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const PrepareRenamePlaceholder = struct {
@@ -4390,12 +4976,16 @@ pub const PrepareRenamePlaceholder = struct {
     placeholder: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const PrepareRenameDefaultBehavior = struct {
     default_behavior: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The server capabilities of a ExecuteCommandRequest.
@@ -4405,6 +4995,8 @@ pub const ExecuteCommandOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Additional data about a workspace edit.
@@ -4413,12 +5005,16 @@ pub const WorkspaceEditMetadata = struct {
     is_refactoring: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkDoneProgressOptions = struct {
     work_done_progress: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensLegend = struct {
@@ -4428,6 +5024,8 @@ pub const SemanticTokensLegend = struct {
     token_modifiers: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Semantic tokens options to support deltas for full documents
@@ -4436,6 +5034,8 @@ pub const SemanticTokensFullDelta = struct {
     delta: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A text document identifier to optionally denote a specific version of a text document.
@@ -4451,9 +5051,11 @@ pub const OptionalVersionedTextDocumentIdentifier = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .version = .{
-            .codec = fields.OrNull(i32),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A special text edit with an additional change annotation.
@@ -4468,6 +5070,8 @@ pub const AnnotatedTextEdit = struct {
     new_text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An interactive text edit.
@@ -4480,6 +5084,8 @@ pub const SnippetTextEdit = struct {
     annotation_id: ?ChangeAnnotationIdentifier = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A generic resource operation.
@@ -4490,6 +5096,8 @@ pub const ResourceOperation = struct {
     annotation_id: ?ChangeAnnotationIdentifier = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Options to create a file.
@@ -4500,6 +5108,8 @@ pub const CreateFileOptions = struct {
     ignore_if_exists: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Rename file options
@@ -4510,6 +5120,8 @@ pub const RenameFileOptions = struct {
     ignore_if_exists: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Delete file options
@@ -4520,6 +5132,8 @@ pub const DeleteFileOptions = struct {
     ignore_if_not_exists: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A pattern to describe in which file operation requests or notifications
@@ -4541,6 +5155,8 @@ pub const FileOperationPattern = struct {
     options: ?FileOperationPatternOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A diagnostic report with a full set of problems.
@@ -4555,6 +5171,8 @@ pub const FullDocumentDiagnosticReport = struct {
     items: []const Diagnostic,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A diagnostic report indicating that the last returned
@@ -4570,6 +5188,8 @@ pub const UnchangedDocumentDiagnosticReport = struct {
     result_id: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A full document diagnostic report for a workspace diagnostic result.
@@ -4590,9 +5210,11 @@ pub const WorkspaceFullDocumentDiagnosticReport = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .version = .{
-            .codec = fields.OrNull(i32),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An unchanged document diagnostic report for a workspace diagnostic result.
@@ -4613,9 +5235,11 @@ pub const WorkspaceUnchangedDocumentDiagnosticReport = struct {
 
     pub const strand = .{ .rename_all = .camel_case, .fields = .{
         .version = .{
-            .codec = fields.OrNull(i32),
+            .codec = fields.OrNull,
         },
     } };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook cell.
@@ -4638,6 +5262,8 @@ pub const NotebookCell = struct {
     execution_summary: ?ExecutionSummary = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookDocumentFilterWithNotebook = struct {
@@ -4649,6 +5275,8 @@ pub const NotebookDocumentFilterWithNotebook = struct {
     cells: ?[]const NotebookCellLanguage = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookDocumentFilterWithNotebookNotebook = union(enum) {
@@ -4656,6 +5284,8 @@ pub const NotebookDocumentFilterWithNotebookNotebook = union(enum) {
     notebook_document_filter: NotebookDocumentFilter,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookDocumentFilterWithCells = struct {
@@ -4667,6 +5297,8 @@ pub const NotebookDocumentFilterWithCells = struct {
     cells: []const NotebookCellLanguage,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookDocumentFilterWithCellsNotebook = union(enum) {
@@ -4674,6 +5306,8 @@ pub const NotebookDocumentFilterWithCellsNotebook = union(enum) {
     notebook_document_filter: NotebookDocumentFilter,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Cell changes to a notebook document.
@@ -4688,6 +5322,8 @@ pub const NotebookDocumentCellChanges = struct {
     text_content: ?[]const NotebookDocumentCellContentChanges = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Describes the currently selected completion item.
@@ -4698,6 +5334,8 @@ pub const SelectedCompletionInfo = struct {
     text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Information about the client
@@ -4708,6 +5346,8 @@ pub const ClientInfo = struct {
     version: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Defines the capabilities provided by the client.
@@ -4726,6 +5366,8 @@ pub const ClientCapabilities = struct {
     experimental: ?LspAny = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentSyncOptions = struct {
@@ -4746,6 +5388,8 @@ pub const TextDocumentSyncOptions = struct {
     save: ?TextDocumentSyncOptionsSave = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentSyncOptionsSave = union(enum) {
@@ -4753,6 +5397,8 @@ pub const TextDocumentSyncOptionsSave = union(enum) {
     save_options: SaveOptions,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Defines workspace specific capabilities of the server.
@@ -4765,6 +5411,8 @@ pub const WorkspaceOptions = struct {
     text_document_content: ?TextDocumentContentRegistrationOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentContentChangePartial = struct {
@@ -4778,6 +5426,8 @@ pub const TextDocumentContentChangePartial = struct {
     text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentContentChangeWholeDocument = struct {
@@ -4785,6 +5435,8 @@ pub const TextDocumentContentChangeWholeDocument = struct {
     text: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Structure to capture a description for an error code.
@@ -4793,6 +5445,8 @@ pub const CodeDescription = struct {
     href: Uri,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a related message and source code location for a diagnostic. This should be
@@ -4805,6 +5459,8 @@ pub const DiagnosticRelatedInformation = struct {
     message: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Edit range variant that includes ranges for insert and replace operations.
@@ -4813,6 +5469,8 @@ pub const EditRangeWithInsertReplace = struct {
     replace: Range,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ServerCompletionItemOptions = struct {
@@ -4822,6 +5480,8 @@ pub const ServerCompletionItemOptions = struct {
     label_details_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The protocol has deprecated it: use MarkupContent instead.
@@ -4830,6 +5490,8 @@ pub const MarkedStringWithLanguage = struct {
     value: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents a parameter of a callable-signature. A parameter can
@@ -4853,6 +5515,8 @@ pub const ParameterInformation = struct {
     documentation: ?ParameterInformationDocumentation = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ParameterInformationDocumentation = union(enum) {
@@ -4860,6 +5524,8 @@ pub const ParameterInformationDocumentation = union(enum) {
     markup_content: MarkupContent,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ParameterInformationLabel = union(enum) {
@@ -4867,6 +5533,8 @@ pub const ParameterInformationLabel = union(enum) {
     tuple: [2]u32,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Documentation for a class of code actions.
@@ -4883,6 +5551,8 @@ pub const CodeActionKindDocumentation = struct {
     command: Command,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Matching options for the file operation pattern.
@@ -4891,6 +5561,8 @@ pub const FileOperationPatternOptions = struct {
     ignore_case: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ExecutionSummary = struct {
@@ -4903,12 +5575,16 @@ pub const ExecutionSummary = struct {
     success: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookCellLanguage = struct {
     language: []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Structural changes to cells in a notebook document.
@@ -4921,6 +5597,8 @@ pub const NotebookDocumentCellChangeStructure = struct {
     did_close: ?[]const TextDocumentIdentifier = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Content changes to a cell in a notebook document.
@@ -4929,6 +5607,8 @@ pub const NotebookDocumentCellContentChanges = struct {
     changes: []const TextDocumentContentChangeEvent,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Workspace specific client capabilities.
@@ -4976,6 +5656,8 @@ pub const WorkspaceClientCapabilities = struct {
     text_document_content: ?TextDocumentContentClientCapabilities = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Text document specific client capabilities.
@@ -5047,6 +5729,8 @@ pub const TextDocumentClientCapabilities = struct {
     inline_completion: ?InlineCompletionClientCapabilities = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Capabilities specific to the notebook document support.
@@ -5055,6 +5739,8 @@ pub const NotebookDocumentClientCapabilities = struct {
     synchronization: NotebookDocumentSyncClientCapabilities,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WindowClientCapabilities = struct {
@@ -5072,6 +5758,8 @@ pub const WindowClientCapabilities = struct {
     show_document: ?ShowDocumentClientCapabilities = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// General client capabilities.
@@ -5104,6 +5792,8 @@ pub const GeneralClientCapabilities = struct {
     position_encodings: ?[]const PositionEncodingKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceFoldersServerCapabilities = struct {
@@ -5119,6 +5809,8 @@ pub const WorkspaceFoldersServerCapabilities = struct {
     change_notifications: ?WorkspaceFoldersServerCapabilitiesChangeNotifications = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceFoldersServerCapabilitiesChangeNotifications = union(enum) {
@@ -5126,6 +5818,8 @@ pub const WorkspaceFoldersServerCapabilitiesChangeNotifications = union(enum) {
     boolean: bool,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Options for notifications/requests for user operations on files.
@@ -5144,6 +5838,8 @@ pub const FileOperationOptions = struct {
     will_delete: ?FileOperationRegistrationOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook cell text document filter denotes a cell text
@@ -5161,6 +5857,8 @@ pub const NotebookCellTextDocumentFilter = struct {
     language: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const NotebookCellTextDocumentFilterNotebook = union(enum) {
@@ -5168,6 +5866,8 @@ pub const NotebookCellTextDocumentFilterNotebook = union(enum) {
     notebook_document_filter: NotebookDocumentFilter,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A relative pattern is a helper to construct glob patterns that are matched
@@ -5181,6 +5881,8 @@ pub const RelativePattern = struct {
     pattern: Pattern,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const RelativePatternBaseUri = union(enum) {
@@ -5188,6 +5890,8 @@ pub const RelativePatternBaseUri = union(enum) {
     uri: Uri,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook document filter where `notebookType` is required field.
@@ -5200,6 +5904,8 @@ pub const NotebookDocumentFilterNotebookType = struct {
     pattern: ?GlobPattern = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook document filter where `scheme` is required field.
@@ -5212,6 +5918,8 @@ pub const NotebookDocumentFilterScheme = struct {
     pattern: ?GlobPattern = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook document filter where `pattern` is required field.
@@ -5224,6 +5932,8 @@ pub const NotebookDocumentFilterPattern = struct {
     pattern: GlobPattern,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A change describing how to move a `NotebookCell`
@@ -5237,6 +5947,8 @@ pub const NotebookCellArrayChange = struct {
     cells: ?[]const NotebookCell = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceEditClientCapabilities = struct {
@@ -5263,6 +5975,8 @@ pub const WorkspaceEditClientCapabilities = struct {
     snippet_edit_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DidChangeConfigurationClientCapabilities = struct {
@@ -5270,6 +5984,8 @@ pub const DidChangeConfigurationClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DidChangeWatchedFilesClientCapabilities = struct {
@@ -5282,6 +5998,8 @@ pub const DidChangeWatchedFilesClientCapabilities = struct {
     relative_pattern_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities for a WorkspaceSymbolRequest.
@@ -5299,6 +6017,8 @@ pub const WorkspaceSymbolClientCapabilities = struct {
     resolve_support: ?ClientSymbolResolveOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The client capabilities of a ExecuteCommandRequest.
@@ -5307,6 +6027,8 @@ pub const ExecuteCommandClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensWorkspaceClientCapabilities = struct {
@@ -5320,6 +6042,8 @@ pub const SemanticTokensWorkspaceClientCapabilities = struct {
     refresh_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CodeLensWorkspaceClientCapabilities = struct {
@@ -5333,6 +6057,8 @@ pub const CodeLensWorkspaceClientCapabilities = struct {
     refresh_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Capabilities relating to events from file operations by the user in the client.
@@ -5356,6 +6082,8 @@ pub const FileOperationClientCapabilities = struct {
     will_delete: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client workspace capabilities specific to inline values.
@@ -5370,6 +6098,8 @@ pub const InlineValueWorkspaceClientCapabilities = struct {
     refresh_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client workspace capabilities specific to inlay hints.
@@ -5384,6 +6114,8 @@ pub const InlayHintWorkspaceClientCapabilities = struct {
     refresh_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Workspace client capabilities specific to diagnostic pull requests.
@@ -5398,6 +6130,8 @@ pub const DiagnosticWorkspaceClientCapabilities = struct {
     refresh_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client workspace capabilities specific to folding ranges
@@ -5412,6 +6146,8 @@ pub const FoldingRangeWorkspaceClientCapabilities = struct {
     refresh_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities for a text document content provider.
@@ -5420,6 +6156,8 @@ pub const TextDocumentContentClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentSyncClientCapabilities = struct {
@@ -5435,6 +6173,8 @@ pub const TextDocumentSyncClientCapabilities = struct {
     did_save: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TextDocumentFilterClientCapabilities = struct {
@@ -5442,6 +6182,8 @@ pub const TextDocumentFilterClientCapabilities = struct {
     relative_pattern_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Completion client capabilities
@@ -5465,6 +6207,8 @@ pub const CompletionClientCapabilities = struct {
     completion_list: ?CompletionListCapabilities = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const HoverClientCapabilities = struct {
@@ -5475,6 +6219,8 @@ pub const HoverClientCapabilities = struct {
     content_format: ?[]const MarkupKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client Capabilities for a SignatureHelpRequest.
@@ -5491,6 +6237,8 @@ pub const SignatureHelpClientCapabilities = struct {
     context_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DeclarationClientCapabilities = struct {
@@ -5502,6 +6250,8 @@ pub const DeclarationClientCapabilities = struct {
     link_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client Capabilities for a DefinitionRequest.
@@ -5512,6 +6262,8 @@ pub const DefinitionClientCapabilities = struct {
     link_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Since 3.6.0
@@ -5526,6 +6278,8 @@ pub const TypeDefinitionClientCapabilities = struct {
     link_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ImplementationClientCapabilities = struct {
@@ -5537,6 +6291,8 @@ pub const ImplementationClientCapabilities = struct {
     link_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client Capabilities for a ReferencesRequest.
@@ -5545,6 +6301,8 @@ pub const ReferenceClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client Capabilities for a DocumentHighlightRequest.
@@ -5553,6 +6311,8 @@ pub const DocumentHighlightClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client Capabilities for a DocumentSymbolRequest.
@@ -5573,6 +6333,8 @@ pub const DocumentSymbolClientCapabilities = struct {
     label_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The Client Capabilities of a CodeActionRequest.
@@ -5608,6 +6370,8 @@ pub const CodeActionClientCapabilities = struct {
     tag_support: ?CodeActionTagOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The client capabilities  of a CodeLensRequest.
@@ -5619,6 +6383,8 @@ pub const CodeLensClientCapabilities = struct {
     resolve_support: ?ClientCodeLensResolveOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The client capabilities of a DocumentLinkRequest.
@@ -5629,6 +6395,8 @@ pub const DocumentLinkClientCapabilities = struct {
     tooltip_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DocumentColorClientCapabilities = struct {
@@ -5638,6 +6406,8 @@ pub const DocumentColorClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities of a DocumentFormattingRequest.
@@ -5646,6 +6416,8 @@ pub const DocumentFormattingClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities of a DocumentRangeFormattingRequest.
@@ -5656,6 +6428,8 @@ pub const DocumentRangeFormattingClientCapabilities = struct {
     ranges_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities of a DocumentOnTypeFormattingRequest.
@@ -5664,6 +6438,8 @@ pub const DocumentOnTypeFormattingClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const RenameClientCapabilities = struct {
@@ -5685,6 +6461,8 @@ pub const RenameClientCapabilities = struct {
     honors_change_annotations: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const FoldingRangeClientCapabilities = struct {
@@ -5707,6 +6485,8 @@ pub const FoldingRangeClientCapabilities = struct {
     folding_range: ?ClientFoldingRangeOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SelectionRangeClientCapabilities = struct {
@@ -5716,6 +6496,8 @@ pub const SelectionRangeClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The publish diagnostic client capabilities.
@@ -5736,6 +6518,8 @@ pub const PublishDiagnosticsClientCapabilities = struct {
     data_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CallHierarchyClientCapabilities = struct {
@@ -5745,6 +6529,8 @@ pub const CallHierarchyClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensClientCapabilities = struct {
@@ -5787,6 +6573,8 @@ pub const SemanticTokensClientCapabilities = struct {
     augments_syntax_tokens: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities for the linked editing range request.
@@ -5797,6 +6585,8 @@ pub const LinkedEditingRangeClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities specific to the moniker request.
@@ -5807,6 +6597,8 @@ pub const MonikerClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TypeHierarchyClientCapabilities = struct {
@@ -5816,6 +6608,8 @@ pub const TypeHierarchyClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities specific to inline values.
@@ -5824,6 +6618,8 @@ pub const InlineValueClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inlay hint client capabilities.
@@ -5835,6 +6631,8 @@ pub const InlayHintClientCapabilities = struct {
     resolve_support: ?ClientInlayHintResolveOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities specific to diagnostic pull requests.
@@ -5860,6 +6658,8 @@ pub const DiagnosticClientCapabilities = struct {
     data_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities specific to inline completions.
@@ -5868,6 +6668,8 @@ pub const InlineCompletionClientCapabilities = struct {
     dynamic_registration: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Notebook specific client capabilities.
@@ -5881,6 +6683,8 @@ pub const NotebookDocumentSyncClientCapabilities = struct {
     execution_summary_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Show message request client capabilities
@@ -5889,6 +6693,8 @@ pub const ShowMessageRequestClientCapabilities = struct {
     message_action_item: ?ClientShowMessageActionItemOptions = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities for the showDocument request.
@@ -5898,6 +6704,8 @@ pub const ShowDocumentClientCapabilities = struct {
     support: bool,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const StaleRequestSupportOptions = struct {
@@ -5909,6 +6717,8 @@ pub const StaleRequestSupportOptions = struct {
     retry_on_content_modified: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities specific to regular expressions.
@@ -5919,6 +6729,8 @@ pub const RegularExpressionsClientCapabilities = struct {
     version: ?[]const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Client capabilities specific to the used markdown parser.
@@ -5932,6 +6744,8 @@ pub const MarkdownClientCapabilities = struct {
     allowed_tags: ?[]const []const u8 = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document filter where `language` is required field.
@@ -5947,6 +6761,8 @@ pub const TextDocumentFilterLanguage = struct {
     pattern: ?GlobPattern = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document filter where `scheme` is required field.
@@ -5962,6 +6778,8 @@ pub const TextDocumentFilterScheme = struct {
     pattern: ?GlobPattern = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document filter where `pattern` is required field.
@@ -5977,6 +6795,8 @@ pub const TextDocumentFilterPattern = struct {
     pattern: GlobPattern,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ChangeAnnotationsSupportOptions = struct {
@@ -5986,6 +6806,8 @@ pub const ChangeAnnotationsSupportOptions = struct {
     groups_on_label: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSymbolKindOptions = struct {
@@ -6000,6 +6822,8 @@ pub const ClientSymbolKindOptions = struct {
     value_set: ?[]const SymbolKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSymbolTagOptions = struct {
@@ -6007,6 +6831,8 @@ pub const ClientSymbolTagOptions = struct {
     value_set: []const SymbolTag,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSymbolResolveOptions = struct {
@@ -6015,6 +6841,8 @@ pub const ClientSymbolResolveOptions = struct {
     properties: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCompletionItemOptions = struct {
@@ -6055,6 +6883,8 @@ pub const ClientCompletionItemOptions = struct {
     label_details_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCompletionItemOptionsKind = struct {
@@ -6069,6 +6899,8 @@ pub const ClientCompletionItemOptionsKind = struct {
     value_set: ?[]const CompletionItemKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The client supports the following `CompletionList` specific
@@ -6093,6 +6925,8 @@ pub const CompletionListCapabilities = struct {
     apply_kind_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSignatureInformationOptions = struct {
@@ -6110,6 +6944,8 @@ pub const ClientSignatureInformationOptions = struct {
     no_active_parameter_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCodeActionLiteralOptions = struct {
@@ -6118,6 +6954,8 @@ pub const ClientCodeActionLiteralOptions = struct {
     code_action_kind: ClientCodeActionKindOptions,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCodeActionResolveOptions = struct {
@@ -6125,6 +6963,8 @@ pub const ClientCodeActionResolveOptions = struct {
     properties: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CodeActionTagOptions = struct {
@@ -6132,6 +6972,8 @@ pub const CodeActionTagOptions = struct {
     value_set: []const CodeActionTag,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCodeLensResolveOptions = struct {
@@ -6139,6 +6981,8 @@ pub const ClientCodeLensResolveOptions = struct {
     properties: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientFoldingRangeKindOptions = struct {
@@ -6149,6 +6993,8 @@ pub const ClientFoldingRangeKindOptions = struct {
     value_set: ?[]const FoldingRangeKind = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientFoldingRangeOptions = struct {
@@ -6157,6 +7003,8 @@ pub const ClientFoldingRangeOptions = struct {
     collapsed_text: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// General diagnostics capabilities for pull and push model.
@@ -6174,6 +7022,8 @@ pub const DiagnosticsCapabilities = struct {
     data_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSemanticTokensRequestOptions = struct {
@@ -6185,6 +7035,8 @@ pub const ClientSemanticTokensRequestOptions = struct {
     full: ?ClientSemanticTokensRequestOptionsFull = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSemanticTokensRequestOptionsFull = union(enum) {
@@ -6192,6 +7044,8 @@ pub const ClientSemanticTokensRequestOptionsFull = union(enum) {
     client_semantic_tokens_request_full_delta: ClientSemanticTokensRequestFullDelta,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSemanticTokensRequestOptionsRange = union(enum) {
@@ -6199,6 +7053,8 @@ pub const ClientSemanticTokensRequestOptionsRange = union(enum) {
     empty: struct {},
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientInlayHintResolveOptions = struct {
@@ -6206,6 +7062,8 @@ pub const ClientInlayHintResolveOptions = struct {
     properties: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientShowMessageActionItemOptions = struct {
@@ -6215,6 +7073,8 @@ pub const ClientShowMessageActionItemOptions = struct {
     additional_properties_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CompletionItemTagOptions = struct {
@@ -6222,6 +7082,8 @@ pub const CompletionItemTagOptions = struct {
     value_set: []const CompletionItemTag,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCompletionItemResolveOptions = struct {
@@ -6229,12 +7091,16 @@ pub const ClientCompletionItemResolveOptions = struct {
     properties: []const []const u8,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCompletionItemInsertTextModeOptions = struct {
     value_set: []const InsertTextMode,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSignatureParameterInformationOptions = struct {
@@ -6243,6 +7109,8 @@ pub const ClientSignatureParameterInformationOptions = struct {
     label_offset_support: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientCodeActionKindOptions = struct {
@@ -6253,6 +7121,8 @@ pub const ClientCodeActionKindOptions = struct {
     value_set: []const CodeActionKind,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientDiagnosticsTagOptions = struct {
@@ -6260,6 +7130,8 @@ pub const ClientDiagnosticsTagOptions = struct {
     value_set: []const DiagnosticTag,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ClientSemanticTokensRequestFullDelta = struct {
@@ -6268,6 +7140,8 @@ pub const ClientSemanticTokensRequestFullDelta = struct {
     delta: ?bool = null,
 
     pub const strand = .{ .rename_all = .camel_case };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The definition of a symbol represented as one or many locations.
@@ -6281,6 +7155,8 @@ pub const Definition = union(enum) {
     location_array: []const Location,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Information about where a symbol is defined.
@@ -6305,6 +7181,8 @@ pub const Declaration = union(enum) {
     location_array: []const Location,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Information about where a symbol is declared.
@@ -6327,8 +7205,9 @@ pub const InlineValue = union(enum) {
     inline_value_evaluatable_expression: InlineValueEvaluatableExpression,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         inline_value_text: InlineValueText,
         inline_value_variable_lookup: InlineValueVariableLookup,
@@ -6350,6 +7229,8 @@ pub const DocumentDiagnosticReport = union(enum) {
     related_unchanged_document_diagnostic_report: RelatedUnchangedDocumentDiagnosticReport,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The document diagnostic report used when reporting partial result.
@@ -6370,8 +7251,9 @@ pub const DocumentDiagnosticReportProgress = union(enum) {
     document_diagnostic_report_partial_result: DocumentDiagnosticReportPartialResult,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         document_diagnostic_report: DocumentDiagnosticReport,
         not_items: fields.Has("items"),
@@ -6388,6 +7270,8 @@ pub const PrepareRenameResult = union(enum) {
     prepare_rename_default_behavior: PrepareRenameDefaultBehavior,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ProgressToken = union(enum) {
@@ -6395,6 +7279,8 @@ pub const ProgressToken = union(enum) {
     string: []const u8,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// An identifier to refer to a change annotation stored with a workspace edit.
@@ -6406,6 +7292,8 @@ pub const WorkspaceDocumentDiagnosticReport = union(enum) {
     workspace_unchanged_document_diagnostic_report: WorkspaceUnchangedDocumentDiagnosticReport,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document selector is the combination of one or many document filters.
@@ -6422,8 +7310,9 @@ pub const TextDocumentContentChangeEvent = union(enum) {
     text_document_content_change_whole_document: TextDocumentContentChangeWholeDocument,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         text_document_content_change_partial: TextDocumentContentChangePartial,
         not_range: fields.Has("range"),
@@ -6450,6 +7339,8 @@ pub const MarkedString = union(enum) {
     marked_string_with_language: MarkedStringWithLanguage,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// LSP object definition.
@@ -6463,8 +7354,9 @@ pub const DocumentFilter = union(enum) {
     string: []const u8,
 
     pub const strand = .{ .untagged = true };
-    pub const strandDeserialize = fields.Choice(@This(), Read).read;
-    pub const strandSerialize = fields.Choice(@This(), Read).write;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
+    pub const strand_form: described.Form = .{ .choice = Read };
     const Read = union(enum) {
         notebook_cell_text_document_filter: NotebookCellTextDocumentFilter,
         not_notebook: fields.Has("notebook"),
@@ -6481,6 +7373,8 @@ pub const GlobPattern = union(enum) {
     relative_pattern: RelativePattern,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook document filter denotes a notebook document by
@@ -6492,6 +7386,8 @@ pub const NotebookDocumentFilter = union(enum) {
     notebook_document_filter_pattern: NotebookDocumentFilterPattern,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document filter denotes a document by different properties like
@@ -6514,6 +7410,8 @@ pub const TextDocumentFilter = union(enum) {
     text_document_filter_pattern: TextDocumentFilterPattern,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The glob pattern to watch relative to the base path. Glob patterns can have the following syntax:
@@ -6590,8 +7488,9 @@ pub const SemanticTokenTypes = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A set of predefined token modifiers. This set is not fixed
@@ -6627,8 +7526,9 @@ pub const SemanticTokenModifiers = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The document diagnostic report kinds.
@@ -6650,8 +7550,9 @@ pub const DocumentDiagnosticReportKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Predefined error codes.
@@ -6711,8 +7612,9 @@ pub const FoldingRangeKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A symbol kind.
@@ -6745,8 +7647,9 @@ pub const SymbolKind = enum(u32) {
     type_parameter = 26,
     _,
 
-    pub const strandDeserialize = fields.Number(SymbolKind).read;
-    pub const strandSerialize = fields.Number(SymbolKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Symbol tags are extra annotations that tweak the rendering of a symbol.
@@ -6755,8 +7658,9 @@ pub const SymbolTag = enum(u32) {
     deprecated = 1,
     _,
 
-    pub const strandDeserialize = fields.Number(SymbolTag).read;
-    pub const strandSerialize = fields.Number(SymbolTag).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Moniker uniqueness level to define scope of the moniker.
@@ -6785,8 +7689,9 @@ pub const UniquenessLevel = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The moniker kind.
@@ -6810,8 +7715,9 @@ pub const MonikerKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Inlay hint kinds.
@@ -6822,8 +7728,9 @@ pub const InlayHintKind = enum(u32) {
     parameter = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(InlayHintKind).read;
-    pub const strandSerialize = fields.Number(InlayHintKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The message type
@@ -6840,8 +7747,9 @@ pub const MessageType = enum(u32) {
     debug = 5,
     _,
 
-    pub const strandDeserialize = fields.Number(MessageType).read;
-    pub const strandSerialize = fields.Number(MessageType).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Defines how the host (editor) should sync
@@ -6858,8 +7766,9 @@ pub const TextDocumentSyncKind = enum(u32) {
     incremental = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(TextDocumentSyncKind).read;
-    pub const strandSerialize = fields.Number(TextDocumentSyncKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Represents reasons why a text document is saved.
@@ -6873,8 +7782,9 @@ pub const TextDocumentSaveReason = enum(u32) {
     focus_out = 3,
     _,
 
-    pub const strandDeserialize = fields.Number(TextDocumentSaveReason).read;
-    pub const strandSerialize = fields.Number(TextDocumentSaveReason).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The kind of a completion entry.
@@ -6906,8 +7816,9 @@ pub const CompletionItemKind = enum(u32) {
     type_parameter = 25,
     _,
 
-    pub const strandDeserialize = fields.Number(CompletionItemKind).read;
-    pub const strandSerialize = fields.Number(CompletionItemKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Completion item tags are extra annotations that tweak the rendering of a completion
@@ -6917,8 +7828,9 @@ pub const CompletionItemTag = enum(u32) {
     deprecated = 1,
     _,
 
-    pub const strandDeserialize = fields.Number(CompletionItemTag).read;
-    pub const strandSerialize = fields.Number(CompletionItemTag).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Defines whether the insert text in a completion item should be interpreted as
@@ -6937,8 +7849,9 @@ pub const InsertTextFormat = enum(u32) {
     snippet = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(InsertTextFormat).read;
-    pub const strandSerialize = fields.Number(InsertTextFormat).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// How whitespace and indentation is handled during completion
@@ -6960,8 +7873,9 @@ pub const InsertTextMode = enum(u32) {
     adjust_indentation = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(InsertTextMode).read;
-    pub const strandSerialize = fields.Number(InsertTextMode).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A document highlight kind.
@@ -6974,8 +7888,9 @@ pub const DocumentHighlightKind = enum(u32) {
     write = 3,
     _,
 
-    pub const strandDeserialize = fields.Number(DocumentHighlightKind).read;
-    pub const strandSerialize = fields.Number(DocumentHighlightKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A set of predefined code action kinds
@@ -7059,8 +7974,9 @@ pub const CodeActionKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Code action tags are extra annotations that tweak the behavior of a code action.
@@ -7069,8 +7985,9 @@ pub const CodeActionTag = enum(u32) {
     llm_generated = 1,
     _,
 
-    pub const strandDeserialize = fields.Number(CodeActionTag).read;
-    pub const strandSerialize = fields.Number(CodeActionTag).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TraceValue = union(enum) {
@@ -7092,8 +8009,9 @@ pub const TraceValue = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Describes the content type that a client supports in various
@@ -7117,8 +8035,9 @@ pub const MarkupKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Predefined Language kinds
@@ -7254,8 +8173,9 @@ pub const LanguageKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Describes how an inline completion provider was triggered.
@@ -7266,8 +8186,9 @@ pub const InlineCompletionTriggerKind = enum(u32) {
     automatic = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(InlineCompletionTriggerKind).read;
-    pub const strandSerialize = fields.Number(InlineCompletionTriggerKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A set of predefined position encoding kinds.
@@ -7297,8 +8218,9 @@ pub const PositionEncodingKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The file event type
@@ -7311,8 +8233,9 @@ pub const FileChangeType = enum(u32) {
     deleted = 3,
     _,
 
-    pub const strandDeserialize = fields.Number(FileChangeType).read;
-    pub const strandSerialize = fields.Number(FileChangeType).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WatchKind = enum(u32) {
@@ -7324,8 +8247,9 @@ pub const WatchKind = enum(u32) {
     delete = 4,
     _,
 
-    pub const strandDeserialize = fields.Number(WatchKind).read;
-    pub const strandSerialize = fields.Number(WatchKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The diagnostic's severity.
@@ -7340,8 +8264,9 @@ pub const DiagnosticSeverity = enum(u32) {
     hint = 4,
     _,
 
-    pub const strandDeserialize = fields.Number(DiagnosticSeverity).read;
-    pub const strandSerialize = fields.Number(DiagnosticSeverity).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The diagnostic tags.
@@ -7357,8 +8282,9 @@ pub const DiagnosticTag = enum(u32) {
     deprecated = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(DiagnosticTag).read;
-    pub const strandSerialize = fields.Number(DiagnosticTag).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// How a completion was triggered
@@ -7373,8 +8299,9 @@ pub const CompletionTriggerKind = enum(u32) {
     trigger_for_incomplete_completions = 3,
     _,
 
-    pub const strandDeserialize = fields.Number(CompletionTriggerKind).read;
-    pub const strandSerialize = fields.Number(CompletionTriggerKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Defines how values from a set of defaults and an individual item will be
@@ -7390,8 +8317,9 @@ pub const ApplyKind = enum(u32) {
     merge = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(ApplyKind).read;
-    pub const strandSerialize = fields.Number(ApplyKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// How a signature help was triggered.
@@ -7404,8 +8332,9 @@ pub const SignatureHelpTriggerKind = enum(u32) {
     content_change = 3,
     _,
 
-    pub const strandDeserialize = fields.Number(SignatureHelpTriggerKind).read;
-    pub const strandSerialize = fields.Number(SignatureHelpTriggerKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The reason why code actions were requested.
@@ -7419,8 +8348,9 @@ pub const CodeActionTriggerKind = enum(u32) {
     automatic = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(CodeActionTriggerKind).read;
-    pub const strandSerialize = fields.Number(CodeActionTriggerKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A pattern kind describing if a glob pattern matches a file a folder or
@@ -7441,8 +8371,9 @@ pub const FileOperationPatternKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A notebook cell kind.
@@ -7453,8 +8384,9 @@ pub const NotebookCellKind = enum(u32) {
     code = 2,
     _,
 
-    pub const strandDeserialize = fields.Number(NotebookCellKind).read;
-    pub const strandSerialize = fields.Number(NotebookCellKind).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ResourceOperationKind = union(enum) {
@@ -7476,8 +8408,9 @@ pub const ResourceOperationKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const FailureHandlingKind = union(enum) {
@@ -7507,8 +8440,9 @@ pub const FailureHandlingKind = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const PrepareSupportDefaultBehavior = enum(u32) {
@@ -7517,8 +8451,9 @@ pub const PrepareSupportDefaultBehavior = enum(u32) {
     identifier = 1,
     _,
 
-    pub const strandDeserialize = fields.Number(PrepareSupportDefaultBehavior).read;
-    pub const strandSerialize = fields.Number(PrepareSupportDefaultBehavior).write;
+    pub const strand_form: described.Form = .number;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TokenFormat = union(enum) {
@@ -7533,8 +8468,9 @@ pub const TokenFormat = union(enum) {
     pub const of = spelled.of;
     /// The word as the wire has it.
     pub const text = spelled.text;
-    pub const strandDeserialize = spelled.read;
-    pub const strandSerialize = spelled.write;
+    pub const strand_form: described.Form = .words;
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 // The messages.
@@ -7555,6 +8491,8 @@ pub const ImplementationRequestPartialResult = union(enum) {
     definition_link_array: []const DefinitionLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const ImplementationRequestResult = union(enum) {
@@ -7562,6 +8500,8 @@ pub const ImplementationRequestResult = union(enum) {
     definition_link_array: []const DefinitionLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A request to resolve the type definition locations of a symbol at a given text
@@ -7581,6 +8521,8 @@ pub const TypeDefinitionRequestPartialResult = union(enum) {
     definition_link_array: []const DefinitionLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const TypeDefinitionRequestResult = union(enum) {
@@ -7588,6 +8530,8 @@ pub const TypeDefinitionRequestResult = union(enum) {
     definition_link_array: []const DefinitionLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The `workspace/workspaceFolders` is sent from the server to the client to fetch the open workspace folders.
@@ -7677,6 +8621,8 @@ pub const DeclarationRequestPartialResult = union(enum) {
     declaration_link_array: []const DeclarationLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DeclarationRequestResult = union(enum) {
@@ -7684,6 +8630,8 @@ pub const DeclarationRequestResult = union(enum) {
     declaration_link_array: []const DeclarationLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A request to provide selection ranges in a document. The request's
@@ -7763,6 +8711,8 @@ pub const SemanticTokensDeltaRequestPartialResult = union(enum) {
     semantic_tokens_delta_partial_result: SemanticTokensDeltaPartialResult,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensDeltaRequestResult = union(enum) {
@@ -7770,6 +8720,8 @@ pub const SemanticTokensDeltaRequestResult = union(enum) {
     semantic_tokens_delta: SemanticTokensDelta,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const SemanticTokensRangeRequest = struct {
@@ -7977,6 +8929,8 @@ pub const InlineCompletionRequestResult = union(enum) {
     inline_completion_item_array: []const InlineCompletionItem,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// The `workspace/textDocumentContent` request is sent from the client to the
@@ -8086,6 +9040,8 @@ pub const CompletionRequestResult = union(enum) {
     completion_list: CompletionList,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Request to resolve additional information for a given completion item.The request's
@@ -8135,6 +9091,8 @@ pub const DefinitionRequestPartialResult = union(enum) {
     definition_link_array: []const DefinitionLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DefinitionRequestResult = union(enum) {
@@ -8142,6 +9100,8 @@ pub const DefinitionRequestResult = union(enum) {
     definition_link_array: []const DefinitionLink,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A request to resolve project-wide references for the symbol denoted
@@ -8188,6 +9148,8 @@ pub const DocumentSymbolRequestPartialResult = union(enum) {
     document_symbol_array: []const DocumentSymbol,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const DocumentSymbolRequestResult = union(enum) {
@@ -8195,6 +9157,8 @@ pub const DocumentSymbolRequestResult = union(enum) {
     document_symbol_array: []const DocumentSymbol,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A request to provide commands for the given text document and range.
@@ -8212,6 +9176,8 @@ pub const CodeActionRequestPartialResult = union(enum) {
     code_action: CodeAction,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const CodeActionRequestResult = union(enum) {
@@ -8219,6 +9185,8 @@ pub const CodeActionRequestResult = union(enum) {
     code_action: CodeAction,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// Request to resolve additional information for a given code action.The request's
@@ -8252,6 +9220,8 @@ pub const WorkspaceSymbolRequestPartialResult = union(enum) {
     symbol_information_array: []const SymbolInformation,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 pub const WorkspaceSymbolRequestResult = union(enum) {
@@ -8259,6 +9229,8 @@ pub const WorkspaceSymbolRequestResult = union(enum) {
     symbol_information_array: []const SymbolInformation,
 
     pub const strand = .{ .untagged = true };
+    pub const strandDeserialize = described.Hooks(@This()).read;
+    pub const strandSerialize = described.Hooks(@This()).write;
 };
 
 /// A request to resolve the range inside the workspace
