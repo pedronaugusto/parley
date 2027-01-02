@@ -14,7 +14,11 @@
     },
     "macos": {
       "ReleaseSafe": 2
-    }
+    },
+    "riscv64": {
+      "ReleaseSafe": 2
+    },
+    "tsan": 2
   },
   "targets": [
     "x86_64-linux-gnu",

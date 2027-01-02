@@ -64,12 +64,12 @@
         {
           "name": "source checks",
           "os": "ubuntu-latest",
-          "work": "536f60a4e00d06d2fa7bc07d1418ad24a80aedcc6fc99b0fa22022d6391c089c"
+          "work": "54b226002282af9b4b381b19cea480aa7ab249bdca088ea12a1b2578e172d219"
         },
         {
           "name": "documented snippets",
           "os": "ubuntu-latest",
-          "work": "06c0f92b42e161450557ef04cb058438e9aa87a3b3a0176c11e893df9c88ee78"
+          "work": "9fa2c01252404511e589e5e5a6a8947c47a6182d978c9f0549419d02ba67d74d"
         },
         {
           "name": "compile (ubuntu-latest, Debug)",
@@ -167,7 +167,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 19,
+        "jobs": 21,
         "macos": 1
       },
       "jobs": [
@@ -242,9 +242,14 @@
           "work": "7bc0a9447f259a723dffd1d8e7674db59488a7067742de9e5d6e391a07cfa6dd"
         },
         {
-          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
+          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 1/2",
           "os": "ubuntu-latest",
-          "work": "6524eb2bc7a313e86117d2f883f64a88297f759339de987e93161dbb5ff4536c"
+          "work": "a700b2786d71ac8de27c008514650bf720fa6cc4590dda639caddc2fc869be41"
+        },
+        {
+          "name": "compile (riscv64-linux on its kernel under QEMU, ReleaseSafe) 2/2",
+          "os": "ubuntu-latest",
+          "work": "cd2b21a9f9437fa6739a034b105977cb1013f35990e0dfd0b917193c8b7b0e28"
         },
         {
           "name": "compile (x86_64-freebsd on its kernel under KVM, Debug)",
@@ -252,9 +257,14 @@
           "work": "c0fce1f3f9076044d38deebcc26484b57595c4b1b688d647ccb7359f1860891e"
         },
         {
-          "name": "compile hardened-tsan",
+          "name": "compile hardened-tsan 1/2",
           "os": "ubuntu-latest",
-          "work": "e019638d00fc264a0506d04b58ed6bfab1bd4f7af21cbc435a8b09d25a7236c7"
+          "work": "9a4dbe846cad0633cc6fdb4d960a91e8f67225be89bbe88d0fd3b1bf016fdf51"
+        },
+        {
+          "name": "compile hardened-tsan 2/2",
+          "os": "ubuntu-latest",
+          "work": "05e6c1f891354c011abc1c5043aafa703548a99209c9e85ab37f977a836f1d1a"
         },
         {
           "name": "compile hardened-fuzz",
@@ -299,7 +309,7 @@
         {
           "name": "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
           "os": "ubuntu-latest",
-          "work": "a9f78c053e628497d7b09e28bf4887de73c081a21a1b74c74fdc6a0f171f0a6f"
+          "work": "718b02c7d1c52376875ed295a2e9631e0ac8c5230a138ae81a8c9fc4c6843bdf"
         },
         {
           "name": "test (x86_64-freebsd on its kernel under KVM, Debug)",
@@ -309,7 +319,7 @@
         {
           "name": "hardened-tsan",
           "os": "ubuntu-latest",
-          "work": "c1488beecc0d75ff2f56b38765ef916cf1632c0e5a1055ba511bff476e3ab8d8"
+          "work": "c934e4c22db1aff98c5c0cf6c79f7111ad9440a7068006d7888d3c8ea1c68eb4"
         },
         {
           "name": "hardened-fuzz",

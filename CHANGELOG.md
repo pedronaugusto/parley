@@ -25,7 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Pins strand 0.21.0, strand-schema 0.6.0, uplink 0.19.0, clearance 0.12.0 and conduit 0.15.0; development on preflight 0.28.1 and shakedown 0.11.2.
+- Pins strand 0.21.0, strand-schema 0.6.0, uplink 0.19.0, clearance 0.12.0 and conduit 0.15.0; development on preflight 0.31.0 and shakedown 0.11.2.
 
 ### Fixed
 
