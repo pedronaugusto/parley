@@ -524,9 +524,8 @@ const Pieces = struct {
     /// Puts the fresh pieces in the place of `those`, and cuts the blocks they
     /// are in anew.
     fn put(p: *Pieces, those: ?Changed) Allocator.Error!void {
-        const old: []const Block = if (those) |t| p.blocks.items[t.first.block .. t.last.block + 1] else &.{};
-        const head: []const Piece = if (those) |t| old[0].pieces[0..t.first.piece] else &.{};
-        const tail: []const Piece = if (those) |t| old[old.len - 1].pieces[t.last.piece + 1 ..] else &.{};
+        const head: []const Piece = if (those) |t| p.blocks.items[t.first.block].pieces[0..t.first.piece] else &.{};
+        const tail: []const Piece = if (those) |t| p.blocks.items[t.last.block].pieces[t.last.piece + 1 ..] else &.{};
         p.row.clearRetainingCapacity();
         for ([_][]const Piece{ head, p.fresh.items, tail }) |some| try p.row.appendSlice(p.gpa, some);
         var cut: std.ArrayList(Block) = try .initCapacity(p.gpa, p.row.items.len / (most_in_block / 2) + 1);
@@ -542,8 +541,9 @@ const Pieces = struct {
             rest = rest[n..];
         }
         try p.blocks.ensureUnusedCapacity(p.gpa, cut.items.len);
-        // Nothing fails from here on. Of the old blocks, what is in neither end
-        // is gone.
+        // Nothing fails from here on, and the blocks stay where they are now.
+        // Of the old ones, what is in neither end is gone.
+        const old: []const Block = if (those) |t| p.blocks.items[t.first.block .. t.last.block + 1] else &.{};
         for (old, 0..) |block, i| {
             const from = if (i == 0) head.len else 0;
             const past = block.pieces.len - if (i == old.len - 1) tail.len else 0;

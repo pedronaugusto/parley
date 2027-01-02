@@ -405,6 +405,12 @@ fn choiceOf(comptime T: type, comptime Read: ?type) Kind {
         allow(U, U.strand, &.{"untagged"});
         if (!U.strand.untagged) refuse(U, "a union is one without a tag");
     }
+    for (@typeInfo(T).@"union".field_names) |name| if (!@hasField(As, name)) refuse(T, "every arm of it is read");
+    for (@typeInfo(As).@"union".field_names, @typeInfo(As).@"union".field_types) |name, F| {
+        if (!@hasField(T, name)) {
+            if (@sizeOf(F) != 0) refuse(T, "an arm it has not got has no value");
+        } else if (@FieldType(T, name) != F) refuse(T, "an arm is read as the type it is");
+    }
     const types = @typeInfo(As).@"union".field_types;
     var arms: [types.len]*const Shape = undefined;
     for (&arms, types) |*arm, F| arm.* = shapeOf(F);

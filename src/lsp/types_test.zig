@@ -79,6 +79,9 @@ test "a code action with a command's members of its own is a code action, and a 
     }) |bytes| try testing.expectEqualStrings("t", (try lsp.read(Result, a, bytes, .literal("1KiB"))).code_action.title);
     const command = try lsp.read(Result, a, "{\"title\":\"t\",\"command\":\"x\",\"arguments\":[1]}", .literal("1KiB"));
     try testing.expectEqualStrings("x", command.command.command);
+    // A command is the one whose command is a word, whatever else it has.
+    const with_data = try lsp.read(Result, a, "{\"title\":\"t\",\"command\":\"x\",\"data\":1}", .literal("1KiB"));
+    try testing.expectEqualStrings("x", with_data.command.command);
     for ([_][]const u8{
         "{\"title\":\"t\",\"command\":\"x\",\"arguments\":1}",
         "{\"title\":\"t\",\"command\":\"x\",\"tooltip\":1}",

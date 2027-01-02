@@ -78,12 +78,14 @@ const Sampler = struct {
     }
 
     /// A value, or where one is to be wrong, now and then something that no type
-    /// of the model but the one of any value has.
-    fn nearly(s: *Sampler, t: Value) Error!void {
+    /// of the model but the one of any value has. `is_word`: a word there makes
+    /// it a value of another type.
+    fn nearly(s: *Sampler, t: Value, is_word: bool) Error!void {
         const src = s.case.source;
         if (s.wrong == 0 or gen.intRange(src, u8, 0, 5) != 0) return s.any(t);
         s.wrong -= 1;
-        try s.w.writeAll(gen.oneOf(src, []const u8, &.{ "-1", "1.5", "4294967296", "[[[[3]]]]", "\"a wrong word\"", "true" }));
+        const wrong = [_][]const u8{ "-1", "1.5", "4294967296", "[[[[3]]]]", "true", "\"a wrong word\"" };
+        try s.w.writeAll(gen.oneOf(src, []const u8, wrong[0 .. wrong.len - @intFromBool(is_word)]));
     }
 
     fn base(s: *Sampler, name: []const u8) Error!void {
@@ -135,7 +137,9 @@ const Sampler = struct {
             first.* = false;
             try s.w.print("\"{s}\":", .{textOf(property, "name")});
             s.in_choice = false;
-            try s.nearly(property.get("type").?);
+            // A code action whose command is a word is a command, whatever else it has.
+            const is_command = std.mem.eql(u8, textOf(of, "name"), "CodeAction") and std.mem.eql(u8, textOf(property, "name"), "command");
+            try s.nearly(property.get("type").?, is_command);
         }
         s.in_choice = in_choice;
         for ([_][]const u8{ "extends", "mixins" }) |how| for (listOf(of, how)) |extended| {

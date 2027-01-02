@@ -236,7 +236,30 @@ fn clientsChanges(drawn: Drawn, case: *shakedown.Case) !void {
 test "after any changes the text is the client's, or says that it may not be, and its table is the text's" {
     try shakedown.check(testing.allocator, Drawn{ .times = 900 }, clientsChanges, .{ .cases = 1000 });
     // In more pieces than a block has.
-    try shakedown.check(testing.allocator, Drawn{ .times = 20_000 }, clientsChanges, .{ .cases = 40 });
+    try shakedown.check(testing.allocator, Drawn{ .times = 20_000 }, clientsChanges, .{
+        .cases = 40,
+        .regressions = &.{
+            // Changes that bring in so many pieces that the list of blocks moves.
+            "0:0:5:4:0:0:1:0:1:1:5:b:2:0:3:3:1:6:2:7:3:7:5:2:1:0:2:0:3:0:0:0:0:0:0:3:2:4:8:4:c:1:0:5:3:1:1:1:0:3:0:1:3:1:1:2:1:0:0:4:0:0:4:1:7:0:3:0:2c54:1:0:903c:2:4:1:1:2:1:5:2:8:0:8:0:1:1:5:0:0:2cf46:2:5:0:0:8",
+            "1:d:1:1:8:0:0:0:2:0:7:1:8:c:0:1:1:3:1:7:3:8:d:1:7:2:1:8:9:0:1:1:2:8:1:3:7:9:0:0:1:1:4:1:3:2:1:3:1:3:0:0:2:1:5:4:0:184e:4:1:0:f8:2:0:24b3:0:1:0:9c5b:2:1:3:1:2:4:2:2:1:2:1:1:4:1:1:8:0:4:1:4:3:0:18ac1:1:2:8:0",
+        },
+    });
+}
+
+test "a change that brings in a text many times as long as the one there leaves the rest as it was" {
+    const gpa = testing.allocator;
+    const long = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(long);
+    for (long, 0..) |*byte, i| byte.* = if (i % 64 == 63) '\n' else 'x';
+    const after = (try text.changed(gpa, "ab", &.{
+        .{ .text_document_content_change_partial = .{ .range = within(0, 1, 1), .text = long } },
+        .{ .text_document_content_change_partial = .{ .range = within(0, 0, 1), .text = "c" } },
+    }, .utf_16)).?;
+    defer gpa.free(after);
+    try testing.expectEqual(long.len + 2, after.len);
+    try testing.expectEqual('c', after[0]);
+    try testing.expectEqualStrings(long, after[1 .. after.len - 1]);
+    try testing.expectEqual('b', after[after.len - 1]);
 }
 
 test "halves that come to stand together are one character to the client alone, until the text comes whole" {
