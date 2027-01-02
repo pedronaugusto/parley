@@ -368,11 +368,32 @@ fn Comparison(comptime ByStrand: type, comptime ByDescription: type) type {
         fn write(gpa: Allocator, rooms: *Rooms, expected: ByStrand, actual: ByDescription, options: json.WriteOptions) !void {
             const a = writeAs(gpa, Rooms.empty(&rooms.strands), expected, options);
             const b = writeAs(gpa, Rooms.empty(&rooms.described), actual, options);
-            try expectSameError(a.err, b.err);
+            // Whatever the limit: what one writes the other does, so the least that is enough for a
+            // value is the same for both.
+            try testing.expectEqual(a.err == null, b.err == null);
+            if (!try isEitherFault(gpa, rooms, expected, options, a.err, b.err)) try expectSameError(a.err, b.err);
             // What is written before an error is as much as a buffer let go: a name and its
             // colon are one piece for strand, and not here.
             const both = if (a.err == null) @max(a.text.len, b.text.len) else @min(a.text.len, b.text.len);
             try testing.expectEqualStrings(a.text[0..@min(both, a.text.len)], b.text[0..@min(both, b.text.len)]);
+        }
+
+        /// Whether both are refused, each for the limit that `options` lower or for the fault the
+        /// value has without that: of the output's limit and the work's alone. What is written
+        /// is counted as both, a buffer at a time, so which of the two is met first is a matter
+        /// of how full the buffer is: strand's own answer changes with its caller's. strand
+        /// writes a name with its comma and colon as one piece, which it offers only for a name
+        /// known when it is compiled, and a description writes three. Once strand writes any
+        /// name as one piece the two are the same again, and this goes.
+        fn isEitherFault(gpa: Allocator, rooms: *Rooms, value: ByStrand, options: json.WriteOptions, a: ?anyerror, b: ?anyerror) !bool {
+            const usual: Limits = .{};
+            var roomy = options;
+            roomy.limits.output_bytes = usual.output_bytes;
+            roomy.limits.work = usual.work;
+            const limit: anyerror = if (options.limits.work != usual.work) error.WorkLimit else if (!std.meta.eql(options.limits.output_bytes, usual.output_bytes)) error.OutputLimit else return false;
+            const own = writeAs(gpa, Rooms.empty(&rooms.strands), value, roomy).err orelse return false;
+            for ([_]?anyerror{ a, b }) |err| if (err == null or (err.? != own and err.? != limit)) return false;
+            return true;
         }
 
         fn any(_: void, case: *shakedown.Case) !void {
@@ -441,13 +462,94 @@ fn Comparison(comptime ByStrand: type, comptime ByDescription: type) type {
     };
 }
 
+/// A number where a word belongs, longer than a number may be, in text whose raw values are
+/// checked for syntax alone.
+const node_tapes = [_][]const u8{
+    "0:0:0:0:0:2:0:1:1:0:1:1:0:1:0:1:1:1:1:1:1:0:1:0:0:1:1:1:1:1:0:1:0:1:1:1:1:1:1:1:0:0:0:1:1:0:0:1:0:1:1:0:1:0:1:1:0:0:0:0:0:0:0:0:0:1:0:1:1:1:0:1:0:0:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:0:0:0:0:1:5",
+    "0:0:1:0:0:2:1:0:1:0:1:0:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:0:1:0:1:1:1:1:0:5:0:0:0:0:0:0:0:0:0:0:0:0:1:0:0:0:0:1:0:0:0:0:1:5",
+    "0:0:1:0:0:2:1:0:1:1:1:1:1:1:1:1:0:0:0:0:0:0:0:1:0:0:1:1:0:0:0:2:0:1:1:1:1:0:1:0:1:1:0:1:0:1:1:1:1:1:1:0:0:0:0:1:5",
+    // A raw value that is not written, and less work than it takes to find that out.
+    "1:1:0:1:1:0:1:0:1:1:1:0:0:0:1:1:1:1:0:1:0:1:1:1:1:1:1:0:1:0:0:0:1:1:1:1:1:1:1:1:1:1:0:0:1:1:0:1:1:1:1:1:0:1:1:0:1:0:1:1:1:0:1:0:1:1:1:1:1:0:1:0:0:1:1:1:1:1:1:1:1:1:1:1:0:0:1:1:0:1:1:1:1:1:0:1:1:1:0:1:0:1:1:0:1:0:1:1:0:1:0:1:1:0:1:0:0:1:1:1:1:1:0:1:0:0:0:1:0:1:0:0:0:1:1:1:1:0:0:1:1:0:1:1:1:1:1:0:1:1:1:1:1:1:0:1:0:0:1:1:0:1:0:1:1:0:0:0:0:0:0:1:1:1:1:1:1:1:1:0:0:0:0:0:0:0:0:1:1:1:0:0:0:2:1:1:0:0:0:1:1:1:1:0:0:0:1:1:1:1:1:1:0:1:0:0:0:1:1:1:1:1:0:1:0:1:1:1:1:1:1:1:1:0:0:0:0:0:0:0:0:0:1:1:1:1:0:1:1:1:1:1:0:1:1:1:1:1:1:1:1:1:1:1:1:1:1:0:1:0:1:1:1:0:0:0:1:0:1:1:1:0:0:0:0:0:0:0:0:0:0:0:0:0:1:0:0:1:0:0:1:1:1:1:1:0:1:1:0:1:0:1:0:1:0:1:1:1:0:0:0:0:0:0:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:1:0:0:0:0:1:1:1:0:0:0:0:0:0:0:7",
+};
+const both_tapes = [_][]const u8{
+    "0:0:e:13:0:2:4:2:3:5:1:0:11:16:0:0:3:2:3:0:0:1e:2:d:1:4:5:1:4:0:0:1:1:a:1:5:1:0:12:21:0:0:1:2:3:5:3:5:3:7:0:a:0:0:f:a:0:1:0:9:8:1:0:1:1:1:0:a:23:1:0:4:f:0:3:3:4:3:1:5:3:4:1:5:3:1:5:3:5:4:1:0:28:7:d:26:0:4:1:4:2:0:18:1:f:2:4:2:1:3:1:0:2:c:1:4:5:1:1:3:5:4:1:0:1:4:1:1:1:3:1:1:4:1:0:1:4:1:3:2:1:0:2:4:5:3:0:5:1:27:1:3:4:0:4:9:2:3:4:1:0:5:2:2:1:1:2:0:1:4:2:2:2:5:0:1:0:0:1:1:0:4:4:2:0:d:d:1:1:1:1:0:0:0:2:1:5:1:0:0:1:3:5:4:3:2:4:5:4:0:1:24:2:4:5:2:1:1:1:3:2:1:2:3:5:0:b:13:2:1:2:2:2:1:0:0:10:1:0:4:5:5:2:4:1:1:1:5:3:2:2:2:4:2:4:3:0:5:14:0:0:2:0:2:d:1:4:1:0:11:1b:0:0:5:2:5:2:4:0:11:0:4:2:2:2:0:6:7:2:5:2:2:2:4:1:4:0:1:f:0:6:5:1:1:0:6:2:2:2:1:0:f:2:0:0:2:4:1:4:1:1:1:1:5:5:0:5:9:12:a:1:1:0:8:28:2:0:4:2:3:2:5:3:1:4:2:3:4:0:d:1:2:4:3:3:0:0:20:0:0:2:0:0:2:1:4:4:4:0:2:15:0:1:4:0:1:1:1:1:5:0",
+};
+
 test "a type is read and written by its description as strand reads and writes it" {
-    try shakedown.check(testing.allocator, {}, Comparison(Node, Described(Node)).any, .{ .cases = 1000 });
+    try shakedown.check(testing.allocator, {}, Comparison(Node, Described(Node)).any, .{ .cases = 1000, .regressions = &node_tapes });
 }
 
 test "two records are read and written by their description as strand does one in the other" {
-    try shakedown.check(testing.allocator, {}, Comparison(Both, Joined).any, .{ .cases = 500 });
+    try shakedown.check(testing.allocator, {}, Comparison(Both, Joined).any, .{ .cases = 500, .regressions = &both_tapes });
 }
+
+test "each value of each member is read by a description as strand reads it, whatever little a limit leaves" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var rooms: Rooms = try .init(arena.allocator());
+    var buffer: [256]u8 = undefined;
+    for (Nodes.members) |member| for (member[1]) |value| {
+        // First in its text, or a number before it would be what a limit refuses.
+        const text = try std.mem.print(&buffer, "{{\"{s}\":{s},\"nodeId\":0,\"orNull\":null}}", .{ member[0], value });
+        errdefer std.debug.print("{s}\n", .{text});
+        for (std.enums.values(strand.core.RawCheck)) |raw| for (0..limit_names.len - 1) |which| for (0..40) |n| {
+            errdefer std.debug.print("{t}, {s}: {d}\n", .{ raw, limit_names[which], n });
+            const options: json.ParseOptions = .{ .ignore_unknown_fields = true, .raw = raw, .limits = limited(which, n) };
+            _ = try Comparison(Node, Described(Node)).read(&rooms, text, options);
+            _ = try Comparison(Both, Joined).read(&rooms, text, options);
+        };
+    };
+}
+
+test "a value with a fault and too little room is refused for either, and for nothing else" {
+    const Each = Comparison(Node, Described(Node));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var rooms: Rooms = try .init(arena.allocator());
+    var written: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer written.deinit();
+    const gpa = written.allocator();
+    const long: [buffered]u8 = @splat('a');
+    var node: Node = .{ .node_id = 0, .or_null = null, .any_value = .{ .bytes = "{" } };
+    // What is before the raw value fills strand's buffer, and the limit is near what has been
+    // counted when that goes out.
+    for ([_]struct { limit: usize, from: usize, to: usize }{
+        .{ .limit = output_bytes, .from = buffered - 60, .to = buffered + 60 },
+        .{ .limit = work, .from = 2 * buffered - 120, .to = 2 * buffered + 180 },
+    }) |near| {
+        var apart: usize = 0;
+        for (0..30) |more| for (near.from..near.to) |n| {
+            node.text = long[0 .. buffered - 60 + 2 * more];
+            const options: json.WriteOptions = .{ .limits = limited(near.limit, n) };
+            defer _ = written.reset(.retain_capacity);
+            try Each.write(gpa, &rooms, node, .{ .value = node }, options);
+            const theirs = writeAs(gpa, Rooms.empty(&rooms.strands), node, options).err.?;
+            const ours = writeAs(gpa, Rooms.empty(&rooms.described), Described(Node){ .value = node }, options).err.?;
+            if (theirs != ours) apart += 1;
+        };
+        // That it is never needed would be a reason to take it out.
+        errdefer std.debug.print("{s}: never apart\n", .{limit_names[near.limit]});
+        try testing.expect(apart != 0);
+    }
+
+    node.text = null;
+    const tight: json.WriteOptions = .{ .limits = limited(output_bytes, 1) };
+    try testing.expect(try Each.isEitherFault(gpa, &rooms, node, tight, error.InvalidRaw, error.OutputLimit));
+    try testing.expect(try Each.isEitherFault(gpa, &rooms, node, .{ .limits = limited(work, 1) }, error.WorkLimit, error.InvalidRaw));
+    try testing.expect(!try Each.isEitherFault(gpa, &rooms, node, .{ .limits = limited(work, 1) }, error.OutputLimit, error.InvalidRaw));
+    try testing.expect(!try Each.isEitherFault(gpa, &rooms, node, .{}, error.InvalidRaw, error.OutputLimit));
+    try testing.expect(!try Each.isEitherFault(gpa, &rooms, node, .{ .limits = limited(allocation_bytes, 1) }, error.InvalidRaw, error.OutputLimit));
+    try testing.expect(!try Each.isEitherFault(gpa, &rooms, node, tight, error.InvalidRaw, null));
+    try testing.expect(!try Each.isEitherFault(gpa, &rooms, node, tight, error.WorkLimit, error.OutputLimit));
+    // A value with no fault of its own has only the limit to be refused for.
+    node.any_value = null;
+    try testing.expect(!try Each.isEitherFault(gpa, &rooms, node, tight, error.InvalidRaw, error.OutputLimit));
+}
+/// The bytes strand's encoder keeps before it counts them, where its writer has no buffer.
+const buffered = 512;
+const allocation_bytes = 6;
+const work = 7;
+const output_bytes = 8;
 
 test "a key given twice in a map is counted and passed over as strand does" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

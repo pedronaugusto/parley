@@ -777,6 +777,9 @@ fn Reader(comptime Access: type) type {
         fn take(r: Self) Error!core.Event {
             const event = try r.peek();
             r.cursor.pending = null;
+            // Where raw values are checked for syntax alone, a look lets a number past its limit by,
+            // as it may be kept as its bytes: what takes it holds it to that.
+            if (event == .number and @TypeOf(r.cursor.context.limits.numeric_bytes).fromRaw(event.number.bytes.len).compare(r.cursor.context.limits.numeric_bytes) == .gt) return error.LengthLimit;
             return event;
         }
         fn mark(r: Self) Checkpoint {
